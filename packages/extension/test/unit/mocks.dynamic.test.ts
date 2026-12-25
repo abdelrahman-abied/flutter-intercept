@@ -2,6 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { DYNAMIC_NAMES, FIXED_NOW_MS, MAX_PLACEHOLDERS, mulberry32, renderDynamic } from '../../src/mocks/dynamic';
 import { COLLECTION_LIMITS } from '../../src/mocks/types';
+import { TIME_SCALE } from './timing';
 
 const NOW = Date.UTC(2026, 10, 20, 12, 0, 0);
 const seeded = (text: string, seed = 7, json = false) => renderDynamic(text, { mode: 'seeded', seed, json, nowMs: NOW });
@@ -163,7 +164,7 @@ describe('renderDynamic', () => {
     expect(seeded(hostile).text).toBe(hostile);
     const hostile2 = `${'{{a'.repeat(200_000)}}}`;
     expect(seeded(hostile2).text).toBe(hostile2);
-    expect(Date.now() - t0).toBeLessThan(2000);
+    expect(Date.now() - t0).toBeLessThan(2000 * TIME_SCALE);
   });
 
   it('mulberry32 is deterministic and in [0, 1)', () => {

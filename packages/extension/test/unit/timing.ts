@@ -1,5 +1,5 @@
 // QUALITY-1 Q8: timing checks that hold on a loaded machine. Budgets are best-of-N wall times, scaled by FI_TIME_SCALE
-// (CI on slow runners: FI_TIME_SCALE=3); prefer structure (work counts, loop yields) and ratios over absolute times.
+// (ci.yml sets FI_TIME_SCALE=5); prefer structure (work counts, loop yields) and ratios over absolute times.
 
 export const TIME_SCALE = Math.max(1, Number(process.env.FI_TIME_SCALE) || 1);
 

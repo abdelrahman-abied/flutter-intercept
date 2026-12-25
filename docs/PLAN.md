@@ -567,7 +567,8 @@ On the packaged VSIX, VS Code 1.151.1 with Dart-Code 3.150.0:
   Both fixed in `suite/devices.ts`; no product bug was found.
 - After these runs, PERF-7 #2 was fixed (no `adb` for the desktop and iOS simulators). Repeated with that build: iOS simulator
   gRPC cases 3/3, macOS launches 6/6. Not repeated on Android, whose launches still ask `adb` as before (unit test).
-- Default suites: Dart 39/39, macOS 3/3 (repeated after the fixes found in Android Studio, below).
+- Default suites: Dart 39/39, macOS 3/3 (repeated after the fixes found in Android Studio, below, and on the final VSIX with
+  the updated libraries).
 - **Agent suite 13/13** on macOS. The site reset every connection here too (6/13 without it), so a local stand-in answered for
   jsonplaceholder.typicode.com with the site's own public data, set as the upstream proxy. The demo app and the VSIX were as they
   are. It took four full runs (12, 11, 10, then 13 of 13), the last three on the build with the fix below:
@@ -594,5 +595,23 @@ On the packaged VSIX, VS Code 1.151.1 with Dart-Code 3.150.0:
     directions). Now the running app is replaced; with nothing changed it stays a hot restart (`launchCopy`).
   - The source location looked like a link but wasn't one (also in VS Code).
 
+- **Android Studio plugin on Android** (same setup): the Infinix (Android 10) and an Android 17 emulator. HTTPS, GraphQL,
+  WebSocket, SSE and background isolates are recorded in Run and in Debug; a breakpoint stops as usual. On the phone also hot
+  restart and turning interception on and off while the app runs (one app each time). 159 of 160 isolates over a run and a
+  hot restart, and the missed one was reported in the panel. Afterwards the phone was as before (app removed, packages and
+  settings compared).
+  - Bug found and fixed, older than 0.17.0: when the IDE vanished (force quit, crash) during a session, the sidecar looped
+    on its broken pipes and left our `adb reverse` on the phone (`packages/sidecar/src/main.ts`, `bundle.test.ts`).
+- **CI had been red since 2026-10-09.** Two causes were ours to fix, the rest were time limits a shared runner can't meet
+  (now `FI_TIME_SCALE=5` there, and used by every test that measures computing time):
+  - A real bug: gRPC without TLS through an upstream proxy lost the server's first bytes when they came together with the
+    proxy's `200`, which is usual on Linux ("Protocol error"). `packages/proxy/src/tunnel.ts`, two tests in `grpc.test.ts`.
+  - A CLI test put its rules file in `/tmp`, which the CLI refuses on Linux on purpose.
+  - The whole test run was repeated here on macOS with Node 22 and CI's settings. Linux itself has not been tried since.
+- **Libraries**: `npm audit --omit=dev` went from 15 advisories to 4. The 4 are one chain (`mockttp` → `pac-proxy-agent` →
+  `get-uri` → `basic-ftp`) that the build leaves out of all three bundles. `mockttp` 4.8.0 would clear it, but it rewrites
+  internals the proxy patches and was two days old. A CA made with the old version was checked against the new leaf
+  certificates (`openssl verify -x509_strict`).
+
 Open: real Claude Code.
-Not verified: a physical iPhone, Cursor and other editors; Android Studio with an emulator or a phone, and IntelliJ IDEA.
+Not verified: a physical iPhone, Cursor and other editors, IntelliJ IDEA.

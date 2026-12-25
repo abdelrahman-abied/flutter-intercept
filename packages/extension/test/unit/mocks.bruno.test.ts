@@ -6,6 +6,7 @@ import { brunoLimits, parseBruno, type BrunoFile } from '../../src/mocks/bruno';
 import { mergeCollectionVars, parsePostmanEnvironment } from '../../src/mocks/environment';
 import { parsePostman, postmanCollectionVariables } from '../../src/mocks/postman';
 import type { MockEndpoint } from '../../src/mocks/types';
+import { TIME_SCALE } from './timing';
 
 const fixtures = path.join(__dirname, '..', 'fixtures', 'collections');
 const read = (name: string): string => fs.readFileSync(path.join(fixtures, name), 'utf8');
@@ -295,7 +296,7 @@ describe('Bruno hostile input', () => {
     ];
     for (const bru of cases) {
       const { value, ms } = timed(() => parseBruno(one(bru)));
-      expect(ms).toBeLessThan(200);
+      expect(ms).toBeLessThan(200 * TIME_SCALE);
       expectCleanProblems(value.problems);
     }
     const many = parseBruno(one(cases[2]));
@@ -308,7 +309,7 @@ describe('Bruno hostile input', () => {
     const files: BrunoFile[] = [{ path: 'bruno.json', text: '{}' }];
     for (let i = 0; i < 2100; i++) files.push({ path: `r${i}.bru`, text: `get {\n  url: https://x.example/r${i}\n}\n` });
     const { value, ms } = timed(() => parseBruno(files));
-    expect(ms).toBeLessThan(200);
+    expect(ms).toBeLessThan(200 * TIME_SCALE);
     expect(value.problems[0]).toBe('Bruno collection has more than 2000 files; the rest were not read');
     expect(value.endpoints).toHaveLength(1999);
 
@@ -369,7 +370,7 @@ describe('Bruno hostile input', () => {
     const evil = 'x‮Y\ttab';
     const bru = `meta {\n  name: ${evil}${huge}\n}\n\nget {\n  url: https://x.example/${huge}\n}\n\n${evil}${huge} {\n`;
     const { value, ms } = timed(() => parseBruno(one(bru, [{ path: `c/${evil}${huge}.bru`, text: '{' }])));
-    expect(ms).toBeLessThan(200);
+    expect(ms).toBeLessThan(200 * TIME_SCALE);
     expect(value.problems.length).toBeGreaterThanOrEqual(2);
     expectCleanProblems(value.problems);
   });

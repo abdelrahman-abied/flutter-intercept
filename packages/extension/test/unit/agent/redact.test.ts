@@ -14,6 +14,7 @@ import {
   redactSecretValues,
 } from '../../../src/agent/redact';
 import { redactExchange, redactJsonValue } from '../../../src/agent/samples';
+import { TIME_SCALE } from '../timing';
 
 describe('headers', () => {
   it.each([
@@ -109,7 +110,7 @@ describe('redactBodyText', () => {
     const big = JSON.stringify({ items: Array.from({ length: 60_000 }, (_, i) => ({ id: i, token: 't' + i, v: 12345.678 })) });
     const t0 = Date.now();
     const out = redactBodyText(big, { 'content-type': 'application/json' });
-    expect(Date.now() - t0).toBeLessThan(3000);
+    expect(Date.now() - t0).toBeLessThan(3000 * TIME_SCALE);
     expect(out).not.toContain('"t1"');
     expect(out.length).toBeGreaterThan(1_000_000);
   });

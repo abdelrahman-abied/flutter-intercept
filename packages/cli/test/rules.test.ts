@@ -78,7 +78,8 @@ describe('loadRules', () => {
     expect(r.file).toBe(custom);
     expect(r.rules.map((x) => x.name)).toEqual(['Mock user']);
     expect(r.skipped).toHaveLength(1);
-    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'fi-cli-out-'));
+    // Not in the temp folder: on Linux that is /tmp, which every user can write to, and such a file is refused earlier.
+    const outside = fs.mkdtempSync(path.join(__dirname, 'fi-cli-out-'));
     try {
       fs.writeFileSync(path.join(outside, 'r.json'), JSON.stringify(RULES));
       const o = await loadRules({ rules: path.join(outside, 'r.json'), approve: true, projectRoot: dir, cwd: dir });

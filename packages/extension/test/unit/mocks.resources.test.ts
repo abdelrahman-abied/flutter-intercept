@@ -4,6 +4,7 @@ import { parseOpenApi } from '../../src/mocks/openapi';
 import { cleanJson, detectResources, seedRecords, singular } from '../../src/mocks/resources';
 import type { MockEndpoint, MockExample, PathSegment } from '../../src/mocks/types';
 import { shopOpenApi, shopPostman } from './mocks.shop';
+import { TIME_SCALE } from './timing';
 
 const ORIGIN = 'https://api.test';
 function ex(body: unknown, status = 200, extra: Partial<MockExample> = {}): MockExample {
@@ -261,7 +262,7 @@ describe('detectResources rules (§22.3)', () => {
     const r = detectResources(eps, {});
     const ms = performance.now() - t0;
     expect(r.resources).toHaveLength(100);
-    expect(ms).toBeLessThan(50);
+    expect(ms).toBeLessThan(50 * TIME_SCALE);
   });
 });
 

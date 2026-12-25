@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { parseOpenApi } from '../../src/mocks/openapi';
 import { parseSwagger2, parseSwagger2Doc, rewriteRef, swagger2ToOas3 } from '../../src/mocks/swagger2';
 import { COLLECTION_LIMITS, type CollectionVars, type MockEndpoint } from '../../src/mocks/types';
+import { TIME_SCALE } from './timing';
 
 const fixtures = path.join(__dirname, '..', 'fixtures', 'collections');
 const swaggerText = fs.readFileSync(path.join(fixtures, 'shop.swagger2.json'), 'utf8');
@@ -239,7 +240,7 @@ describe('Swagger 2.0 hostile input', () => {
       },
     };
     const { value, ms } = timed(() => parseSwagger2Doc(junk, noVars));
-    expect(ms).toBeLessThan(200);
+    expect(ms).toBeLessThan(200 * TIME_SCALE);
     expect(value.format).toBe('swagger');
     expectCleanProblems(value.problems);
     expect(value.problems.join('\n')).toMatch(/Swagger "host" is not a valid host/);
@@ -255,7 +256,7 @@ describe('Swagger 2.0 hostile input', () => {
       paths: { '/d': { get: { responses: { 200: { description: 'ok', schema: { $ref: '#/definitions/Deep' } } } } } },
     };
     const { value, ms } = timed(() => parseSwagger2Doc(doc, noVars));
-    expect(ms).toBeLessThan(200);
+    expect(ms).toBeLessThan(200 * TIME_SCALE);
     expect(value.endpoints).toHaveLength(1);
     expect(value.problems.join('\n')).toMatch(/Schema nesting deeper than 128 levels was cut/);
     expectCleanProblems(value.problems);
@@ -310,7 +311,7 @@ describe('Swagger 2.0 hostile input', () => {
       },
     };
     const { value, ms } = timed(() => parseSwagger2Doc(doc, noVars));
-    expect(ms).toBeLessThan(200);
+    expect(ms).toBeLessThan(200 * TIME_SCALE);
     expect(value.problems.length).toBeGreaterThan(2);
     expectCleanProblems(value.problems);
     expect(value.problems.join('\n')).not.toContain('pw@');
@@ -322,7 +323,7 @@ describe('Swagger 2.0 hostile input', () => {
     lines.push('definitions:', '  Bomb:', '    type: object', '    enum: *a9', '    properties:', '      x: { type: array, items: *a9 }');
     lines.push('paths:', '  /bomb:', '    get:', '      responses:', '        "200":', '          description: ok', '          schema: { $ref: "#/definitions/Bomb" }', '          examples: { application/json: *a9 }');
     const { value, ms } = timed(() => parseSwagger2(lines.join('\n'), 'bomb.yaml', noVars));
-    expect(ms).toBeLessThan(200);
+    expect(ms).toBeLessThan(200 * TIME_SCALE);
     expect(value.problems.some((p) => /walk exceeded|exceeds|exceeded/.test(p))).toBe(true);
     expectCleanProblems(value.problems);
   });
@@ -330,7 +331,7 @@ describe('Swagger 2.0 hostile input', () => {
   it('rejects a file over the size limit without reading it', () => {
     const big = ' '.repeat(COLLECTION_LIMITS.fileBytes + 1);
     const { value, ms } = timed(() => parseSwagger2(big, 'big.json', noVars));
-    expect(ms).toBeLessThan(200);
+    expect(ms).toBeLessThan(200 * TIME_SCALE);
     expect(value.problems).toEqual(['big.json is larger than 20 MB (not read)']);
   });
 });

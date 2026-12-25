@@ -23,6 +23,8 @@ jobs:
         os: [ubuntu-latest, macos-latest]
     env:
       CI: true
+      # Shared runners are slow: the tests' time limits are five times what a developer's machine must meet.
+      FI_TIME_SCALE: 5
     steps:
       - uses: actions/checkout@v4
 

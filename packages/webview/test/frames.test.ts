@@ -5,6 +5,7 @@ import {
   hexDump, kindTitle, type Frame,
 } from '../src/frames';
 import { ex } from './fixtures';
+import { TIME_SCALE } from './time-scale';
 
 const t = (text: string, over: Partial<Frame> = {}): Frame => ({ dir: 'receive', at: 0, kind: 'text', text, size: text.length, ...over });
 
@@ -146,7 +147,7 @@ describe('frame filter performance', () => {
     const all = performance.now() - t0;
     console.info(`[frames re-send] 2 MB window × 20 updates: ${(total / 19).toFixed(2)} ms per update after the first (incl. clone ${(all / 20).toFixed(1)} ms); computed ${cache.computed}`);
     expect(cache.computed).toBe(219); // 200 + one new frame per update
-    expect(total / 19).toBeLessThan(5);
+    expect(total / 19).toBeLessThan(5 * TIME_SCALE);
   });
 
 
@@ -169,7 +170,7 @@ describe('frame filter performance', () => {
     console.info(`[frames bench] 50 000 frames (${(50_000 * 1e3 / 1e6).toFixed(0)} MB): cold ${cold.toFixed(1)} ms, warm all ${warmAll.toFixed(1)} ms, warm one exchange ${warmOne.toFixed(2)} ms`);
     expect(hits).toBe(100);
     expect(one).toEqual([250]);
-    expect(warmOne).toBeLessThan(5);
-    expect(warmAll).toBeLessThan(100);
+    expect(warmOne).toBeLessThan(5 * TIME_SCALE);
+    expect(warmAll).toBeLessThan(100 * TIME_SCALE);
   });
 });

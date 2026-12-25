@@ -6,6 +6,7 @@ import { App } from '../src/components/App';
 import type { Host } from '../src/host';
 import type { HostMsg, ViewMsg } from '../src/protocol';
 import { ex, pausedRequest, pausedResponse, rule, status } from './fixtures';
+import { TIME_SCALE } from './time-scale';
 
 let root: HTMLElement;
 let posted: ViewMsg[];
@@ -114,7 +115,7 @@ describe('traffic list', () => {
     const t0 = performance.now();
     await emit({ type: 'snapshot', exchanges: many, rules: [], status });
     const elapsed = performance.now() - t0;
-    expect(elapsed).toBeLessThan(1000);
+    expect(elapsed).toBeLessThan(1000 * TIME_SCALE);
     const rows = $$('.row');
     expect(rows.length).toBeGreaterThan(10);
     expect(rows.length).toBeLessThan(100);

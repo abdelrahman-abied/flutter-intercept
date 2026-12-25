@@ -10,6 +10,7 @@ import { buildHar } from '../../../src/agent/har';
 import { REDACTED } from '../../../src/agent/redact';
 import { AgentAccess, AgentToolError, type AppLauncher, type ToolName } from '../../../src/agent/types';
 import { validateRules } from '../../../src/ui/controller';
+import { TIME_SCALE } from '../timing';
 
 const tmpRoots: string[] = [];
 afterAll(() => tmpRoots.forEach((d) => fs.rmSync(d, { recursive: true, force: true })));
@@ -295,7 +296,7 @@ describe('wait_for_request', () => {
     const { api, host } = setup();
     const t0 = Date.now();
     expect(await api.call('wait_for_request', { url: 'https://never/*', timeoutMs: 80 })).toMatchObject({ timedOut: true, waitedMs: 80 });
-    expect(Date.now() - t0).toBeLessThan(1000);
+    expect(Date.now() - t0).toBeLessThan(1000 * TIME_SCALE);
     expect(host.listenerCount('exchange')).toBe(0);
   });
 

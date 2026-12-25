@@ -1,6 +1,7 @@
 // CONTRACTS §25.2 / REVIEW-17 #1: SVGs of a few hundred bytes that add up to millions of elements are never drawn.
 import { describe, expect, it } from 'vitest';
 import { checkSvg, checkSvgBytes, SVG_MAX_COPIES } from '../src/svg';
+import { TIME_SCALE } from './time-scale';
 
 const svg = (inner: string, open = '<svg xmlns="http://www.w3.org/2000/svg">') => `${open}${inner}</svg>`;
 /** `levels` groups, each made of `fan` times the one before. */
@@ -111,6 +112,6 @@ describe('checkSvg', () => {
       svg(`<style>*{${fill('x:(#b);', 500_000)}}</style><g id="b"/>${fill('<g/>', 500_000)}`),
       svg(fill('<g id="a" x="#a"/>')), svg(`<g id="u0"/>${Array.from({ length: 20_000 }, (_, i) => `<g id="u${i + 1}"><use href="#u${i}"/></g>`).join('')}`),
     ]) expect(() => checkSvg(text)).not.toThrow();
-    expect(performance.now() - started).toBeLessThan(5000);
+    expect(performance.now() - started).toBeLessThan(5000 * TIME_SCALE);
   });
 });

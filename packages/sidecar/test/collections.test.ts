@@ -510,12 +510,20 @@ describe('sidecar collections service', () => {
     expect(beforeCount).toBeGreaterThan(0);
 
     // Add a new .bru file inside the Bruno folder → watchFolder triggers reload.
-    fs.writeFileSync(
-      path.join(brunoDir, 'Ping.bru'),
-      'meta {\n  name: Ping\n  type: http\n  seq: 99\n}\n\nget {\n  url: {{baseUrl}}/ping\n  body: none\n  auth: none\n}\n',
-    );
-    await waitFor(() => collections.state()[0]?.endpoints === beforeCount + 1);
-  });
+    // Written again until it is seen: macOS can lose an event that comes right after the watch started.
+    const add = () =>
+      fs.writeFileSync(
+        path.join(brunoDir, 'Ping.bru'),
+        'meta {\n  name: Ping\n  type: http\n  seq: 99\n}\n\nget {\n  url: {{baseUrl}}/ping\n  body: none\n  auth: none\n}\n',
+      );
+    add();
+    const again = setInterval(add, 1000);
+    try {
+      await waitFor(() => collections.state()[0]?.endpoints === beforeCount + 1, 10_000);
+    } finally {
+      clearInterval(again);
+    }
+  }, 15_000);
 });
 
 describe('SidecarHost collections wiring (panel, rule order, agent tools)', () => {

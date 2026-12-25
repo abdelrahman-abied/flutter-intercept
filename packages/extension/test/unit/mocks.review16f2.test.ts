@@ -27,6 +27,7 @@ import { snapshotText } from '../../src/mocks/snapshot';
 import type { StoreSnapshot } from '../../src/mocks/types';
 import { SharedRulesCore } from '../../src/rules/core';
 import { FakeFs, FakeMemento, FILE, fakeValidateRule, ROOT } from './rules.fakes';
+import { TIME_SCALE } from './timing';
 
 vi.mock('vscode', () => ({}));
 
@@ -154,7 +155,7 @@ describe('#7: the JWT regex is linear (the reviewer’s hostile body)', () => {
     collectionFromTraffic([ex('GET', 'https://api.example.com/a', { resH: { 'content-type': 'text/plain' }, resB: hostile })], { name: 'x' });
     collectionFromTraffic([ex('GET', 'https://api.example.com/b', { resB: JSON.stringify({ v: hostile }) })], { name: 'x' });
     redactBodyText(hostile, { 'content-type': 'text/plain' });
-    expect(performance.now() - t).toBeLessThan(2000);
+    expect(performance.now() - t).toBeLessThan(2000 * TIME_SCALE);
   });
 
   it('a JWT glued to a preceding "-" is no longer found inside text (the opaque rule takes a whole value)', () => {
@@ -170,7 +171,7 @@ describe('#7: the JWT regex is linear (the reviewer’s hostile body)', () => {
       const t = performance.now();
       scrubNamedText(scrubSecretText(s));
       new TrafficSanitiser(true).responseBody(s, true);
-      expect(performance.now() - t, unit).toBeLessThan(1500);
+      expect(performance.now() - t, unit).toBeLessThan(1500 * TIME_SCALE);
     }
   });
 });
@@ -404,7 +405,7 @@ describe('#15: INFO items', () => {
     const list = Array.from({ length: 5 }, (_, k) => ex('GET', `https://api.example.com/${p}/x${k}`, { resB: '{"id":1}' }));
     const t = performance.now();
     collectionFromTraffic(list, { name: 'long' });
-    expect(performance.now() - t).toBeLessThan(500);
+    expect(performance.now() - t).toBeLessThan(500 * TIME_SCALE);
   });
 
   it('session tokens come from crypto, not Math.random (15e)', () => {

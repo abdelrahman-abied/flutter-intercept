@@ -9,6 +9,7 @@ import { App } from '../src/components/App';
 import type { Host } from '../src/host';
 import type { CollectionEndpointView, CollectionStatus, HostMsg } from '../src/protocol';
 import { status } from './fixtures';
+import { TIME_SCALE } from './time-scale';
 
 let root: HTMLElement;
 let listener: ((m: HostMsg) => void) | undefined;
@@ -89,7 +90,7 @@ describe('collections at scale: 2000 endpoints (CONTRACTS §21.9)', () => {
         if (q === 'delete r39 operation') expect(res.length).toBeGreaterThan(0);
       });
       console.log(`[collections perf] filterEndpoints "${q}" (2000): ${ms.toFixed(2)} ms`);
-      expect(ms, q).toBeLessThan(50);
+      expect(ms, q).toBeLessThan(50 * TIME_SCALE);
     }
   });
 
@@ -116,7 +117,7 @@ describe('collections at scale: 2000 endpoints (CONTRACTS §21.9)', () => {
     console.log(`[collections perf] initial 2000-endpoint capped render: ${renderMs.toFixed(1)} ms; UI filter keystroke: ${filterMs.toFixed(1)} ms`);
     expect(root.querySelectorAll('.ep-item').length).toBe(1);
     expect(root.querySelector('.ep-item')!.textContent).toContain('Operation 1999 needle-tail');
-    expect(filterMs).toBeLessThan(50);
+    expect(filterMs).toBeLessThan(50 * TIME_SCALE);
 
     // Clear filter and expand via Show more
     await act(() => { input.value = ''; input.dispatchEvent(new Event('input', { bubbles: true })); });
@@ -148,7 +149,7 @@ describe('2000 endpoints, all out of date (CONTRACTS §23.3)', () => {
   it('finds the out-of-date endpoints of 2000 in under 20 ms', () => {
     const ms = median(() => { expect(driftedEndpoints(endpoints)).toHaveLength(2000); });
     console.log(`[collections perf] driftedEndpoints (2000 × 20 changes): ${ms.toFixed(2)} ms`);
-    expect(ms).toBeLessThan(20);
+    expect(ms).toBeLessThan(20 * TIME_SCALE);
   });
 
   it('rows and the "Out of date" list render capped; opening the list < 50 ms', async () => {
@@ -172,6 +173,6 @@ describe('2000 endpoints, all out of date (CONTRACTS §23.3)', () => {
     expect(root.querySelectorAll('.ood-changes li').length).toBe(DRIFT_VIEW_LIMITS.endpoints * DRIFT_VIEW_LIMITS.changes);
     expect(root.querySelector('.ood-foot')!.textContent).toContain('and 1980 more');
     console.log(`[collections perf] 2000 out-of-date endpoints: capped render ${renderMs.toFixed(1)} ms; opening "Out of date" ${openMs.toFixed(1)} ms`);
-    expect(openMs).toBeLessThan(50);
+    expect(openMs).toBeLessThan(50 * TIME_SCALE);
   });
 });

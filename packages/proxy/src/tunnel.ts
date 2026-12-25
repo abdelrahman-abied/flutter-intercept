@@ -66,7 +66,8 @@ export async function openTunnelUpstream(o: TunnelUpstream): Promise<net.Socket>
         (err, socket) => {
           if (err || !socket) return reject(err ?? new Error('no tunnel'));
           o.timings({ connectMs: elapsed(from) });
-          socket.resume();
+          // Still paused: what the server sent first (an HTTP/2 server's SETTINGS may come in one packet with the
+          // proxy's 200) waits in the socket for its reader. Resumed here, with nobody reading yet, it would be lost.
           resolve(socket);
         },
         o.upstreamDeadlineMs,

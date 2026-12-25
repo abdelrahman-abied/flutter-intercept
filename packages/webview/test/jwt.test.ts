@@ -1,6 +1,7 @@
 // JSON Web Tokens read for the panel (CONTRACTS §25.2). Every token here is made up in the test.
 import { describe, expect, it } from 'vitest';
 import { bearerToken, claimText, decodeJwt, JWT_MAX_CHARS, JWT_MAX_DEPTH, JWT_MAX_HEADER_CHARS, localDateTime, looksLikeJwt } from '../src/jwt';
+import { TIME_SCALE } from './time-scale';
 
 const b64 = (bytes: Uint8Array | string) => Buffer.from(bytes as Uint8Array).toString('base64url');
 const token = (claims: unknown, header: unknown = { alg: 'none' }, sig = 'c2ln') =>
@@ -72,7 +73,7 @@ describe('decodeJwt', () => {
       expect(() => decodeJwt(t)).not.toThrow();
     }
     expect(decodeJwt(token('{"__proto__":{"exp":5}}'))!.times).toEqual([]);
-    expect(performance.now() - started).toBeLessThan(1000);
+    expect(performance.now() - started).toBeLessThan(1000 * TIME_SCALE);
   });
 });
 

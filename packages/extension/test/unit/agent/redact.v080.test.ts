@@ -4,6 +4,7 @@ import type { Exchange } from '@flutter-intercept/proxy';
 import { MAX_MULTIPART_BYTES, multipartBoundary, REDACTED, redactBody, redactBodyText, redactMultipart } from '../../../src/agent/redact';
 import { buildHar } from '../../../src/agent/har';
 import { redactExchange } from '../../../src/agent/samples';
+import { TIME_SCALE } from '../timing';
 
 const B = '----dart-http-boundary-7Xyz';
 const CT = `multipart/form-data; boundary=${B}`;
@@ -101,7 +102,7 @@ describe('redactMultipart (CONTRACTS §14.6)', () => {
     const hostile = Buffer.from(`--${B}\r\n` + `Content-Disposition: form-data; name="a"\r\n\r\n` + '-'.repeat(3_000_000));
     const t = Date.now();
     redactMultipart(hostile, CT);
-    expect(Date.now() - t).toBeLessThan(2000);
+    expect(Date.now() - t).toBeLessThan(2000 * TIME_SCALE);
   });
 });
 

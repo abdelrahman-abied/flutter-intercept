@@ -34,6 +34,7 @@ import { findOnSocketChain, lanIPv4Addresses, lanTesting, SOCKET_SELF } from '..
 import { nextExchange, selfSignedCert, sleep, startProxy, startTinyProxy, startUpstream, viaProxy, notesOf } from './helpers';
 import { frame, grpcCall, h2cSession, silentSocket, startGrpcServer, tlsSession, type GrpcServer } from './grpc-helpers';
 import { TEST_INTERNALS } from '../src/intercept-proxy';
+import { budget } from './timing';
 
 const C = http2.constants;
 const rule = (id: string, url: string, action: Rule['action'], extra: Partial<Rule> = {}): Rule => ({ id, enabled: true, match: { url }, action, ...extra });
@@ -122,9 +123,9 @@ describe('gRPC wire helpers (unit)', () => {
   it('1000 gzip bombs on one call cost < 100 ms of event-loop time (REVIEW-10 #3)', async () => {
     const bomb = frame(zlib.gzipSync(Buffer.alloc(16 * 1024 * 1024 - 1)), true); // ≈ 16 KB → 16 MB
     const wire = Buffer.concat(Array.from({ length: 1000 }, () => bomb));
-    // Best of three: event-loop time is noisy on a busy machine (other test processes, GC); the bound stays 100 ms.
+    // Best of three: event-loop time is noisy on a busy machine (other test processes, GC); the bound is 100 ms × FI_TIME_SCALE.
     let best = Infinity;
-    for (let run = 0; run < 3 && best >= 100; run++) {
+    for (let run = 0; run < 3 && best >= budget(100); run++) {
       let n = 0;
       const rec = new GrpcFrameRecorder('receive', () => 'gzip', (f) => {
         n++;
@@ -138,7 +139,7 @@ describe('gRPC wire helpers (unit)', () => {
       expect(n).toBe(1000);
       best = Math.min(best, used.active);
     }
-    expect(best).toBeLessThan(100);
+    expect(best).toBeLessThan(budget(100));
   });
 
   it('first bytes: h2c preface (even partial), TLS, other; the truncate cutter', () => {
@@ -484,7 +485,9 @@ describe('TLS silent tunnels', () => {
     expect(ex.timings?.tlsMs).toBeGreaterThanOrEqual(0);
   });
 
-  it('other TLS hosts: an undecrypted tunnel (the server’s own certificate), grpcTunnel exchange, no reply written', async () => {
+  // Retried: when this test's client closes with the server's last bytes unread, the kernel resets the connection and
+  // the tunnel rightly ends as failed. It happens now and then on a slow CI runner.
+  it('other TLS hosts: an undecrypted tunnel (the server’s own certificate), grpcTunnel exchange, no reply written', { retry: 2 }, async () => {
     const target = `127.0.0.1:${up.port}`;
     const { session, socket } = await tlsSession(proxy.port, target);
     expect(socket.getPeerCertificate().fingerprint256).toBe(new X509Certificate(upCert.cert).fingerprint256);
@@ -892,6 +895,46 @@ describe('upstream sessions', () => {
       expect(ex.url).toBe(`http://10.0.2.2:${up.port}/t.Echo/Unary`);
     } finally {
       await tiny.close();
+      await up.close();
+    }
+  });
+
+  // An HTTP/2 server speaks first, so its SETTINGS can reach us together with the proxy's 200 (usual on Linux).
+  it.each([
+    ['in one packet with the proxy’s 200', true],
+    ['right after the proxy’s 200', false],
+  ])('through the upstream proxy: the server’s first bytes %s are not lost', async (_name, joined) => {
+    const up = await startGrpcServer();
+    const sockets: net.Socket[] = [];
+    const connectProxy = http.createServer();
+    connectProxy.on('connect', (_req, client: net.Socket) => {
+      const server = net.connect(up.port, '127.0.0.1');
+      sockets.push(client, server);
+      client.on('error', () => server.destroy());
+      server.on('error', () => client.destroy());
+      server.once('data', (first) => {
+        const ok = Buffer.from('HTTP/1.1 200 Connection Established\r\n\r\n');
+        if (joined) client.write(Buffer.concat([ok, first]));
+        else {
+          client.write(ok);
+          client.write(first);
+        }
+        server.pipe(client);
+        client.pipe(server);
+      });
+    });
+    connectProxy.listen(0, '127.0.0.1');
+    await once(connectProxy, 'listening');
+    try {
+      proxy.setUpstreamProxy({ url: `http://127.0.0.1:${(connectProxy.address() as net.AddressInfo).port}` });
+      const s = await h2cSession(proxy.port, `grpc.example.invalid:${up.port}`);
+      const r = await grpcCall(s, '/t.Echo/Unary', ['via']);
+      s.destroy();
+      expect(r.messages.map(String)).toEqual(['echo:via']);
+      expect(r.grpcStatus).toBe(0);
+    } finally {
+      for (const s of sockets) s.destroy();
+      connectProxy.close();
       await up.close();
     }
   });

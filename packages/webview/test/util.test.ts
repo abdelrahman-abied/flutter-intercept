@@ -4,6 +4,7 @@ import {
   isJsonContentType, pauseClock, splitUrl, statusClassOf, utf8ByteLength, validateJson,
 } from '../src/util';
 import { isHostMsg } from '../src/host';
+import { TIME_SCALE } from './time-scale';
 
 describe('validateJson', () => {
   it('accepts valid JSON of every shape', () => {
@@ -34,7 +35,7 @@ describe('validateJson', () => {
     const big = JSON.stringify({ items: Array.from({ length: 50_000 }, (_, i) => ({ id: i, name: `n${i}`, tags: ['a', 'b'] })) });
     const t = performance.now();
     expect(validateJson(big).ok).toBe(true);
-    expect(performance.now() - t).toBeLessThan(1000);
+    expect(performance.now() - t).toBeLessThan(1000 * TIME_SCALE);
   });
 });
 

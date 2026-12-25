@@ -1,8 +1,9 @@
 // REVIEW-10 #2 (linear-time parsing, per-file budget), #4 (no absolute paths in problems), INFO (`__proto__` keys).
 import * as path from 'path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { decodeMessage, encodeMessage, loadGrpcSchema, skeleton } from '../../../src/grpc';
 import { FIX, readGenerated } from './helpers';
+import { TIME_SCALE } from '../timing';
 
 const bytes = (h: string) => new Uint8Array(Buffer.from(h.replace(/\s+/g, ''), 'hex'));
 
@@ -15,7 +16,7 @@ describe('linear-time parsing (REVIEW-10 #2)', () => {
     expect(text.length).toBeGreaterThan(1_000_000);
     const t = Date.now();
     const s = loadGrpcSchema([{ path: '/w/app/lib/x.pbgrpc.dart', text, label: 'lib/x.pbgrpc.dart' }]);
-    expect(Date.now() - t).toBeLessThan(300);
+    expect(Date.now() - t).toBeLessThan(300 * TIME_SCALE);
     expect(Array.isArray(s.problems)).toBe(true);
   });
 
@@ -25,9 +26,17 @@ describe('linear-time parsing (REVIEW-10 #2)', () => {
       parts.push(`class M${i} extends $pb.GeneratedMessage { static final $pb.BuilderInfo _i = $pb.BuilderInfo('M${i}', package: const $pb.PackageName('p'))..aOS(1, 'a'); }`);
       parts.push(`class M${i}_E extends $pb.ProtobufEnum { static const M${i}_E A = M${i}_E._(0, 'A'); }`);
     }
-    const t = Date.now();
-    const s = loadGrpcSchema([{ path: '/w/lib/big.pb.dart', text: parts.join('\n') }]);
-    expect(Date.now() - t).toBeLessThan(1500);
+    // The parser gives up on a file after 200 ms of wall time, which a slow CI runner needs for this one. Its clock
+    // stands still here: this checks that the whole file is read, in linear time (measured with the other clock).
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+    const t = performance.now();
+    let s: ReturnType<typeof loadGrpcSchema>;
+    try {
+      s = loadGrpcSchema([{ path: '/w/lib/big.pb.dart', text: parts.join('\n') }]);
+    } finally {
+      clock.mockRestore();
+    }
+    expect(performance.now() - t).toBeLessThan(1500 * TIME_SCALE);
     expect(s.messages).toHaveLength(8_000);
     expect(s.enumType('p.M7999.E')?.values).toEqual([{ name: 'A', number: 0 }]);
   });
@@ -35,7 +44,7 @@ describe('linear-time parsing (REVIEW-10 #2)', () => {
   it('does not rescan class headers without a body', () => {
     const t = Date.now();
     loadGrpcSchema([{ path: 'h.pb.dart', text: 'class A '.repeat(200_000) }]);
-    expect(Date.now() - t).toBeLessThan(500);
+    expect(Date.now() - t).toBeLessThan(500 * TIME_SCALE);
   });
 
   it('skips a file over the token budget as "too complex to read"', () => {

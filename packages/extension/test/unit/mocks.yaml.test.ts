@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { describe, expect, it } from 'vitest';
 import { isYamlFile, parseYaml } from '../../src/mocks/yaml';
+import { TIME_SCALE } from './timing';
 
 const fixtures = path.join(__dirname, '..', 'fixtures', 'collections');
 
@@ -48,7 +49,7 @@ describe('parseYaml', () => {
     const t = performance.now();
     const { value, problem } = parseYaml(doc, 'bomb.yaml');
     expect(problem).toBeUndefined();
-    expect(performance.now() - t).toBeLessThan(500);
+    expect(performance.now() - t).toBeLessThan(500 * TIME_SCALE);
     const v = value as Record<string, unknown[]>;
     expect(v.a9[0]).toBe(v.a9[1]); // the same object, not 10^9 copies
   });

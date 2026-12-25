@@ -25,6 +25,7 @@ import type { RulesFs } from '../../src/rules/bodyFile';
 import { SharedRulesCore } from '../../src/rules/core';
 import { checkHeaders, validateRule } from '../../src/ui/validate';
 import { FakeFs, FakeMemento, FILE, fakeValidateRule, ROOT } from './rules.fakes';
+import { TIME_SCALE } from './timing';
 
 vi.mock('vscode', () => ({}));
 
@@ -131,7 +132,7 @@ describe('#2: a small Insomnia file no longer freezes the host', () => {
   it('normaliseTemplate is linear: 5 MB of {{a}} and of {%a%} (Insomnia), and of {{a}} (Bruno) in < 1 s each (the quadratic version took 45 s at 400 KB; a loose bound keeps it stable on a loaded machine)', () => {
     for (const [text, insomnia] of [['{{a}}'.repeat(1_000_000), true], ['{%a%}'.repeat(1_000_000), true], ['{{a}}'.repeat(1_000_000), false]] as const) {
       const { value, ms } = timed(() => normaliseTemplate(text, insomnia));
-      expect(ms, `${text.slice(0, 5)} insomnia=${insomnia}`).toBeLessThan(1000);
+      expect(ms, `${text.slice(0, 5)} insomnia=${insomnia}`).toBeLessThan(1000 * TIME_SCALE);
       expect(value.length).toBeGreaterThan(0);
     }
   });
@@ -158,7 +159,7 @@ describe('#2: a small Insomnia file no longer freezes the host', () => {
         ],
       };
       const { value, ms } = timed(() => parseInsomnia(JSON.stringify(doc), 'x.json'));
-      expect(ms, `${n}`).toBeLessThan(200);
+      expect(ms, `${n}`).toBeLessThan(200 * TIME_SCALE);
       expect(value.endpoints).toHaveLength(1);
     }
   });
@@ -193,7 +194,7 @@ describe('#2: a small Insomnia file no longer freezes the host', () => {
     const t = timed(() =>
       parseBruno([{ path: 'c/bruno.json', text: '{}' }, { path: 'c/environments/e.bru', text: `vars {\n  a: 1\n  big: ${'{{a}}'.repeat(1_000_000)}\n}\n` }, { path: 'c/r.bru', text: 'get {\n  url: https://a.test/{{big}}\n}\n' }], { environment: 'e' }),
     );
-    expect(t.ms).toBeLessThan(200);
+    expect(t.ms).toBeLessThan(200 * TIME_SCALE);
   });
 
   it('through the real core reload: a 200 KB committed export (D/insdoscore.probe.ts) in < 200 ms', async () => {
@@ -208,7 +209,7 @@ describe('#2: a small Insomnia file no longer freezes the host', () => {
     };
     const t = performance.now();
     const h = await host({ version: 1, rules: [], collections: [{ id: 'ins', file: 'api/ins.json' }] }, { 'api/ins.json': JSON.stringify(doc) });
-    expect(performance.now() - t).toBeLessThan(200);
+    expect(performance.now() - t).toBeLessThan(200 * TIME_SCALE);
     expect(h.core.endpoints('ins')).toHaveLength(1);
   });
 });
@@ -451,7 +452,7 @@ describe('#13: a huge client id never freezes the integer id counter (refused wi
     expect(big.body).toMatch(/too large to keep exactly/);
     const t = timed(() => [call(store, 'users', 'create', { json: { name: 'next' } }), call(store, 'users', 'create', { json: { name: 'next2' } })]);
     expect(t.value.map((a) => JSON.parse(a.body).id)).toEqual([2, 3]);
-    expect(t.ms).toBeLessThan(50);
+    expect(t.ms).toBeLessThan(50 * TIME_SCALE);
     const s2 = storeOf(crud('/items', [{ id: 1 }])).store;
     expect(call(s2, 'items', 'create', { json: '{"id": 9007199254740993}' }).status).toBe(400);
     expect(JSON.parse(call(s2, 'items', 'create', { json: {} }).body).id).toBe(2);
@@ -471,7 +472,7 @@ describe('#13: a huge client id never freezes the integer id counter (refused wi
     const t = timed(() => call(store, 'users', 'create', { json: {} }));
     expect(t.value.status).toBe(507);
     expect(t.value.body).toMatch(/id counter is used up/);
-    expect(t.ms).toBeLessThan(20);
+    expect(t.ms).toBeLessThan(20 * TIME_SCALE);
     expect(store.generate('users', 2)[0]).toMatch(/only 0 of 2 added \(the id counter is used up/);
   });
 });

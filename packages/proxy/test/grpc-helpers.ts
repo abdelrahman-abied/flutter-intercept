@@ -73,7 +73,10 @@ export async function startGrpcServer(opts: { tls?: { key: string; cert: string 
       stream.end();
       stream.once('wantTrailers', () => stream.sendTrailers({ 'grpc-status': '0', ...trailers }));
     };
-    const head = (extra: http2.OutgoingHttpHeaders = {}) => stream.respond({ ':status': 200, 'content-type': 'application/grpc', ...extra }, { waitForTrailers: true });
+    const head = (extra: http2.OutgoingHttpHeaders = {}) => {
+      if (stream.destroyed) return; // cancelled meanwhile: respond() would throw, outside any test
+      stream.respond({ ':status': 200, 'content-type': 'application/grpc', ...extra }, { waitForTrailers: true });
+    };
     const enc = headers['grpc-encoding'];
     const decode = (m: { compressed: boolean; payload: Buffer }) => (m.compressed && enc === 'gzip' ? zlib.gunzipSync(m.payload) : m.payload);
     const name = path.split('/').pop();

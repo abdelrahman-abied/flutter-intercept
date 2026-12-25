@@ -4,6 +4,7 @@ import { detectResources } from '../../src/mocks/resources';
 import { ResourceStore, type StoreRequest } from '../../src/mocks/store';
 import { STORE_LIMITS, type MockEndpoint, type MockExample, type PathSegment, type StoreSnapshot } from '../../src/mocks/types';
 import { shopOpenApi, shopPostman } from './mocks.shop';
+import { TIME_SCALE } from './timing';
 
 const ORIGIN = 'https://api.test';
 function ex(body: unknown, status = 200, extra: Partial<MockExample> = {}): MockExample {
@@ -285,7 +286,7 @@ describe('ResourceStore: lists (§22.5)', () => {
     call(s, 'users', 'list');
     const t0 = performance.now();
     for (let i = 0; i < 20; i++) call(s, 'users', 'list');
-    expect((performance.now() - t0) / 20).toBeLessThan(5);
+    expect((performance.now() - t0) / 20).toBeLessThan(5 * TIME_SCALE);
   });
 });
 
@@ -376,7 +377,7 @@ describe('ResourceStore: limits and safety', () => {
     const fresh = storeOf(usersApi());
     const t0 = performance.now();
     expect(fresh.generate('users', 4998)).toEqual([]);
-    expect(performance.now() - t0).toBeLessThan(2000);
+    expect(performance.now() - t0).toBeLessThan(2000 * TIME_SCALE);
     const items = fresh.items('users', { offset: 2, limit: 2 }).items as { id: number; name: string; role: string }[];
     expect(items).toEqual([
       { id: 3, name: 'Sara 3', role: 'admin', email: 'sara@example.com' },

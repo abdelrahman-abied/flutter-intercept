@@ -1,5 +1,5 @@
 // CONTRACTS §17.5: `.proto` files as a schema source.
-import { expectWithin } from '../timing';
+import { expectWithin, TIME_SCALE } from '../timing';
 import * as path from 'path';
 import { describe, expect, it } from 'vitest';
 import { decodeMessage, encodeMessage, isGrpcGeneratedFile, isProtoFile, loadGrpcSchema, skeleton } from '../../../src/grpc';
@@ -233,7 +233,7 @@ describe('bad .proto input', () => {
       expect(text.length).toBeGreaterThan(900_000);
       const t = Date.now();
       const s = one(text);
-      expect(Date.now() - t, text.slice(0, 30)).toBeLessThan(300);
+      expect(Date.now() - t, text.slice(0, 30)).toBeLessThan(300 * TIME_SCALE);
       expect(Array.isArray(s.problems)).toBe(true);
     }
   });
@@ -253,7 +253,7 @@ describe('REVIEW-11 regressions', () => {
     const text = `syntax = "proto3"; ${'message X{}'.repeat(32_000)}`;
     const t = Date.now();
     const s = one(text);
-    expect(Date.now() - t).toBeLessThan(300);
+    expect(Date.now() - t).toBeLessThan(300 * TIME_SCALE);
     expect(s.messages.filter((m) => m.name === 'X')).toHaveLength(1);
     expect(s.problems[0]).toMatch(/^protos\/x\.proto: X is defined twice; the second one is skipped/);
     // distinct names that collide in Dart stay linear too
@@ -263,7 +263,7 @@ describe('REVIEW-11 regressions', () => {
     const collide = `syntax = "proto3"; ${flat} message A { ${nested} }`;
     const t2 = Date.now();
     const c = one(collide);
-    expect(Date.now() - t2).toBeLessThan(300);
+    expect(Date.now() - t2).toBeLessThan(300 * TIME_SCALE);
     expect(c.message('A.B15999')?.dartClass).toBe('A_B15999_');
   });
 
@@ -274,7 +274,7 @@ describe('REVIEW-11 regressions', () => {
     const text = `message ${name} {${body}}`;
     const t = Date.now();
     const s = one(text);
-    expect(Date.now() - t).toBeLessThan(300);
+    expect(Date.now() - t).toBeLessThan(300 * TIME_SCALE);
     expect(s.problems).toHaveLength(1);
     expect(s.problems[0].length).toBeLessThanOrEqual(300);
     expect(s.problems[0]).toMatch(/longer than 512 characters/);
@@ -288,7 +288,7 @@ describe('REVIEW-11 regressions', () => {
     text += '}}';
     const t = Date.now();
     const s = loadGrpcSchema([{ path: 'deep.proto', text }]);
-    expect(Date.now() - t).toBeLessThan(600);
+    expect(Date.now() - t).toBeLessThan(600 * TIME_SCALE);
     expect(s.problems.length).toBeLessThanOrEqual(50);
     expect(s.problems.every((p) => p.length <= 300)).toBe(true);
   });

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { bodyShape, shapeOf } from '../../../src/agent/shape';
+import { TIME_SCALE } from '../timing';
 
 describe('shapeOf', () => {
   it('primitives, objects, integer vs number', () => {
@@ -67,7 +68,7 @@ describe('size budget', () => {
     expect(text.length).toBeGreaterThan(1_000_000);
     const t0 = Date.now();
     const r = bodyShape(text);
-    expect(Date.now() - t0).toBeLessThan(2000);
+    expect(Date.now() - t0).toBeLessThan(2000 * TIME_SCALE);
     const out = JSON.stringify(r.shape);
     expect(out.length).toBeLessThan(4000);
     expect(r.shape).toMatchObject({ data: { users: { length: 2500, '[]': { id: 'integer', email: 'string|null', orders: { length: '0-3' } } } } });
@@ -89,7 +90,7 @@ describe('size budget', () => {
     expect(text.length).toBeGreaterThan(1_000_000);
     const t0 = Date.now();
     const r = shapeOf(JSON.parse(text));
-    expect(Date.now() - t0).toBeLessThan(2000);
+    expect(Date.now() - t0).toBeLessThan(2000 * TIME_SCALE);
     expect(JSON.stringify(r.shape).length).toBeLessThanOrEqual(4000);
     expect(r.truncated).toBe(true);
     expect(r.depth).toBeLessThan(6);

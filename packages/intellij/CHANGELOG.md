@@ -21,6 +21,9 @@
   - Turning interception on or off while the app ran, then pressing **Run** or **Debug** again, started a second app next to
     the first. Now the new one replaces it.
   - The file and line next to **Called from** open the code when you click them.
+  - When the IDE was force quit or crashed during a session on an Android phone, the phone kept our `adb reverse` port link.
+  - gRPC without TLS could fail with "Protocol error" behind an upstream proxy, most often on Linux.
+  - Bundled libraries with known security advisories are updated (`ws`, `zod`, `hono`, `semver`, `fast-uri`).
 
 ## 0.16.1 (preview)
 

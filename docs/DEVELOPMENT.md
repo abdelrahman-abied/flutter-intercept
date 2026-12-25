@@ -31,6 +31,9 @@ npm run build          # builds every package in order: proxy → webview → ex
 npm test               # unit tests of every package
 ```
 
+Some tests have time limits. On a slow or busy machine, `FI_TIME_SCALE=5 npm test` makes them five times longer; CI does
+that (`.github/workflows/ci.yml`).
+
 Build order matters:
 
 - The webview imports `@flutter-intercept/proxy/rules` from `packages/proxy/dist`.

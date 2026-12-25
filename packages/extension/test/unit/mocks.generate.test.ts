@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { generateFromSchema } from '../../src/mocks/generate';
 import { COLLECTION_LIMITS } from '../../src/mocks/types';
 import { parseYaml } from '../../src/mocks/yaml';
+import { TIME_SCALE } from './timing';
 
 describe('generateFromSchema', () => {
   it('is deterministic across repeated calls', () => {
@@ -315,7 +316,7 @@ describe('generateFromSchema', () => {
     const root = value as Record<string, unknown>;
     const t0 = performance.now();
     const res = generateFromSchema(root.s8, root);
-    expect(performance.now() - t0).toBeLessThan(1000);
+    expect(performance.now() - t0).toBeLessThan(1000 * TIME_SCALE);
     expect(res.problems.length).toBeGreaterThan(0);
   });
 });

@@ -9,6 +9,7 @@ import type { Host } from '../src/host';
 import type { Exchange, HostMsg, Rule, SessionWarning, ViewMsg } from '../src/protocol';
 import type { Frame } from '../src/frames';
 import { ex, rule, status } from './fixtures';
+import { TIME_SCALE } from './time-scale';
 
 let root: HTMLElement;
 let posted: ViewMsg[];
@@ -263,7 +264,7 @@ describe('frames viewer', () => {
     const perAppend = (performance.now() - t1) / 50;
     console.info(`[frames render] open 500-frame socket ${openMs.toFixed(1)} ms; live append ${perAppend.toFixed(2)} ms each (${frameRows().length} rows in DOM)`);
     expect(frameRows().at(-1)!.getAttribute('data-n')).toBe(String(40 + 500 + 49));
-    expect(openMs).toBeLessThan(500);
+    expect(openMs).toBeLessThan(500 * TIME_SCALE);
     expect(perAppend).toBeLessThan(50);
   });
 });

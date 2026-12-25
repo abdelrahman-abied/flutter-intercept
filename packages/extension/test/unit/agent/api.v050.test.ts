@@ -11,6 +11,7 @@ import { toolAnnotations } from '../../../src/agent/mcp/server';
 import { AgentToolError, type AgentAccess, type AppLauncher } from '../../../src/agent/types';
 import { validateRules } from '../../../src/ui/controller';
 import type { SessionWarning } from '../../../src/ui/protocol';
+import { TIME_SCALE } from '../timing';
 
 type Frame = NonNullable<Exchange['frames']>[number];
 
@@ -351,7 +352,7 @@ describe('redaction helpers (v0.5.0)', () => {
       redactFrameText(doc);
       redactBodyText(JSON.stringify({ query: doc }));
     }
-    expect(Date.now() - t).toBeLessThan(5000);
+    expect(Date.now() - t).toBeLessThan(5000 * TIME_SCALE);
   });
 
   it('GET GraphQL parameters; resend restores what the agent saw', () => {

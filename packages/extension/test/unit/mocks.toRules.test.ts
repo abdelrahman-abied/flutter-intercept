@@ -7,6 +7,7 @@ import { compileRules, findRule, isInvalidMatcher, isSafeRegexSource, simplifyRe
 import { cutMiddle, displayPath, escapeRegex, MAX_SOURCE, toRules } from '../../src/mocks/toRules';
 import type { MockEndpoint, MockExample, ParsedCollection, ToRulesOptions } from '../../src/mocks/types';
 import { validateRule } from '../../src/ui/validate';
+import { TIME_SCALE } from './timing';
 
 const expected = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'fixtures', 'collections', 'shop.expected.json'), 'utf8'));
 
@@ -409,7 +410,7 @@ describe('fuzz: every generated rule is safe, valid, matches its own URL and sta
     ];
     const t = performance.now();
     for (let i = 0; i < 10; i++) for (const u of hostile) findRule(compiled, 'GET', u);
-    expect((performance.now() - t) / (10 * hostile.length)).toBeLessThan(5);
+    expect((performance.now() - t) / (10 * hostile.length)).toBeLessThan(5 * TIME_SCALE);
   });
 });
 

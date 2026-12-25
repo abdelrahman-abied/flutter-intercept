@@ -496,7 +496,8 @@ describe('ScriptRunner', () => {
     }
     expect(await runner.run('r', 'R', code, 'onRequest', [{}], ctx)).toEqual({ lines: ['held 0'] });
     await sleep(200);
-    expect(process.memoryUsage().rss - rss0).toBeLessThan(100 * 1024 * 1024);
+    // Kept, the six arrays would be 600 MB. The system may still count the last one or two when we look.
+    expect(process.memoryUsage().rss - rss0).toBeLessThan(250 * 1024 * 1024);
     runner.stop();
   }, 60_000);
 

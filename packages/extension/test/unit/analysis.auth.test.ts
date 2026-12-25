@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Exchange } from '@flutter-intercept/proxy';
 import { analyzeAuth, isAuthEndpoint, isRefreshCall } from '../../src/analysis/auth';
+import { TIME_SCALE } from './timing';
 
 const API = 'https://api.example.com';
 const T = 1_760_000_000_000;
@@ -214,7 +215,7 @@ describe('analyzeAuth', () => {
     }
     const started = Date.now();
     const { flows } = analyzeAuth(big);
-    expect(Date.now() - started).toBeLessThan(2000);
+    expect(Date.now() - started).toBeLessThan(2000 * TIME_SCALE);
     expect(flows).toHaveLength(2000);
     expect(flows.every((f) => f.steps.length === 3 && !f.problem)).toBe(true);
   });

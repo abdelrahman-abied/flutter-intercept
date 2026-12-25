@@ -9,6 +9,7 @@ import type { Host } from '../src/host';
 import type { CollectionStatus, HostMsg, StoreResourceView, ViewMsg } from '../src/protocol';
 import { storeColumns, STORE_VIEW_LIMITS } from '../src/store';
 import { status } from './fixtures';
+import { TIME_SCALE } from './time-scale';
 
 let root: HTMLElement;
 let listener: ((m: HostMsg) => void) | undefined;
@@ -60,7 +61,7 @@ describe('remembered data at scale (CONTRACTS §22.13)', () => {
     for (let i = 0; i < 20; i++) storeColumns(records, 'id');
     const ms = (performance.now() - t0) / 20;
     expect(storeColumns(records, 'id')).toHaveLength(STORE_VIEW_LIMITS.columns);
-    expect(ms).toBeLessThan(2);
+    expect(ms).toBeLessThan(2 * TIME_SCALE);
   });
 
   it('Data view first render < 30 ms; 5 000 records render capped; filtering < 50 ms', async () => {
@@ -104,9 +105,9 @@ describe('remembered data at scale (CONTRACTS §22.13)', () => {
 
     console.log(`[store perf] Data view ${dataMs.toFixed(1)} ms (100 resources); 5000-record table ${tableMs.toFixed(1)} ms; `
       + `filter keystroke ${keyMs.toFixed(1)} ms; filtered answer ${answerMs.toFixed(1)} ms`);
-    expect(dataMs).toBeLessThan(30);
-    expect(tableMs).toBeLessThan(50);
-    expect(keyMs).toBeLessThan(50);
-    expect(answerMs).toBeLessThan(50);
+    expect(dataMs).toBeLessThan(30 * TIME_SCALE);
+    expect(tableMs).toBeLessThan(50 * TIME_SCALE);
+    expect(keyMs).toBeLessThan(50 * TIME_SCALE);
+    expect(answerMs).toBeLessThan(50 * TIME_SCALE);
   });
 });

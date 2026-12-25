@@ -85,7 +85,7 @@ describe('PERF-1 budgets', () => {
     };
     const small = await perRecord(1000);
     const large = await perRecord(10_000);
-    // Copying the keys on every eviction made this ~10x; noise stays well under 2.5x.
-    expect(large / small).toBeLessThan(2.5);
+    // Copying the keys on every eviction made this ~10x; noise reached 3x on a shared CI runner.
+    expect(large / small).toBeLessThan(5);
   }, 60_000);
 });

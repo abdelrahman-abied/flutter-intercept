@@ -5,6 +5,7 @@ import { checkValue, ModelLookup, pathKey } from '../../src/contract/check';
 import { parseGeneratedDart } from '../../src/contract/generated';
 import { IntegralDouble, parseJson } from '../../src/contract/json';
 import { LinkedModel, linkModelsToOwner } from '../../src/contract/owner';
+import { TIME_SCALE } from './timing';
 
 const FIX = path.join(__dirname, 'fixtures', 'contract');
 const DEMO = path.join(__dirname, '..', '..', '..', '..', 'samples', 'demo_app', 'lib');
@@ -236,14 +237,14 @@ describe('limits', () => {
       const r = parseJson(body);
       if (r.ok) checkValue(r.value, m, false, demo, { method: 'GET', urlPath: '/users/1' });
     }
-    expect((performance.now() - t0) / 200).toBeLessThan(5);
+    expect((performance.now() - t0) / 200).toBeLessThan(5 * TIME_SCALE);
 
     const many = JSON.stringify(Array.from({ length: 50_000 }, (_, i) => ({ userId: 1, id: i, title: 't', completed: true })));
     const t1 = performance.now();
     const r = parseJson(many);
     const out = r.ok ? checkValue(r.value, demo.get('Todo')!, true, demo, { method: 'GET', urlPath: '/todos', maxNodes: 10_000 }) : undefined;
     expect(out?.partial).toMatch(/stopped after 10000 values/);
-    expect(performance.now() - t1).toBeLessThan(1000);
+    expect(performance.now() - t1).toBeLessThan(1000 * TIME_SCALE);
   });
 
   it('pathKey matches the proxy jsonpath canonical form', () => {

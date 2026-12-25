@@ -6,6 +6,7 @@ import { mergeCollectionVars, parsePostmanEnvironment } from '../../src/mocks/en
 import { isInsomniaDoc, parseInsomnia, parseInsomniaDoc } from '../../src/mocks/insomnia';
 import { parsePostman, postmanCollectionVariables } from '../../src/mocks/postman';
 import type { MockEndpoint } from '../../src/mocks/types';
+import { TIME_SCALE } from './timing';
 
 const fixtures = path.join(__dirname, '..', 'fixtures', 'collections');
 const read = (name: string): string => fs.readFileSync(path.join(fixtures, name), 'utf8');
@@ -153,7 +154,7 @@ describe('Insomnia variables and templates', () => {
   it('a Nunjucks injection finishes fast as plain text', () => {
     const loop = '{% for i in range(0, 1000000000) %}{{ i }}{% endfor %}'.repeat(100);
     const { value, ms } = timed(() => parseInsomniaDoc(doc(`https://api.x.example/${loop}`)));
-    expect(ms).toBeLessThan(200);
+    expect(ms).toBeLessThan(200 * TIME_SCALE);
     expect(value.endpoints[0].origin).toBe('https://api.x.example');
     expectCleanProblems(value.problems);
   });
@@ -271,7 +272,7 @@ describe('Insomnia hostile input', () => {
     const { value, ms } = timed(() =>
       parseInsomniaDoc({ type: 'collection.insomnia.rest/5.0', collection: [...children, { name: 'Shallow', url: 'https://api.x.example/s', method: 'GET' }] }),
     );
-    expect(ms).toBeLessThan(200);
+    expect(ms).toBeLessThan(200 * TIME_SCALE);
     expect(value.endpoints.map((e) => e.name)).toEqual(['Shallow']);
     expect(value.problems.join('\n')).toMatch(/exceeds maximum depth of 32/);
 
@@ -294,7 +295,7 @@ describe('Insomnia hostile input', () => {
     const huge = 'u'.repeat(1_000_000);
     resources.push({ _id: 'big', _type: 'request', parentId: 'wrk', name: huge, url: `https://api.x.example/${huge}`, metaSortKey: -1e9 });
     const { value, ms } = timed(() => parseInsomniaDoc({ _type: 'export', __export_format: 4, resources }));
-    expect(ms).toBeLessThan(200);
+    expect(ms).toBeLessThan(200 * TIME_SCALE);
     expect(value.endpoints).toHaveLength(2000);
     expect(value.problems.some((p) => /more than 2000 endpoints/.test(p))).toBe(true);
     expect(value.problems.some((p) => /URL exceeds 8192 characters/.test(p))).toBe(true);
@@ -317,7 +318,7 @@ describe('Insomnia hostile input', () => {
     for (let i = 1; i < 12; i++) lines.push(`a${i}: &a${i} [${Array(10).fill(`{name: f, children: *a${i - 1}}`).join(', ')}]`);
     lines.push('collection: *a11');
     const { value, ms } = timed(() => parseInsomnia(lines.join('\n'), 'bomb.yaml'));
-    expect(ms).toBeLessThan(200);
+    expect(ms).toBeLessThan(200 * TIME_SCALE);
     expect(value.problems.some((p) => /walk exceeded|more than 2000 endpoints|exceeds/.test(p))).toBe(true);
     expectCleanProblems(value.problems);
   });

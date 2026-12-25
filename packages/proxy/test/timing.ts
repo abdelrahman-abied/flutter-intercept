@@ -1,7 +1,7 @@
 // QUALITY-1 Q8: timing checks that don't flake on a busy machine.
 import { performance } from 'perf_hooks';
 
-/** Multiplier for every time budget (set FI_TIME_SCALE=3 on slow / shared CI runners). */
+/** Multiplier for every time budget (ci.yml sets FI_TIME_SCALE=5: shared runners are slow). */
 export const TIME_SCALE = Math.max(1, Number(process.env.FI_TIME_SCALE) || 1);
 
 /** A budget in ms, scaled by FI_TIME_SCALE. */

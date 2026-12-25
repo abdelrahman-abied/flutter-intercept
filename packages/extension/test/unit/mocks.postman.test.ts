@@ -6,6 +6,7 @@ import { mergeCollectionVars, parsePostmanEnvironment } from '../../src/mocks/en
 import { parsePostman, postmanCollectionVariables } from '../../src/mocks/postman';
 import { parseYaml } from '../../src/mocks/yaml';
 import { COLLECTION_LIMITS, type CollectionVars, type ParsedCollection } from '../../src/mocks/types';
+import { TIME_SCALE } from './timing';
 
 const fixtures = path.join(__dirname, '..', 'fixtures', 'collections');
 const readJson = (name: string): unknown => JSON.parse(fs.readFileSync(path.join(fixtures, name), 'utf8'));
@@ -453,7 +454,7 @@ describe('parsePostman', () => {
     const parsed = parsePostman(yaml.value, emptyVars());
     const elapsedMs = performance.now() - t0;
 
-    expect(elapsedMs).toBeLessThan(1000);
+    expect(elapsedMs).toBeLessThan(1000 * TIME_SCALE);
     expect(parsed.problems).toHaveLength(1);
     expect(parsed.problems[0]).toContain(String(COLLECTION_LIMITS.walkNodes));
   });

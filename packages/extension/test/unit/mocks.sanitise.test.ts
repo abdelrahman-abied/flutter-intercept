@@ -4,6 +4,7 @@ import * as path from 'path';
 import { describe, expect, it } from 'vitest';
 import { sanitisePostman } from '../../src/mocks/sanitise';
 import { parseYaml } from '../../src/mocks/yaml';
+import { TIME_SCALE } from './timing';
 
 const fixtures = path.join(__dirname, '..', 'fixtures', 'collections');
 const readJson = (name: string): unknown => JSON.parse(fs.readFileSync(path.join(fixtures, name), 'utf8'));
@@ -518,7 +519,7 @@ describe('sanitisePostman', () => {
     const res = sanitisePostman(yaml.value);
     const elapsedMs = performance.now() - t0;
 
-    expect(elapsedMs).toBeLessThan(1000);
+    expect(elapsedMs).toBeLessThan(1000 * TIME_SCALE);
     expect(res.removed).toContain('the rest of the collection was not copied (too large)');
     expect(JSON.stringify(res.doc)).not.toContain('SHOULD-NOT-BE-COPIED-PAST-BUDGET');
   });

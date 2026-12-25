@@ -92,7 +92,7 @@ describe('#3: what the index reads', () => {
       const t0 = Date.now();
       expect(nodeFs.read(fifo, 1_000_000)).toBeUndefined();
       expect(nodeFs.read('/dev/zero', 1_000_000)).toBeUndefined();
-      expect(Date.now() - t0).toBeLessThan(1000);
+      expect(Date.now() - t0).toBeLessThan(1000 * TIME_SCALE);
       const big = path.join(dir, 'big.g.dart');
       fs.writeFileSync(big, 'x'.repeat(2000));
       expect(nodeFs.read(big, 1000)).toBeUndefined();

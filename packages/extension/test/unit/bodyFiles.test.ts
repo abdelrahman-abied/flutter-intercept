@@ -20,6 +20,7 @@ import {
   saveBytesAs,
   TRUNCATED_NOT_OPENABLE,
 } from '../../src/ui/bodyFiles';
+import { TIME_SCALE } from './timing';
 
 const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from([0xff, 0x00, 0x80])]);
 const PDF = Buffer.from('%PDF-1.7\n%\u00e2\u00e3\n', 'latin1');
@@ -99,7 +100,7 @@ describe('names', () => {
     expect(long.endsWith('x.png')).toBe(true);
     const t = Date.now();
     expect(bodyFileName([`a${'. '.repeat(100_000)}b`], 'png', undefined).length).toBeLessThanOrEqual(MAX_NAME_CHARS);
-    expect(Date.now() - t).toBeLessThan(1000);
+    expect(Date.now() - t).toBeLessThan(1000 * TIME_SCALE);
     for (const raw of ['\u202e\u2066'.repeat(3000), '\ud83d\ude00'.repeat(200), `${'../'.repeat(2000)}x`]) {
       expect(bodyFileName([raw], undefined, undefined)).toMatch(/^[A-Za-z0-9_-][A-Za-z0-9._ -]{0,99}$/);
     }

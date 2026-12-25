@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { parseOpenApi } from '../../src/mocks/openapi';
 import { COLLECTION_LIMITS, type CollectionVars, type VariableSource } from '../../src/mocks/types';
 import { parseYaml } from '../../src/mocks/yaml';
+import { TIME_SCALE } from './timing';
 
 const fixtures = path.join(__dirname, '..', 'fixtures', 'collections');
 
@@ -306,7 +307,7 @@ describe('parseOpenApi', () => {
 
     const t0 = performance.now();
     const res = parseOpenApi(parsed.value, makeVars());
-    expect(performance.now() - t0).toBeLessThan(1000);
+    expect(performance.now() - t0).toBeLessThan(1000 * TIME_SCALE);
     expect(res.problems.length).toBeGreaterThan(0);
 
     // A shallow DAG of numbers hits walkNodes (200_000) before exampleBodyBytes (5 MB).
@@ -321,7 +322,7 @@ describe('parseOpenApi', () => {
 
     const t1 = performance.now();
     const shallowRes = parseOpenApi(shallowParsed.value, makeVars());
-    expect(performance.now() - t1).toBeLessThan(1000);
+    expect(performance.now() - t1).toBeLessThan(1000 * TIME_SCALE);
     expect(shallowRes.problems.some((p) => p.includes(String(COLLECTION_LIMITS.walkNodes)))).toBe(true);
   });
 
@@ -604,7 +605,7 @@ describe('parseOpenApi', () => {
 
     const t0 = performance.now();
     const refRes = parseOpenApi(refDoc, makeVars());
-    expect(performance.now() - t0).toBeLessThan(2000);
+    expect(performance.now() - t0).toBeLessThan(2000 * TIME_SCALE);
     const refTotalBytes = refRes.endpoints.reduce((n, e) => n + e.examples.reduce((m, x) => m + x.body.length, 0), 0);
     expect(refTotalBytes).toBeLessThanOrEqual(64 * 1024 * 1024);
     expect(refRes.problems).toHaveLength(1);
@@ -626,7 +627,7 @@ describe('parseOpenApi', () => {
 
     const t1 = performance.now();
     const yamlRes = parseOpenApi(yamlParsed.value, makeVars());
-    expect(performance.now() - t1).toBeLessThan(2000);
+    expect(performance.now() - t1).toBeLessThan(2000 * TIME_SCALE);
     const yamlTotalBytes = yamlRes.endpoints.reduce((n, e) => n + e.examples.reduce((m, x) => m + x.body.length, 0), 0);
     expect(yamlTotalBytes).toBeLessThanOrEqual(64 * 1024 * 1024);
     expect(yamlRes.problems).toHaveLength(1);

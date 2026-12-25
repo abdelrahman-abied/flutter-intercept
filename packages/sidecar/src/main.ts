@@ -46,6 +46,9 @@ export function main(): void {
     force.unref();
     void (host?.shutdown() ?? Promise.resolve()).finally(() => process.exit(code));
   };
+  // The IDE is gone without a word (crashed, force quit): both pipes break at once. Without these listeners each failed
+  // write is an uncaught exception, whose log line is another failed write, and the clean-up below never gets its turn.
+  for (const pipe of [process.stdout, process.stderr]) pipe.on('error', () => exit(0));
   const peer = new RpcPeer({
     input: process.stdin,
     output: process.stdout,

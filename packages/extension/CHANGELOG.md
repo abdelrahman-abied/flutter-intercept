@@ -55,6 +55,8 @@
 - The file and line next to **Called from** looked like a link but did nothing. A click now opens the code.
 - Background isolates stay intercepted when another debugger resumes one of them first.
 - Saving an export over a symbolic link replaces the link; it no longer writes to the file behind it.
+- gRPC without TLS could fail with "Protocol error" behind an upstream proxy, most often on Linux.
+- Bundled libraries with known security advisories are updated (`ws`, `zod`, `hono`, `semver`, `fast-uri`).
 
 ## 0.16.0
 

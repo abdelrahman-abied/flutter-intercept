@@ -138,3 +138,64 @@ describe('dist/sidecar.js', () => {
     expect(code).toBe(0);
   }, 60_000);
 });
+
+// The IDE is force quit or crashes: no shutdown request, and stdin, stdout and stderr break at the same moment.
+describe.skipIf(process.platform === 'win32')('the IDE disappears during a session', () => {
+  it('still removes the adb reverse and exits', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fi-gone-'));
+    try {
+      const calls = path.join(dir, 'adb.log');
+      fs.writeFileSync(calls, '');
+      fs.mkdirSync(path.join(dir, 'sdk', 'platform-tools'), { recursive: true });
+      fs.writeFileSync(
+        path.join(dir, 'sdk', 'platform-tools', 'adb'),
+        `#!/bin/sh\necho "$*" >> '${calls}'\n[ "$1" = devices ] && printf 'List of devices attached\\nPHONE1\\tdevice\\n'\nexit 0\n`,
+        { mode: 0o755 },
+      );
+      fs.mkdirSync(path.join(dir, 'app', 'lib'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'app', 'pubspec.yaml'), 'name: app\nenvironment:\n  sdk: ^3.0.0\n');
+      fs.writeFileSync(path.join(dir, 'app', 'lib', 'main.dart'), 'void main() {}\n');
+      const child = spawn(process.execPath, [bundle], { env: { ...process.env, ANDROID_HOME: path.join(dir, 'sdk') }, stdio: ['pipe', 'pipe', 'pipe'] });
+      const exited = new Promise<number | null>((resolve) => child.once('exit', (code) => resolve(code)));
+      child.stdin.on('error', () => undefined);
+      child.stderr.resume();
+      const answers = new Map<number, (m: any) => void>();
+      let buf = '';
+      child.stdout.on('data', (c: Buffer) => {
+        buf += c.toString('utf8');
+        let nl: number;
+        while ((nl = buf.indexOf('\n')) >= 0) {
+          const msg = JSON.parse(buf.slice(0, nl));
+          buf = buf.slice(nl + 1);
+          if (msg.method) child.stdin.write(`${JSON.stringify({ id: msg.id, result: null })}\n`);
+          else answers.get(msg.id)?.(msg);
+        }
+      });
+      const request = (id: number, method: string, params: unknown) =>
+        new Promise<any>((resolve) => {
+          answers.set(id, resolve);
+          child.stdin.write(`${JSON.stringify({ id, method, params })}\n`);
+        });
+      const projectRoot = path.join(dir, 'app');
+      await request(1, 'init', {
+        dataDir: path.join(dir, 'data'),
+        workspaceFolders: [projectRoot],
+        settings: { enabled: true, port: 0, agent: { access: 'readOnly', redactSecrets: true, screenshots: false, mcpPort: 0 } },
+        theme: 'dark',
+        ide: { name: 'Test IDE', version: '1', pluginVersion: '0.17.0' },
+      });
+      const launch = { launchId: 'l1', projectRoot, program: path.join(projectRoot, 'lib', 'main.dart'), deviceId: 'PHONE1', deviceKind: 'android-device', flutterMode: 'debug', additionalArgs: [] };
+      expect((await request(2, 'prepareLaunch', launch)).result.kind).toBe('rewrite');
+      await request(3, 'sessionStarted', { launchId: 'l1', sessionId: 's1', deviceId: 'PHONE1' });
+      expect(fs.readFileSync(calls, 'utf8')).toMatch(/^-s PHONE1 reverse tcp:/m);
+
+      child.stdin.destroy();
+      child.stdout.destroy();
+      child.stderr.destroy();
+      expect(await exited).toBe(0);
+      expect(fs.readFileSync(calls, 'utf8')).toMatch(/^-s PHONE1 reverse --remove tcp:/m);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+});
