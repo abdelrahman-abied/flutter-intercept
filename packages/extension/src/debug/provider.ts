@@ -2,9 +2,11 @@ import * as vscode from 'vscode';
 import { ReverseTracker, withSoftTimeout } from '../adb';
 import { writeEntry } from '../entry/generator';
 import type { LanOpening, ProxyHost } from '../proxyHost';
+import { usesGrpc } from '../source/resolve';
 import { LanDeps, newLanDefinesPath, prepareLan, writeLanDefines } from './lanPrepare';
+import { LaunchTimer } from './launchTimer';
 import { PacServer, WebPacSource } from './pacServer';
-import { DebugConfig, isWebDevice, MARKER_KEY, ORIGINAL_PROGRAM_KEY, rewriteDebugConfig, RewriteResult } from './rewrite';
+import { DebugConfig, GRPC_UNUSED_LOG, isWebDevice, MARKER_KEY, ORIGINAL_PROGRAM_KEY, rewriteDebugConfig, RewriteResult } from './rewrite';
 
 export interface InterceptEvent {
   time: number;
@@ -24,6 +26,8 @@ export interface PrepareDeps {
   getCaCertPem: () => Promise<string>;
   log: (msg: string) => void;
   events: InterceptEvent[];
+  /** CONTRACTS §25.7: an intercepted launch was prepared (the host logs the time to its first request). */
+  launched?: () => void;
   /** Max time the launch waits for adb (the reverse keeps going in the background). */
   adbBudgetMs?: number;
   reverses: ReverseTracker;
@@ -134,6 +138,7 @@ function rewriteFor(
     settingsToolArgs: dartSettingsToolArgs(folder),
     captureSource: vscode.workspace.getConfiguration('flutterIntercept', folder?.uri).get<boolean>('captureSource', true),
     grpcEnabled: vscode.workspace.getConfiguration('flutterIntercept', folder?.uri).get<boolean>('grpc.enabled', true),
+    usesGrpc,
     folder: folder?.uri.fsPath,
     workspaceFolders: (vscode.workspace.workspaceFolders ?? []).map((w) => w.uri.fsPath),
     activeFile: active?.scheme === 'file' ? active.fsPath : undefined,
@@ -152,24 +157,34 @@ export async function prepareLaunch(
 ): Promise<vscode.DebugConfiguration> {
   const dartCodeRanFirst = typeof config.debuggerType === 'number' && config.toolEnv !== undefined;
   try {
+    const timer = new LaunchTimer(); // CONTRACTS §25.7
     const settings = readSettings(folder);
     // First pass decides whether this launch is intercepted (no CA yet: nothing is written from it).
     let result = rewriteFor(folder, config, settings, settings.port, undefined, '');
     if (result.kind === 'rewrite' || (result.kind === 'skip' && result.needsCa)) {
+      timer.mark();
+      // One after the other on purpose: starting the proxy loads the CA itself (so it is ready afterwards), and the
+      // device is asked for last because Dart-Code may still change its selection while a first start creates the CA.
       const port = await deps.proxyHost.start();
+      timer.mark('proxy');
       const caCertPem = await deps.getCaCertPem();
+      timer.mark('ca');
       // Before Dart-Code (no deviceId yet) the host depends on the device Dart-Code will pick.
       const flutter = result.kind === 'rewrite' && result.debuggerType === 'Flutter';
-      const selected = flutter && typeof config.deviceId !== 'string' ? await selectedDeviceId() : undefined;
+      const askDevice = flutter && typeof config.deviceId !== 'string';
+      const selected = askDevice ? await selectedDeviceId() : undefined;
+      if (askDevice) timer.mark('device');
       // Physical iOS (CONTRACTS §7): LAN listener + token, or no interception when there is no LAN.
       let lanInfo: Awaited<ReturnType<typeof prepareLan>> = { physicalIos: false };
       if (flutter && !isWebDevice(selected)) {
         const sdkHint = typeof config.flutterSdkPath === 'string' ? config.flutterSdkPath : vscode.workspace.getConfiguration('dart', folder?.uri).get<string>('flutterSdkPath');
         lanInfo = await prepareLan(deps.lan, typeof config.deviceId === 'string' ? config.deviceId : selected, deps.log, sdkHint || undefined);
+        timer.mark('lan');
       }
       // Flutter Web (CONTRACTS §14.7): a PAC URL with DIRECT fallback.
       const webLaunch = (result.kind === 'skip' && result.needsCa) || isWebDevice(selected);
       const web = webLaunch ? await webExtras(deps, port) : {};
+      if (webLaunch) timer.mark('pac');
       const definesFile = lanInfo.lan && deps.lanDefinesDir ? newLanDefinesPath(deps.lanDefinesDir) : undefined;
       result = rewriteFor(folder, config, settings, port, selected, caCertPem, { ...lanInfo, definesFile }, web);
       if ((result.kind === 'skip' && result.noLan) || (result.kind === 'restore' && lanInfo.physicalIos && !lanInfo.lan)) {
@@ -199,16 +214,20 @@ export async function prepareLaunch(
       // Replace, not merge: the result may have dropped keys (an earlier entry rewrite, LAN marker).
       for (const k of Object.keys(config)) if (!(k in result.config)) delete config[k];
       Object.assign(config, result.config);
+      deps.log(timer.summary());
+      deps.launched?.();
       return config;
     }
     if (result.kind !== 'rewrite') return config;
     await writeEntry(result.plan);
     if (result.lanDefines) await writeLanDefines(result.lanDefines.path, result.lanDefines.content);
+    timer.mark('entry');
     const port = result.config.flutterInterceptPort as number;
     deps.log(
       `[${hook}] mode=${result.mode} ${result.debuggerType} device=${result.deviceId ?? '(unknown)'} program ${result.plan.program} -> ${result.plan.entryPath} ` +
         `(import ${result.plan.targetImport}, proxy ${result.proxyHost}:${port}${result.debuggerType === 'Flutter' ? ' via --dart-define' : ' (entry default)'}, sha ${result.plan.sha})`,
     );
+    if (result.grpcUnused) deps.log(GRPC_UNUSED_LOG);
     deps.events.push({
       time: Date.now(),
       hook,
@@ -224,9 +243,12 @@ export async function prepareLaunch(
     if (result.needsAdbReverse) {
       // Device unknown: physical devices only; an emulator is repaired at session start (CONTRACTS §4b).
       await withSoftTimeout(deps.reverses.reverse(port, result.deviceId, { physicalOnly: !result.deviceId }), deps.adbBudgetMs ?? 3000);
+      timer.mark('adb');
     }
     // Mutate in place as well as returning: some callers keep the original object reference.
     Object.assign(config, result.config);
+    deps.log(timer.summary());
+    deps.launched?.();
     return config;
   } catch (e) {
     deps.events.push({ time: Date.now(), hook, result: 'error', reason: String(e), program: config.program, dartCodeRanFirst });

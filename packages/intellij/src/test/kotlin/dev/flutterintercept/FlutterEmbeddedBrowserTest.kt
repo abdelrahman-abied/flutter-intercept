@@ -31,7 +31,7 @@ class FlutterEmbeddedBrowserTest {
 
     @Test
     fun theFlutterPluginApiIsFoundOnTheBuildClasspath() {
-        // Compiled against Flutter plugin 97: the classes and methods the adapter reflects on exist.
+        // The Flutter plugin on the build classpath (97 by default, also run with 99): the classes and methods the adapter reflects on exist.
         assertTrue(FlutterEmbeddedBrowser().isPresent())
     }
 

@@ -146,22 +146,24 @@ class InterceptToolWindowPanel(private val project: Project) : JPanel(BorderLayo
 
     private fun openFlutterTab(init: InitResult, guard: NavigationGuard, attempt: Int) {
         val parent = Disposer.newDisposable(this, "Flutter Intercept JxBrowser")
-        when (val r = flutterBrowser.open(project, guard, parent)) {
-            is FlutterEmbeddedBrowser.Result.Ready -> {
-                embedding = false
-                LOG.info("Flutter Intercept: showing the traffic view in the Flutter plugin's embedded browser")
-                attach(r.view, parent)
-            }
-            is FlutterEmbeddedBrowser.Result.Unavailable -> {
-                Disposer.dispose(parent)
-                // Right after installation the Flutter plugin sets its engine asynchronously: retry briefly.
-                if (r.reason.contains("isn't ready yet") && attempt < 20) {
-                    com.intellij.util.concurrency.AppExecutorUtil.getAppScheduledExecutorService().schedule(
-                        { onEdt { openFlutterTab(init, guard, attempt + 1) } }, 500, java.util.concurrent.TimeUnit.MILLISECONDS,
-                    )
-                } else {
+        flutterBrowser.open(project, guard, parent) { r ->
+            when (r) {
+                is FlutterEmbeddedBrowser.Result.Ready -> {
                     embedding = false
-                    fallBack(init, r.reason)
+                    LOG.info("Flutter Intercept: showing the traffic view in the Flutter plugin's embedded browser")
+                    attach(r.view, parent)
+                }
+                is FlutterEmbeddedBrowser.Result.Unavailable -> {
+                    Disposer.dispose(parent)
+                    // Right after installation the Flutter plugin sets its engine asynchronously: retry briefly.
+                    if (r.reason == FlutterEmbeddedBrowser.NOT_READY && attempt < 20) {
+                        com.intellij.util.concurrency.AppExecutorUtil.getAppScheduledExecutorService().schedule(
+                            { onEdt { openFlutterTab(init, guard, attempt + 1) } }, 500, java.util.concurrent.TimeUnit.MILLISECONDS,
+                        )
+                    } else {
+                        embedding = false
+                        fallBack(init, r.reason)
+                    }
                 }
             }
         }

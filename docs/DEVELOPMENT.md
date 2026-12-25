@@ -56,6 +56,10 @@ The root `npm run build` builds them in the right order.
 | `packages/cli` | `npm run build` | esbuild → `dist/cli.js`, the headless CI runner (`flutter-intercept test`). |
 | | `npm test` | vitest. |
 
+`packages/webview/test/ui-inventory.json` lists every control and fact of the panel in fixed states, so a redesign can't lose
+a feature. After an intended change: `FI_WRITE_INVENTORY=1 npx vitest run test/ui-inventory.test.tsx`, then read the diff; a
+removed name is a lost feature.
+
 The webview dev harness takes URL params (documented at the top of `packages/webview/dev/fake-host.ts`):
 
 | Param | What it does |
@@ -65,6 +69,15 @@ The webview dev harness takes URL params (documented at the top of `packages/web
 | `?seed=10` | Reproducible traffic. |
 | `?bare=1` | Hides the dev bar, for screenshots. |
 | `?lan=1` | Starts with the iPhone LAN listener shown as open. |
+
+The README pictures (`packages/extension/media/screenshots`) come from this harness, with made-up data only. After a change
+of the panel's look, take them again and look at each one:
+
+```bash
+cd packages/webview
+npm run dev                       # leave it running
+node dev/screenshots.mjs          # in another terminal: all pictures, or name some: … ../extension/media/screenshots issues-dark
+```
 
 ## Integration and device suites (opt-in)
 
@@ -82,6 +95,8 @@ Environment variables:
 | Variable | What it does |
 | --- | --- |
 | `FI_SUITE=dart\|flutter\|devices` | Which suites to run. |
+| `FI_SUITE=launch` | Launch timing on the macOS desktop: F5 → first request with and without interception (docs/PERF-7.md; `FI_LAUNCH_RUNS`). |
+| `FI_DART_CODE_DIR` | Which installed Dart-Code to copy, when it isn't the default version. |
 | `FI_RUNS` | How many times each Dart scenario runs. |
 | `FI_FLUTTER_RUNS` | How many Flutter runs. |
 | `FI_VSCODE_VERSION` | Which VS Code version to download. |
@@ -95,6 +110,9 @@ Environment variables:
 npm run build && npm run package && node build.mjs --tests
 FI_VSIX=flutter-intercept.vsix FI_SUITE=devices FI_DEVICES=emulator-5554,<ios-sim-udid> node dist-test/runTest.js
 ```
+
+An Android phone works too (`FI_DEVICES=<serial>`): unlock it first, and keep its screen on. The suite leaves the demo app
+installed; remove it with `adb -s <serial> uninstall dev.flutterintercept.demo_app`.
 
 **Device checks without VS Code:** `scripts/e2e/run_device.sh` uses a test MITM proxy and `samples/demo_app`.
 

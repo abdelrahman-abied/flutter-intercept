@@ -285,7 +285,7 @@ function registerPrompts(server: McpServer): void {
           ex
             ? `1. Start from exchange "${ex}": get_request {"id": "${ex}"}.`
             : '1. Find it: list_requests with status "error", then "5xx", then "4xx" (newest first) and take the most recent failure.',
-          '2. Read the request and response (get_request) and the Dart call site that sent it (get_request_source).',
+          '2. Read the request and response (get_request) and the Dart call site that sent it (get_request_source). If the same call worked before, get_request with compareWith shows what differs.',
           '3. If the response is JSON, run check_contract on it: a field that makes the generated fromJson throw is a common cause.',
           '4. Explain the cause (request built wrong, server error, or parsing) and fix the code.',
           '5. Verify: hot_restart (or trigger the flow again), then assert_traffic for that request (status "2xx", json fields).',
@@ -327,7 +327,7 @@ function registerPrompts(server: McpServer): void {
           `Verify this change with the app's real traffic: ${oneLine(description, 2000)}`,
           '1. hot_restart the app (launch_app if get_status shows no session) and drive the affected flow, or ask the user to.',
           '2. assert_traffic for the requests the change should produce: url, method, status, count, order, json fields (withinMs to wait for them).',
-          '3. check_contract on the responses involved.',
+          '3. check_contract on the responses involved, and list_requests with issue "any": the change should not add duplicate or N+1 requests.',
           '4. On failure use get_request / get_request_source, fix, and repeat. Report pass or fail with the evidence.',
         ].join('\n'),
       ),

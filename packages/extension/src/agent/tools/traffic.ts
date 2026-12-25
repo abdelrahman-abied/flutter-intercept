@@ -1,21 +1,24 @@
 /**
  * Agent tools: traffic (QUALITY-1 Q5: split out of api.ts). Each handler gets the shared AgentViews and its parsed input.
  */
-import type { Exchange, StackFrame } from '@flutter-intercept/proxy';
+import type { Exchange } from '@flutter-intercept/proxy';
 import { buildHar, writeHar } from '../har';
 import { decodeGrpcMessages } from '../../grpc/service';
+import { exchangeDiffTexts } from '../../recordings/exchangeDiff';
+import { unifiedDiff } from '../lineDiff';
 import { FINAL_STATES } from '../samples';
 import { ToolInput } from '../schema';
 import { bodyShape } from '../shape';
 import { AgentToolError, ToolResult } from '../types';
-import { MAX_FRAME_RESULT_CHARS, bodyBytes } from '../shared';
-import type { ResolvedFrame, StatusFilter, ExchangeFilter } from '../shared';
+import { MAX_COMPARE_BYTES, MAX_FRAME_RESULT_CHARS, bodyBytes } from '../shared';
+import type { StatusFilter, ExchangeFilter } from '../shared';
 import type { AgentViews } from '../views';
 import type { ToolHandlers } from './types';
 
 export function getStatus(ag: AgentViews): ToolResult {
   const all = ag.deps.host.getExchanges();
   const s = ag.deps.getSettings();
+  const issues = ag.trafficIssues(all);
   return {
     proxyRunning: ag.deps.host.running,
     ...(ag.deps.host.port !== undefined ? { port: ag.deps.host.port } : {}),
@@ -23,6 +26,8 @@ export function getStatus(ag: AgentViews): ToolResult {
     sessions: ag.deps.launcher.sessions(),
     pausedCount: all.filter((e) => e.state === 'paused-request' || e.state === 'paused-response').length,
     exchangeCount: all.length,
+    // CONTRACTS §25.8
+    trafficIssues: { duplicates: issues.filter((x) => x.kind === 'duplicate').length, nPlusOne: issues.filter((x) => x.kind === 'n+1').length },
     agentAccess: s.access,
     networkProfile: ag.profileView(ag.deps.host.networkProfile ?? { kind: 'none' }),
     // REVIEW-5 #6: what list / wait / assert hide by default.
@@ -45,21 +50,57 @@ export function getStatus(ag: AgentViews): ToolResult {
 }
 
 
-export function listRequests(ag: AgentViews, i: ToolInput<'list_requests'>): ToolResult {
+export async function listRequests(ag: AgentViews, i: ToolInput<'list_requests'>): Promise<ToolResult> {
   const keep = ag.filter(i as ExchangeFilter);
-  const matched = ag.deps.host
-    .getExchanges()
-    .filter((e) => keep(e) && (i.state === undefined || e.state === i.state) && (i.slowerThanMs === undefined || (e.durationMs !== undefined && e.durationMs > i.slowerThanMs)))
+  const all = ag.deps.host.getExchanges();
+  // CONTRACTS §25.8: found in all of the traffic, then the other filters apply
+  const issues = i.issue === undefined ? undefined : ag.trafficIssues(all).filter((x) => i.issue === 'any' || x.kind === i.issue);
+  const members = issues && new Set(issues.flatMap((x) => x.ids));
+  const matched = all
+    .filter((e) => (!members || members.has(e.id)) && keep(e) && (i.state === undefined || e.state === i.state) && (i.slowerThanMs === undefined || (e.durationMs !== undefined && e.durationMs > i.slowerThanMs)))
     .sort((a, b) => b.startedAt - a.startedAt);
-  return { items: matched.slice(0, i.limit).map((e) => ag.summary(e)), total: matched.length };
+  return { items: matched.slice(0, i.limit).map((e) => ag.summary(e)), total: matched.length, ...(issues ? await ag.issueViews(issues, matched, all) : {}) };
 }
 
 
 export function getRequest(ag: AgentViews, i: ToolInput<'get_request'>): ToolResult {
   const e = ag.find(i.id);
+  const other = i.compareWith === undefined ? undefined : ag.find(i.compareWith);
   const view = ag.detail(e, i.includeBodies, i.maxBodyChars);
   if (i.snippet) view.snippet = ag.redactedSnippet(e, i.snippet, i.maxBodyChars);
+  if (other) view.diff = compareRequests(e, other, ag.redact);
   return view;
+}
+
+/** A binary body or frame in the §12.5 normal form. Agents don't get the hash: it could be that of a secret. */
+const BINARY_HASH = /(\[binary \d+ bytes), sha256 ([0-9a-f]{12})…/g;
+
+/**
+ * CONTRACTS §25.8: the §25.5 texts of both requests (redacted whatever the setting) as one unified diff.
+ *
+ * `[redacted, differs]` says whether two secrets are the same. When an agent sent one of the requests, or a rule handled
+ * it, that side can hold a guess of the agent, and the answer would confirm it (REVIEW-4 #1): then the values are never
+ * compared. Taking the marks out afterwards is not enough (REVIEW-17 #1).
+ */
+function compareRequests(a: Exchange, b: Exchange, redact: boolean): string {
+  const quiet = redact && [a, b].some((e) => e.initiator === 'agent' || e.matchedRuleId !== undefined);
+  const contents = new Map<string, number>();
+  const { left, right } = exchangeDiffTexts(a, b, { marks: !quiet });
+  const [from, to] = [left, right].map((text) => {
+    return text.replace(BINARY_HASH, (_all, size: string, hash: string) => {
+      if (quiet) return size;
+      if (!contents.has(hash)) contents.set(hash, contents.size + 1);
+      return `${size}, content #${contents.get(hash)}`;
+    });
+  });
+  const note = quiet ? '[an agent or a rule had a part in one of these requests: whether redacted values or binary contents differ is not said]\n' : '';
+  if (from === to) {
+    const part = [' more characters]', '[truncated ', ', truncated]'].some((mark) => from.includes(mark)) ? ' in the part that was compared (long or truncated bodies are not compared to the end)' : '';
+    return `${note}No difference${part}: method, URL, status, headers and bodies are the same. Headers that change with every request (date, etag, trace ids, …) are not compared.`;
+  }
+  const answer = from.split('\n').findIndex((l) => l.startsWith('→ ')); // the only line that starts like this: the rest is indented
+  const section = (line: number) => (line < answer ? 'request' : a.kind ? '' : 'response');
+  return note + unifiedDiff(from, to, { names: [a.id, b.id], maxBytes: MAX_COMPARE_BYTES - Buffer.byteLength(note), section });
 }
 
 
@@ -156,18 +197,8 @@ export async function getRequestSource(ag: AgentViews, i: ToolInput<'get_request
   }
   const app = src.appFrame !== undefined && src.appFrame >= 0 && src.appFrame < src.frames.length ? src.appFrame : undefined;
   const upto = Math.max(i.maxFrames, app !== undefined ? app + 1 : 0);
-  let frames: (StackFrame | ResolvedFrame)[] = src.frames.slice(0, upto);
-  if (ag.deps.resolveFrames) {
-    try {
-      const resolved = await ag.deps.resolveFrames(frames);
-      if (Array.isArray(resolved) && resolved.length === frames.length) frames = resolved;
-    } catch {
-      // unresolved frames are still useful
-    }
-  }
-  const root = ag.deps.projectRoot();
-  const views = frames.map((f) => ag.frameView(f, root));
-  const appView = app !== undefined ? (({ inProject: _i, afterAsyncGap: _a, ...rest }) => rest)(views[app]) : undefined;
+  const views = await ag.frameViews(src.frames.slice(0, upto));
+  const appView = app !== undefined ? ag.callSite(views[app]) : undefined;
   return {
     available: true,
     ...(appView ? { appFrame: appView, appFrameIndex: app } : {}),

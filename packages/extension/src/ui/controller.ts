@@ -51,6 +51,11 @@
  * `chooseClientCertificateFile` → `clientCertificateFile`, `addClientCertificate` → `clientCertificateSaved`,
  * `removeClientCertificate` go through the injected `clientCertUi` (absent → `error`); file tokens are bound to the
  * view they were issued to. `forgetLearnedPassthrough` goes to the host. Never a path or the passphrase in a reply.
+ *
+ * CONTRACTS §25 (v0.17.0): evicted ids are sent as one `removed` per flush, after its exchanges; `trafficIssues` (injected
+ * `analyzeTraffic`) with the auth flows' debounce when they changed, and on `ready`; `saveBody` → `bodySaved` (injected
+ * `saveBytes` asks where), `openBody` (a preview file of src/ui/bodyFiles.ts, injected `openPreview`) and
+ * `compareExchanges` (redacted texts, injected `openTextDiff`).
  */
 import * as fs from 'fs';
 import * as path from 'path';
@@ -68,16 +73,18 @@ import type { ToOpenApi, ToPostman } from '../export/types';
 import { buildHar, ensureDirInside, EXPORT_DIR, type HarGrpcDecoder } from '../agent/har';
 import { decodeGrpcMessages, type GrpcDeps } from '../grpc/service';
 import { gitIgnoreStatus, type GitignoreFs } from '../recordings/gitignore';
+import { exchangeDiffTexts } from '../recordings/exchangeDiff';
 import { mapRemoteSelfProblem } from '../proxyHost';
+import { BODY_CUT_WARNING, BODY_SAVE_CONFIRM, bodyFileOf, dropLink, nodeGitFs, PreviewFiles, realTarget, WRITE_NO_FOLLOW, type BodyTarget, type PreviewType } from './bodyFiles';
 import { createViewHandlers, type ViewHandlers } from './handlers';
 import { LEARNED_SHOWN_MAX } from '@flutter-intercept/proxy/learned-meta';
 import type { ClientCertUi } from './clientCertUi';
 import type { MockCollectionsHost } from '../mocks/service';
-import type { AgentStatus, AuthFlowSummary, ContractSummary, ExportFormat, GrpcDecoded, GrpcStatus, HostMsg, SessionWarning, Status, ViewMsg } from './protocol';
+import type { AgentStatus, AuthFlowSummary, ContractSummary, ExportFormat, GrpcDecoded, GrpcStatus, HostMsg, SessionWarning, Status, TrafficIssue, ViewMsg } from './protocol';
 
 export type { GrpcDecoded, GrpcDecodedMessage, GrpcStatus } from './protocol';
 import { fail, validateNetworkProfile, validateRule, validateRules, expireTokenRule } from './validate';
-import { authFlowSummaries, CONTRACT_OFF, contractSummary, isRecordable, isLiveStream, pendingView, readOnlyReason, recordingSummary, sameRules, sharedRulesStatus, uiExchange, UI_STREAM_UPDATE_MS, fixtureApi } from './views';
+import { authFlowSummaries, CONTRACT_OFF, contractSummary, exchangeLabel, isRecordable, isLiveStream, pendingView, readOnlyReason, recordingSummary, sameRules, sharedRulesStatus, uiExchange, UI_STREAM_UPDATE_MS, fixtureApi } from './views';
 import { decodeGrpcForPanel } from './grpcHost';
 
 // QUALITY-1 Q3: moved to ./validate, ./views and ./grpcHost; re-exported so existing imports keep working.
@@ -97,6 +104,10 @@ export interface ControllerHost {
   /** Open LAN listener (no token), CONTRACTS §7; `peer` = the device it is pinned to. */
   readonly lan?: { host: string; port: number; peer?: string };
   getExchanges(): Exchange[];
+  /** CONTRACTS §25.6: one exchange of `getExchanges`, O(1). Optional on older hosts (the list is searched then). */
+  getExchange?(id: string): Exchange | undefined;
+  /** CONTRACTS §25.6: is it in `getExchanges`? O(1). */
+  hasExchange?(id: string): boolean;
   getRules(): Rule[];
   setRules(rules: Rule[]): void;
   clear(): void;
@@ -256,7 +267,9 @@ export interface ControllerDeps {
   openDiff?: (a: Recording, b: Recording) => Promise<unknown>;
   /** Auth-flow analysis (src/analysis/**, pure). */
   analyzeAuth?: (exchanges: Exchange[]) => AuthAnalysis;
-  /** Min ms between `authFlows` pushes (default 1000). */
+  /** CONTRACTS §25.4: duplicate requests and N+1 (src/analysis/issues.ts, pure). */
+  analyzeTraffic?: (exchanges: Exchange[]) => TrafficIssue[];
+  /** Min ms between `authFlows` / `trafficIssues` pushes (default 1000). */
   authDebounceMs?: number;
   /** Opens `.vscode/flutter-intercept.json` (creating it when missing is up to the implementation). */
   openSharedRules?: () => Promise<unknown>;
@@ -293,6 +306,14 @@ export interface ControllerDeps {
   /** Opens the panel as an editor in its own window (src/ui/panel.ts `openInNewWindow`). */
   openInNewWindow?: () => unknown;
 
+  // ---- CONTRACTS §25 (v0.17.0). All optional: without them the matching messages answer with an `error`.
+  /** §25.3: asks where to save (`saveBytesAs` of src/ui/bodyFiles.ts), writes; resolves the path, undefined = cancelled. */
+  saveBytes?: (name: string, bytes: Uint8Array) => Promise<string | undefined>;
+  /** §25.3: shows a preview file (inside the project, written by src/ui/bodyFiles.ts); `type` is what its bytes are. */
+  openPreview?: (file: string, type: PreviewType) => Promise<unknown>;
+  /** §25.5: two read-only texts in the editor's own diff. */
+  openTextDiff?: (title: string, left: { name: string; content: string }, right: { name: string; content: string }) => Promise<unknown>;
+
   // ---- CONTRACTS §16.4 (v0.10.0). Optional: without it gRPC messages are shown raw only where possible.
   /** The gRPC schema service (src/grpc/service.ts `createGrpcSchemaService`); its `onDidChange` re-broadcasts status. */
   grpc?: GrpcDeps & { onDidChange?(listener: () => void): { dispose(): void } };
@@ -308,35 +329,21 @@ const EXPORT_FORMATS = new Set<ExportFormat>(['openapi', 'postman', 'har']);
 export const EXPORT_GIT_WARNING = 'This file would be committed with live credentials: it is inside a git repository and not ignored. Save it there anyway?';
 export const EXPORT_GIT_CONFIRM = 'Save Anyway';
 
-const nodeGitFs: GitignoreFs = {
-  async kind(p) {
-    try {
-      const st = await fs.promises.lstat(p);
-      return st.isSymbolicLink() ? 'symlink' : st.isFile() ? 'file' : st.isDirectory() ? 'dir' : 'other';
-    } catch {
-      return undefined;
-    }
-  },
-  readFile: (p) => fs.promises.readFile(p, 'utf8'),
-};
-
-/** The real path of `file` (it need not exist yet): its folder's real path + its name. */
-async function realTarget(file: string): Promise<string> {
-  try {
-    return path.join(await fs.promises.realpath(path.dirname(file)), path.basename(file));
-  } catch {
-    return path.resolve(file);
-  }
-}
+/** `openBody`: at most this many files within this time. */
+const OPEN_MAX = 6;
+const OPEN_WINDOW_MS = 5000;
 
 async function writeExport(file: string, text: string, opts: { private: boolean }): Promise<void> {
-  await fs.promises.writeFile(file, text, { encoding: 'utf8', ...(opts.private ? { mode: 0o600 } : {}) });
+  await dropLink(file); // REVIEW-17 #5
+  await fs.promises.writeFile(file, text, { encoding: 'utf8', flag: WRITE_NO_FOLLOW, ...(opts.private ? { mode: 0o600 } : {}) });
   if (opts.private) await fs.promises.chmod(file, 0o600); // `mode` only applies to a new file
 }
 
 export class InterceptController {
   private readonly sinks = new Set<Sink>();
   private readonly pending = new Map<string, Exchange>();
+  /** CONTRACTS §25.6: evicted ids, sent with the next flush. */
+  private readonly removed = new Set<string>();
   /** When each open stream was last sent to the panel (REVIEW-5 #4). */
   private readonly streamSentAt = new Map<string, number>();
   /** Latest `rule-hit` count per rule id (display only: never persisted, never sent to the proxy). */
@@ -359,7 +366,15 @@ export class InterceptController {
   private readonly modelsSub?: { dispose(): void };
   // CONTRACTS §12.3 auth flows: pushed at most every authDebounceMs while a panel is attached.
   private authTimer: ReturnType<typeof setTimeout> | undefined;
-  private lastAuthFlows = '';
+  private lastAuthFlows = '[]';
+  /** CONTRACTS §25.4: the issues every attached panel has (JSON). */
+  private lastIssues = '[]';
+  /** CONTRACTS §25.3: the files behind `openBody`. */
+  private readonly previews?: PreviewFiles;
+  /** A save dialog of `saveBody` is open. */
+  private savingBody = false;
+  /** When `openBody` was used lately. */
+  private openedAt: number[] = [];
   /** Test hook: every message sent, by type. */
   readonly sentCounts: Record<string, number> = {};
   readyCount = 0;
@@ -372,18 +387,21 @@ export class InterceptController {
 
   constructor(/** @internal (handlers) */ readonly deps: ControllerDeps) {
     this.handlers = createViewHandlers(this);
+    if (deps.openPreview) this.previews = new PreviewFiles(() => deps.projectRoot?.(), deps.log);
     deps.host.on('exchange', (e) => this.onExchange(e));
     deps.host.on('removed', (ids) => this.onRemoved(ids));
     // Start/stop/restart: the exchange list belongs to the proxy instance, so resend everything.
     deps.host.on('state', () => {
       this.pending.clear();
+      this.removed.clear();
       this.streamSentAt.clear();
       this.rulesDirty = false;
       this.used.clear(); // hit counts belong to the proxy instance
       this.dropContracts(undefined);
       this.recomputePaused(deps.host.getExchanges());
       this.broadcast(this.snapshot());
-      this.scheduleAuthFlows();
+      this.pushTrafficIssues([]);
+      this.scheduleAnalysis();
     });
     deps.host.on('rule-spent', (ruleId) => this.onRuleSpent(ruleId));
     deps.host.on('rule-hit', (ruleId, used) => this.onRuleHit(ruleId, used));
@@ -826,13 +844,15 @@ export class InterceptController {
   clear(): void {
     this.deps.host.clear();
     this.pending.clear();
+    this.removed.clear();
     this.streamSentAt.clear();
-    const left = new Set(this.deps.host.getExchanges().map((e) => e.id));
-    this.dropContracts([...this.contractResults.keys(), ...this.contractQueue.keys(), ...this.pendingContract.keys()].filter((id) => !left.has(id)));
+    this.dropContracts([...this.contractResults.keys(), ...this.contractQueue.keys(), ...this.pendingContract.keys()].filter((id) => !this.hasExchange(id)));
     this.recomputePaused(this.deps.host.getExchanges());
     this.broadcast({ type: 'cleared' });
     this.broadcast(this.snapshot());
-    this.scheduleAuthFlows();
+    this.pushTrafficIssues([]);
+    this.scheduleAnalysis();
+    this.previews?.clear();
   }
 
   /**
@@ -1051,27 +1071,116 @@ export class InterceptController {
   // ------------------------------------------------------------------ CONTRACTS §12.3 auth flows
 
   /** The current auth flows (empty without an analyzer or when it fails). */
-  authFlows(): AuthFlowSummary[] {
+  authFlows(exchanges: Exchange[] = this.deps.host.getExchanges()): AuthFlowSummary[] {
     if (!this.deps.analyzeAuth) return [];
     try {
-      const flows = authFlowSummaries(this.deps.analyzeAuth(this.deps.host.getExchanges()));
-      this.lastAuthFlows = JSON.stringify(flows);
-      return flows;
+      return authFlowSummaries(this.deps.analyzeAuth(exchanges));
     } catch (e) {
       this.deps.log?.(`auth analysis failed: ${e instanceof Error ? e.message : String(e)}`);
       return [];
     }
   }
 
-  private scheduleAuthFlows(): void {
-    if (!this.deps.analyzeAuth || !this.sinks.size || this.authTimer) return;
+  /** Tells every panel when the flows changed. */
+  private pushAuthFlows(flows: AuthFlowSummary[]): boolean {
+    const json = JSON.stringify(flows);
+    if (json === this.lastAuthFlows) return false;
+    this.lastAuthFlows = json;
+    this.broadcast({ type: 'authFlows', flows });
+    return true;
+  }
+
+  /** @internal (handlers) `ready`: the current flows for this panel (and for the others when they changed). */
+  sendAuthFlows(reply: Sink): void {
+    if (!this.deps.analyzeAuth) return;
+    const flows = this.authFlows();
+    if (!this.pushAuthFlows(flows) || !this.sinks.has(reply)) this.send(reply, { type: 'authFlows', flows });
+  }
+
+  /** Auth flows (§12.3) and traffic issues (§25.4): one debounce, one look at the traffic. */
+  private scheduleAnalysis(): void {
+    if ((!this.deps.analyzeAuth && !this.deps.analyzeTraffic) || !this.sinks.size || this.authTimer) return;
     this.authTimer = setTimeout(() => {
       this.authTimer = undefined;
       if (!this.sinks.size) return;
-      const before = this.lastAuthFlows;
-      const flows = this.authFlows();
-      if (JSON.stringify(flows) !== before) this.broadcast({ type: 'authFlows', flows });
+      const exchanges = this.deps.host.getExchanges();
+      if (this.deps.analyzeAuth) {
+        this.pushAuthFlows(this.authFlows(exchanges));
+      }
+      this.pushTrafficIssues(this.trafficIssues(exchanges));
     }, this.deps.authDebounceMs ?? 1000);
+  }
+
+  // ------------------------------------------------------------------ CONTRACTS §25.4 duplicate requests and N+1
+
+  /** The current issues (empty without an analyzer or when it fails); also for the agent API. */
+  trafficIssues(exchanges: Exchange[] = this.deps.host.getExchanges()): TrafficIssue[] {
+    if (!this.deps.analyzeTraffic) return [];
+    try {
+      return this.deps.analyzeTraffic(exchanges);
+    } catch (e) {
+      this.deps.log?.(`traffic analysis failed: ${e instanceof Error ? e.message : String(e)}`);
+      return [];
+    }
+  }
+
+  /** Tells every panel when the issues changed. */
+  private pushTrafficIssues(issues: TrafficIssue[]): boolean {
+    const json = JSON.stringify(issues);
+    if (json === this.lastIssues) return false;
+    this.lastIssues = json;
+    this.broadcast({ type: 'trafficIssues', issues });
+    return true;
+  }
+
+  /** @internal (handlers) `ready`: the current issues for this panel (and for the others when they changed). */
+  sendTrafficIssues(reply: Sink): void {
+    if (!this.deps.analyzeTraffic) return;
+    const issues = this.trafficIssues();
+    if (!this.pushTrafficIssues(issues) || !this.sinks.has(reply)) this.send(reply, { type: 'trafficIssues', issues });
+  }
+
+  // ------------------------------------------------------------------ CONTRACTS §25.3 saving and opening a body, §25.5 comparing
+
+  /** @internal (handlers) Saves a body (or part) where the user says; resolves the file's base name, undefined = cancelled. */
+  async saveBody(target: BodyTarget): Promise<string | undefined> {
+    const f = bodyFileOf(this.exchangeOrThrow(target.id), target.side, target.part);
+    if (!this.deps.saveBytes) throw new Error('Saving a body is not available here.');
+    if (this.savingBody) throw new Error('A body is already being saved. Finish that dialog first.'); // REVIEW-17 #11
+    this.savingBody = true;
+    try {
+      if (f.incomplete) {
+        if (!this.deps.confirmWarning) throw new Error('Not saved: this body was cut at the recording limit, so the file would be incomplete.');
+        if (!(await this.deps.confirmWarning(BODY_CUT_WARNING, BODY_SAVE_CONFIRM))) return undefined;
+      }
+      const file = await this.deps.saveBytes(f.name, f.bytes);
+      return file ? path.basename(file) : undefined;
+    } finally {
+      this.savingBody = false;
+    }
+  }
+
+  /** @internal (handlers) Opens an image or PDF body (or part) in the editor's viewer. */
+  async openBody(target: BodyTarget): Promise<void> {
+    const f = bodyFileOf(this.exchangeOrThrow(target.id), target.side, target.part);
+    if (!this.previews || !this.deps.openPreview) throw new Error('Opening a body is not available here.');
+    // REVIEW-17 #11: a viewer per click is enough; a page that asks again and again gets no more of them
+    const now = Date.now();
+    this.openedAt = this.openedAt.filter((t) => now - t < OPEN_WINDOW_MS && t <= now);
+    if (this.openedAt.length >= OPEN_MAX) throw new Error('Too many files were opened at once. Wait a few seconds.');
+    this.openedAt.push(now);
+    const { file, type } = await this.previews.write(f);
+    await this.deps.openPreview(file, type);
+  }
+
+  /** @internal (handlers) Two exchanges side by side in the editor's diff; texts, titles and names are redacted. */
+  async compareExchanges(a: string, b: string): Promise<void> {
+    const left = this.exchangeOrThrow(a);
+    const right = this.exchangeOrThrow(b);
+    if (!this.deps.openTextDiff) throw new Error('Comparing requests is not available here.');
+    const texts = exchangeDiffTexts(left, right);
+    const names = [exchangeLabel(left), exchangeLabel(right)];
+    await this.deps.openTextDiff(names.join(' ↔ '), { name: `${names[0]} (1).txt`, content: texts.left }, { name: `${names[1]} (2).txt`, content: texts.right });
   }
 
   private reportError(what: string, e: unknown): void {
@@ -1108,6 +1217,7 @@ export class InterceptController {
     if (this.authTimer) clearTimeout(this.authTimer);
     this.authTimer = undefined;
     this.sinks.clear();
+    this.previews?.dispose();
   }
 
   // ------------------------------------------------------------------ CONTRACTS §10 (v0.4.0)
@@ -1188,7 +1298,7 @@ export class InterceptController {
       this.contractRunning.delete(e.id);
     }
     try {
-      if (gen !== this.contractGen || !this.deps.host.getExchanges().some((x) => x.id === e.id)) return undefined;
+      if (gen !== this.contractGen || !this.hasExchange(e.id)) return undefined;
       this.contractResults.set(e.id, result);
       this.pendingContract.set(e.id, contractSummary(result));
       try {
@@ -1302,9 +1412,20 @@ export class InterceptController {
     await open(files);
   }
 
+  /** CONTRACTS §25.6: one exchange as `getExchanges` returns it; undefined when it is gone. */
+  exchange(id: string): Exchange | undefined {
+    const h = this.deps.host;
+    return h.getExchange ? h.getExchange(id) : h.getExchanges().find((e) => e.id === id);
+  }
+
+  private hasExchange(id: string): boolean {
+    const h = this.deps.host;
+    return h.hasExchange ? h.hasExchange(id) : h.getExchanges().some((e) => e.id === id);
+  }
+
   /** @internal (handlers) */
   exchangeOrThrow(id: string): Exchange {
-    const ex = this.deps.host.getExchanges().find((e) => e.id === id);
+    const ex = this.exchange(id);
     if (!ex) throw new Error('That exchange is no longer available.');
     return ex;
   }
@@ -1350,21 +1471,26 @@ export class InterceptController {
     this.pending.set(e.id, e);
     this.scheduleFlush(this.deps.throttleMs ?? 50);
     this.maybeCheck(e);
-    if (FINAL_STATES.has(e.state)) this.scheduleAuthFlows();
+    // CONTRACTS §25.4: open HTTP requests count too (identical ones that overlap)
+    if (FINAL_STATES.has(e.state) || (this.deps.analyzeTraffic && !e.kind)) this.scheduleAnalysis();
   }
 
+  /**
+   * CONTRACTS §25.6: what the host knows of the ids is dropped at once; the panels learn it with the next flush (a full
+   * store evicts one exchange per request, and a flush per request would undo the coalescing).
+   */
   private onRemoved(ids: string[]): void {
+    let changed = false;
     for (const id of ids) {
+      this.removed.add(id);
       this.pending.delete(id);
       this.streamSentAt.delete(id);
+      changed = this.paused.delete(id) || changed;
     }
-    this.flush();
     this.dropContracts(ids);
-    let changed = false;
-    for (const id of ids) changed = this.paused.delete(id) || changed;
     if (changed) this.firePaused();
-    this.broadcast({ type: 'removed', ids });
-    this.scheduleAuthFlows();
+    this.scheduleFlush(this.deps.throttleMs ?? 50);
+    this.scheduleAnalysis();
   }
 
   /** Flush within `ms`: keeps an earlier timer, replaces a later one (a held stream must not delay other updates). */
@@ -1384,6 +1510,7 @@ export class InterceptController {
       this.rulesDirty = false;
       this.broadcast({ type: 'rules', rules: this.rulesView() });
     }
+    for (const id of this.removed) this.pending.delete(id); // a late update of an evicted exchange
     if (this.pending.size) {
       const batch = [...this.pending.values()];
       this.pending.clear();
@@ -1410,6 +1537,11 @@ export class InterceptController {
       const results = [...this.pendingContract.values()];
       this.pendingContract.clear();
       this.broadcast({ type: 'contract', results });
+    }
+    if (this.removed.size) {
+      const ids = [...this.removed];
+      this.removed.clear();
+      this.broadcast({ type: 'removed', ids });
     }
   }
 

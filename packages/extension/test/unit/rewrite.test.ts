@@ -264,12 +264,20 @@ describe('device-dependent proxy host (CONTRACTS §2) and entry SHA define (§1)
     expect(r.config.flutterInterceptProxyHost).toBe('10.0.2.2');
   });
 
-  it('physical Android / iOS simulator / macOS -> localhost (+ reverse request for Android to filter)', () => {
-    for (const id of ['R58M123ABC', '5A3F2C1E-7B4D-4E8A-9C6B-1D2E3F4A5B6C', 'macos']) {
+  it('physical Android / iOS simulator / desktop -> localhost; adb is only asked when the device can be Android', () => {
+    const cases: [string, boolean][] = [
+      ['R58M123ABC', true],
+      ['adb-R58M123ABC-x1Y2z3._adb-tls-connect._tcp', true],
+      ['5A3F2C1E-7B4D-4E8A-9C6B-1D2E3F4A5B6C', false],
+      ['macos', false],
+      ['windows', false],
+      ['linux', false],
+    ];
+    for (const [id, adb] of cases) {
       const r = rewriteDebugConfig(flutterResolved(id), ctx());
       if (r.kind !== 'rewrite') throw new Error(r.kind);
       expect(r.proxyHost).toBe('localhost');
-      expect(r.needsAdbReverse).toBe(true); // adbReverse ignores ids adb does not list
+      expect(r.needsAdbReverse).toBe(adb);
       expect(r.deviceId).toBe(id);
     }
   });

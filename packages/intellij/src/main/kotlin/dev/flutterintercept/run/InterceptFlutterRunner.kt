@@ -24,11 +24,7 @@ class InterceptFlutterRunner : ProgramRunner<RunnerSettings> {
         if (config is SdkAttachConfig) return false
         return try {
             val delegate = flutterRunner() ?: return false
-            // The Flutter runner looks up the running app by configuration identity: show it the copy we launched.
-            val seen = InterceptLaunchService.getInstance(config.project).let { svc ->
-                svc.cloneFor(svc.originalOf(config)) ?: config
-            }
-            delegate.canRun(executorId, seen)
+            InterceptLaunchService.getInstance(config.project).canRun(executorId, config, delegate)
         } catch (e: Throwable) {
             if (e is ProcessCanceledException) throw e
             false

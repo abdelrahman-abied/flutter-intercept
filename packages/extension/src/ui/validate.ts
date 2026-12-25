@@ -26,6 +26,7 @@ import {
 } from '@flutter-intercept/proxy/grpc-meta';
 import { grpcMethodFromGlob, grpcMethodPath } from '../grpc/service';
 import { scriptFileSyntaxError } from '../rules/scriptFile';
+import type { BodyTarget } from './bodyFiles';
 import type { SendDraft } from './protocol';
 
 /** Limits shared with the proxy and the agents (one definition, `@flutter-intercept/proxy/grpc-meta`). */
@@ -749,4 +750,34 @@ export function validateNetworkProfile(raw: unknown): NetworkProfile {
 export function checkId(v: unknown, where: string): string {
   if (typeof v !== 'string' || !v) fail(where, 'id must be a non-empty string');
   return v;
+}
+
+// ---- CONTRACTS §25.9
+export const MAX_EXCHANGE_ID = 200;
+/** The multipart parser's last index (`MULTIPART_LIMITS.parts` parts). */
+export const MAX_BODY_PART = 999;
+
+function checkExchangeId(v: unknown, where: string, field: string): string {
+  if (typeof v !== 'string' || !v || v.length > MAX_EXCHANGE_ID) fail(where, `${field} must be an exchange id`);
+  return v;
+}
+
+/** `saveBody` / `openBody`: which body, or which multipart part of it. */
+export function validateBodyTarget(raw: unknown, where: 'saveBody' | 'openBody'): BodyTarget {
+  if (!isObj(raw)) fail(where, 'must be an object');
+  onlyKeys(raw, ['type', 'id', 'side', 'part'], where);
+  const id = checkExchangeId(raw.id, where, 'id');
+  if (raw.side !== 'request' && raw.side !== 'response') fail(where, 'side must be "request" or "response"');
+  if (raw.part !== undefined && !isInt(raw.part, 0, MAX_BODY_PART)) fail(where, `part must be an integer 0–${MAX_BODY_PART}`);
+  return { id, side: raw.side, ...(raw.part !== undefined ? { part: raw.part } : {}) };
+}
+
+/** `compareExchanges`: two different exchanges. */
+export function validateComparePair(raw: unknown): { a: string; b: string } {
+  if (!isObj(raw)) fail('compareExchanges', 'must be an object');
+  onlyKeys(raw, ['type', 'a', 'b'], 'compareExchanges');
+  const a = checkExchangeId(raw.a, 'compareExchanges', 'a');
+  const b = checkExchangeId(raw.b, 'compareExchanges', 'b');
+  if (a === b) fail('compareExchanges', 'pick two different requests');
+  return { a, b };
 }

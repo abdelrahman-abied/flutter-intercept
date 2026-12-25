@@ -37,6 +37,10 @@ interface PackageEntry {
 interface CachedConfig {
   mtimeMs: number;
   packages: Map<string, PackageEntry>;
+  /** Every package name in the file, also of entries without a usable local folder (e.g. a pub cache on a share). */
+  names: Set<string>;
+  /** Folders of the packages that can be edited: path dependencies and workspace members, not the pub cache or the SDK. */
+  local: string[];
 }
 
 const configCache = new Map<string, CachedConfig>();
@@ -48,27 +52,36 @@ export function clearPackageConfigCache(): void {
 
 const withSlash = (u: string) => (u.endsWith('/') ? u : `${u}/`);
 
-function parsePackageConfig(configPath: string, text: string): Map<string, PackageEntry> {
+/** The usual places of the pub cache, for configs that don't name it (`pubCache` is written since Dart 3.5). */
+const PUB_CACHE = /\/(?:\.pub-cache|Pub\/Cache)\//i;
+
+function parsePackageConfig(configPath: string, text: string): Pick<CachedConfig, 'packages' | 'names' | 'local'> {
   const out = new Map<string, PackageEntry>();
-  const json = JSON.parse(text) as { packages?: { name?: unknown; rootUri?: unknown; packageUri?: unknown }[] };
+  const names = new Set<string>();
+  const local: string[] = [];
+  const json = JSON.parse(text) as { packages?: { name?: unknown; rootUri?: unknown; packageUri?: unknown }[]; pubCache?: unknown; flutterRoot?: unknown };
+  const shared = [json.pubCache, json.flutterRoot].filter((u): u is string => typeof u === 'string' && /^file:\/\/\/./i.test(u)).map(withSlash);
   const configUrl = pathToFileURL(configPath);
   for (const p of Array.isArray(json.packages) ? json.packages : []) {
-    if (typeof p?.name !== 'string' || typeof p.rootUri !== 'string') continue;
+    if (typeof p?.name !== 'string') continue;
+    names.add(p.name);
+    if (typeof p.rootUri !== 'string') continue;
     if (/^file:\/\/(?!\/)/i.test(p.rootUri)) continue; // file://<host>/… is remote (UNC), never a package root
     try {
       const rootUrl = new URL(withSlash(p.rootUri), configUrl);
       const libUrl = typeof p.packageUri === 'string' && p.packageUri ? new URL(withSlash(p.packageUri), rootUrl) : rootUrl;
       if (rootUrl.protocol !== 'file:' || rootUrl.host !== '') continue;
       out.set(p.name, { rootUrl, libUrl });
+      if (!PUB_CACHE.test(rootUrl.href) && !shared.some((u) => rootUrl.href.startsWith(u))) local.push(fileURLToPath(rootUrl));
     } catch {
       // malformed entry: skip it
     }
   }
-  return out;
+  return { packages: out, names, local };
 }
 
-/** Packages of the nearest `.dart_tool/package_config.json` at or above `root` (undefined if none). */
-function packagesFor(root: string, f: SourceFs): Map<string, PackageEntry> | undefined {
+/** The nearest `.dart_tool/package_config.json` at or above `root`, and the folder it is for (undefined if none). */
+function packageConfigFor(root: string, f: SourceFs): { dir: string; config: CachedConfig } | undefined {
   let dir = path.resolve(root);
   for (;;) {
     const configPath = path.join(dir, '.dart_tool', 'package_config.json');
@@ -80,11 +93,11 @@ function packagesFor(root: string, f: SourceFs): Map<string, PackageEntry> | und
     }
     if (mtimeMs !== undefined) {
       const cached = configCache.get(configPath);
-      if (cached && cached.mtimeMs === mtimeMs) return cached.packages;
+      if (cached && cached.mtimeMs === mtimeMs) return { dir, config: cached };
       try {
-        const packages = parsePackageConfig(configPath, f.readFileSync(configPath, 'utf8'));
-        configCache.set(configPath, { mtimeMs, packages });
-        return packages;
+        const config: CachedConfig = { mtimeMs, ...parsePackageConfig(configPath, f.readFileSync(configPath, 'utf8')) };
+        configCache.set(configPath, config);
+        return { dir, config };
       } catch {
         configCache.delete(configPath);
         return undefined;
@@ -94,6 +107,48 @@ function packagesFor(root: string, f: SourceFs): Map<string, PackageEntry> | und
     if (parent === dir) return undefined;
     dir = parent;
   }
+}
+
+/** Packages of the nearest `.dart_tool/package_config.json` at or above `root` (undefined if none). */
+function packagesFor(root: string, f: SourceFs): Map<string, PackageEntry> | undefined {
+  return packageConfigFor(root, f)?.config.packages;
+}
+
+/**
+ * CONTRACTS §25.6: whether the project at `root` can make gRPC calls the entry's hook redirects (it has the `grpc` or
+ * `connectrpc` package, direct or transitive). undefined = not known: no readable package config, or one that may not
+ * describe the next build. Never throws.
+ *
+ * The mtime cache picks up a finished `flutter pub add grpc`. It is not enough for a dependency typed into
+ * pubspec.yaml right before F5: Dart-Code's own `pub get` waits 1–10 s after a save (or is off), and `flutter run`
+ * only gets the packages after the launch was prepared. So a pubspec or lock file newer than the config (the rule
+ * Dart-Code uses for "pub get needed") means unknown. The same for a path dependency or another workspace member: a pull
+ * can add grpc there (REVIEW-17 #7).
+ */
+export function usesGrpc(root: string, f: SourceFs = realFs): boolean | undefined {
+  if (!root) return undefined;
+  const project = path.resolve(root);
+  const found = packageConfigFor(project, f);
+  if (!found || !found.config.names.size) return undefined;
+  const { mtimeMs, names, packages, local } = found.config;
+  if (names.has('grpc') || names.has('connectrpc')) return true;
+  if (found.dir !== project) {
+    // A parent's config answers for this project only when it is its pub workspace, not some unrelated package above.
+    const rootHref = withSlash(pathToFileURL(project).href);
+    if (![...packages.values()].some((p) => p.rootUrl.href === rootHref)) return undefined;
+  }
+  const files = [
+    ...[project, found.dir].flatMap((d) => ['pubspec.yaml', 'pubspec_overrides.yaml', 'pubspec.lock'].map((n) => path.join(d, n))),
+    ...local.flatMap((d) => ['pubspec.yaml', 'pubspec_overrides.yaml'].map((n) => path.join(d, n))),
+  ];
+  for (const file of new Set(files)) {
+    try {
+      if (f.statSync(file).mtimeMs > mtimeMs) return undefined;
+    } catch {
+      // not there
+    }
+  }
+  return false;
 }
 
 function resolvePackageUri(uri: string, roots: string[], f: SourceFs): string | undefined {

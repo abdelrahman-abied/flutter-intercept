@@ -108,11 +108,15 @@ describe('MCP prompts', () => {
     const t = await text('test-error-states', { url: '*/api/users*' });
     for (const tool of ['add_mock', 'simulate_network', 'add_mutation', 'remove_rule']) expect(t).toContain(tool);
     expect(t).toContain('*/api/users*');
-    expect(await text('verify-change', { description: 'login sends\nthe device id' })).toMatch(/login sends the device id[\s\S]*assert_traffic/);
+    const v = await text('verify-change', { description: 'login sends\nthe device id' });
+    expect(v).toMatch(/login sends the device id[\s\S]*assert_traffic/);
+    // CONTRACTS §25.8
+    expect(d1).toContain('compareWith');
+    expect(v).toContain('list_requests with issue "any"');
     const b = await text('build-api-layer-from-traffic', { urlPrefix: 'https://api.example.com/v1/*' });
     expect(b).toContain('list_requests with url "https://api.example.com/v1/*"');
     expect(b).toMatch(/generate_model[\s\S]*generate_fixture_test[\s\S]*check_contract/);
-    for (const s of [d1, t, b]) expect(s.length).toBeLessThan(1200);
+    for (const s of [d1, t, v, b]) expect(s.length).toBeLessThan(1200);
   });
 
   it('validates required arguments', async () => {

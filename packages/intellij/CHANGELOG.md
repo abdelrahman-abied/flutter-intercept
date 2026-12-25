@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.17.0 (preview)
+
+- **A calmer traffic view**, the same as in the VS Code extension 0.17.0: more room for the requests, warnings in one line
+  (**Show all** opens them), grouped actions, and a layout that also works in a narrow tool window. No control was removed.
+- **See files and tokens**: the parts of uploaded forms, SVG and PDF; **Open** images and PDF files, **Save…** any body;
+  **Decode** a JWT (its signature isn't checked).
+- **Issues** counts duplicate requests and N+1, with the line of code that sends them.
+- **Compare** two requests in the IDE's diff viewer, secrets hidden.
+- **Faster**: far fewer messages to the view in busy sessions, and no gRPC hook in apps without a gRPC package.
+- **Agents (MCP)**: `list_requests` with `issue`, `get_request` with `compareWith`; redaction hides secrets in more places
+  (URLs inside headers and JSON values, sign-in codes, XML and plain text).
+- **Fixed**
+  - Opening the traffic view for the first time in Android Studio froze the whole IDE for 2 to 4 seconds. The embedded
+    browser now starts in the background.
+  - Requests from background isolates (`compute`, `Isolate.run`, `Isolate.spawn`) could be missing for a whole session,
+    without a warning.
+  - Pressing **Run** while the same app ran in **Debug** (or the other way round), or while it was still starting,
+    started a second app whose traffic was not intercepted. Now a message asks you to stop the first one.
+  - The file and line next to **Called from** open the code when you click them.
+
 ## 0.16.1 (preview)
 
 - No longer uses IntelliJ Platform APIs that are deprecated or scheduled for removal (`BrowserUtil.browse(File)` when

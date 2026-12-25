@@ -24,7 +24,7 @@ import { GRPC_WEB_RESEND, grpcMockRuleFromExchange, grpcResendMessages, resolveG
 import type { ViewMsg } from './protocol';
 import { LINK_ID, SNAPSHOT_NAME, STORE_LIMITS } from '../mocks/types';
 import { SnapshotCancelled } from '../mocks/core';
-import { checkBodyFile, checkId, checkRuleId, checkScriptFile, fail, isInt, isObj, MAX_BODY_FILE_BYTES, MAX_SCRIPT_BYTES, onlyKeys, sanitizeGrpcSendHeaders, validateEdit, validateRule, validateSendDraft } from './validate';
+import { checkBodyFile, checkId, checkRuleId, checkScriptFile, fail, isInt, isObj, MAX_BODY_FILE_BYTES, MAX_SCRIPT_BYTES, onlyKeys, sanitizeGrpcSendHeaders, validateBodyTarget, validateComparePair, validateEdit, validateRule, validateSendDraft } from './validate';
 import { contractSummary, needsOwnCertificate, readOnlyReason, recordingSummary, RULE_KINDS, ruleFromExchangeErrorMessage, snippetFor, tunnelBlockRule } from './views';
 
 /** A host name (or IP literal) as the proxy keys learned passthrough entries (`host:port`). */
@@ -58,7 +58,8 @@ export function createViewHandlers(c: InterceptController): ViewHandlers {
       });
       if (results.length) c.send(reply, { type: 'contract', results });
       for (const e of current) c.maybeCheck(e);
-      if (c.deps.analyzeAuth) c.send(reply, { type: 'authFlows', flows: c.authFlows() });
+      c.sendAuthFlows(reply);
+      c.sendTrafficIssues(reply); // CONTRACTS §25.4
       if (c.deps.recordings) {
         try {
           c.send(reply, { type: 'recordings', recordings: (await c.deps.recordings.list()).map(recordingSummary) });
@@ -70,13 +71,12 @@ export function createViewHandlers(c: InterceptController): ViewHandlers {
     },
     resume: async (msg, reply) => {
       // CONTRACTS §17.2: a paused gRPC call takes a GrpcEdit
-      const gex = c.deps.host.getExchanges().find((e) => e.id === msg.id);
-      if (gex?.kind === 'grpc' && gex.grpcPause) {
-        c.deps.host.resume(gex.id, resolveGrpcEdit(gex, msg.edit, c.deps.grpc));
+      const id = checkId(msg.id, 'resume');
+      const ex = c.exchange(id);
+      if (ex?.kind === 'grpc' && ex.grpcPause) {
+        c.deps.host.resume(id, resolveGrpcEdit(ex, msg.edit, c.deps.grpc));
         return;
       }
-      const id = checkId(msg.id, 'resume');
-      const ex = c.deps.host.getExchanges().find((e) => e.id === id);
       const phase = ex?.state === 'paused-request' ? 'request' : ex?.state === 'paused-response' ? 'response' : undefined;
       c.deps.host.resume(id, validateEdit(msg.edit, phase));
       return;
@@ -102,8 +102,7 @@ export function createViewHandlers(c: InterceptController): ViewHandlers {
     createRuleFromExchange: async (msg, reply) => {
       if (!RULE_KINDS.has(msg.action)) fail('createRuleFromExchange', `unknown rule action ${JSON.stringify(msg.action)}`);
       const id = checkId(msg.id, 'createRuleFromExchange');
-      const ex = c.deps.host.getExchanges().find((e) => e.id === id);
-      if (!ex) throw new Error('That exchange is no longer available.');
+      const ex = c.exchangeOrThrow(id);
       const ro = readOnlyReason(ex);
       if (ro) throw new Error(`Can't create a rule from this request: ${ro}.`);
       if (ex.kind === 'websocket' && msg.action !== 'block') {
@@ -143,7 +142,7 @@ export function createViewHandlers(c: InterceptController): ViewHandlers {
       let request = validateSendDraft(msg.request);
       if (msg.resentFrom !== undefined) {
         const fromId = checkId(msg.resentFrom, 'send');
-        const from = c.deps.host.getExchanges().find((e) => e.id === fromId);
+        const from = c.exchange(fromId);
         // REVIEW-12 #4: without its record the LAN check can't be made: refuse
         if (!from) throw new Error("Can't resend this request: its recorded exchange is no longer available (cleared or evicted).");
         const ro = from && readOnlyReason(from);
@@ -505,6 +504,18 @@ export function createViewHandlers(c: InterceptController): ViewHandlers {
       if (!svc.ignoreDrift) throw new Error('Ignoring a difference is not available here.');
       await svc.ignoreDrift(id, endpoint, msg.status);
       c.refreshCollectionViews();
+    },
+    // ---- CONTRACTS §25.9 (untrusted: ids, side and part are checked first)
+    saveBody: async (msg, reply) => {
+      const name = await c.saveBody(validateBodyTarget(msg, 'saveBody'));
+      if (name) c.send(reply, { type: 'bodySaved', name });
+    },
+    openBody: async (msg) => {
+      await c.openBody(validateBodyTarget(msg, 'openBody'));
+    },
+    compareExchanges: async (msg) => {
+      const { a, b } = validateComparePair(msg);
+      await c.compareExchanges(a, b);
     },
   };
 }

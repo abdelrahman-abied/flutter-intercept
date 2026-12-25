@@ -9,7 +9,7 @@ import { sortRecordings } from '../scenarios';
 import { isPaused } from '../util';
 import { type Draft, EMPTY_FILTERS, MAX_HOST_ERRORS, NEW_RULE, type State } from './core';
 import { draftKindFor } from './drafts';
-import { filterExchanges, findExchange } from './filtering';
+import { dropGone, filterExchanges, findExchange } from './filtering';
 import { hideComposer, nextErrorId, notice, omit, pick, tabFor, tabForSelect } from './internal';
 import { describeAction, ruleLabel } from './rules';
 
@@ -89,7 +89,7 @@ export function applyHostMsg(state: State, msg: HostMsg): State {
           next.detailTab = tabFor(paused, state.detailTab);
         }
       }
-      return fakeBackendArrived(next);
+      return fakeBackendArrived(dropGone(next));
     }
 
     case 'exchange': {
@@ -196,7 +196,7 @@ export function applyHostMsg(state: State, msg: HostMsg): State {
         for (const id of msg.ids) out = omit(out, id);
         return out;
       };
-      return {
+      return dropGone({
         ...state,
         exchanges,
         drafts: drop(state.drafts),
@@ -205,7 +205,7 @@ export function applyHostMsg(state: State, msg: HostMsg): State {
         contracts: drop(state.contracts),
         grpcDecoded: drop(state.grpcDecoded),
         selectedId: state.selectedId && gone.has(state.selectedId) ? undefined : state.selectedId,
-      };
+      });
     }
 
     case 'error':
@@ -224,7 +224,7 @@ export function applyHostMsg(state: State, msg: HostMsg): State {
       };
 
     case 'cleared':
-      return { ...state, exchanges: [], drafts: {}, resolving: {}, gaveUp: {}, contracts: {}, authFlows: [], grpcDecoded: {}, selectedId: undefined };
+      return dropGone({ ...state, exchanges: [], drafts: {}, resolving: {}, gaveUp: {}, contracts: {}, authFlows: [], trafficIssues: [], grpcDecoded: {}, selectedId: undefined });
 
     case 'recordings': {
       const recordings = sortRecordings(msg.recordings);
@@ -234,6 +234,22 @@ export function applyHostMsg(state: State, msg: HostMsg): State {
 
     case 'authFlows':
       return { ...state, authFlows: msg.flows };
+
+    // CONTRACTS §25.9
+    case 'trafficIssues': {
+      // The list filtered to an issue follows it: a request added to the issue shows up.
+      const shown = state.filters.issue;
+      const now = shown && msg.issues.find((i) => i.id === shown.id);
+      const same = !now || (now.ids.length === shown.ids.length && now.ids.every((id, i) => id === shown.ids[i]));
+      return {
+        ...state,
+        trafficIssues: msg.issues,
+        filters: same ? state.filters : { ...state.filters, issue: { ...shown, ids: now.ids } },
+      };
+    }
+
+    case 'bodySaved':
+      return { ...state, notice: notice(`Saved ${msg.name}.`) };
 
     case 'select':
       return revealExchange(state, msg.id);

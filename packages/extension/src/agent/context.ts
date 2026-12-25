@@ -87,7 +87,8 @@ export class AgentContext {
   }
 
   find(id: string): Exchange {
-    const e = this.deps.host.getExchanges().find((x) => x.id === id);
+    const { host } = this.deps;
+    const e = host.getExchange ? host.getExchange(id) : host.getExchanges().find((x) => x.id === id);
     if (!e) throw new AgentToolError(`no recorded exchange with id "${id}" (it may have been cleared or evicted)`, 'not_found');
     return e;
   }

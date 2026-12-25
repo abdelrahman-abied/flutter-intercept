@@ -45,6 +45,10 @@
     "./learned-meta": {
       "types": "./dist/learned-meta.d.ts",
       "default": "./dist/learned-meta.js"
+    },
+    "./multipart": {
+      "types": "./dist/multipart.d.ts",
+      "default": "./dist/multipart.js"
     }
   },
   "typesVersions": {
@@ -75,6 +79,9 @@
       ],
       "learned-meta": [
         "dist/learned-meta.d.ts"
+      ],
+      "multipart": [
+        "dist/multipart.d.ts"
       ]
     }
   },

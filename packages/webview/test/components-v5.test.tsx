@@ -430,9 +430,12 @@ describe('session warnings', () => {
   it('shows banners, dismisses per id and persists the dismissal', async () => {
     await mount();
     await emit({ type: 'snapshot', exchanges: [], rules: [], status: { ...status, warnings: [w('a'), w('b', 'native-client')] } });
-    expect($$('.warning-banner').map((b) => b.textContent)).toEqual(['⚠Warning a', '⚠Warning b']);
+    // CONTRACTS §25.1: one line with a count; "Show all" lists every warning
+    expect($$('.warning-text').map((b) => b.textContent)).toEqual(['Warning a']);
+    await click(button('Show all (2)'));
+    expect($$('.warning-text').map((b) => b.textContent)).toEqual(['Warning a', 'Warning b']);
     expect($('.wk-native-client')!.getAttribute('title')).toMatch(/cupertino_http/);
-    await click(button('', $$('.warning-banner')[0]));
+    await click($('button[title="Dismiss this warning"]', $$('.warning-banner')[0])!);
     expect($$('.warning-banner').map((b) => $('.warning-text', b)!.textContent)).toEqual(['Warning b']);
     await act(async () => { await tick(350); });
     expect((saved.at(-1) as { dismissedWarnings: string[] }).dismissedWarnings).toEqual(['a']);

@@ -73,14 +73,14 @@ async function main(): Promise<void> {
         ? path.resolve(extRoot, '..', '..', 'samples', 'web_app')
         : inPlace
           ? path.resolve(extRoot, '..', '..', 'samples', 'demo_app')
-          : path.join(workspaceRoot, suite === 'flutter' ? 'flutter_app' : 'dart_cli');
+          : path.join(workspaceRoot, suite === 'flutter' || suite === 'launch' ? 'flutter_app' : 'dart_cli');
     if (!inPlace) fs.cpSync(path.join(extRoot, 'test', 'fixtures', path.basename(fixture)), fixture, { recursive: true });
     if (inPlace) {
       if (suite === 'devices' && !process.env.FI_DEVICES) throw new Error('FI_DEVICES=<deviceId,...> is required for the devices suite');
       if (!fs.existsSync(path.join(fixture, '.dart_tool', 'package_config.json'))) {
         execFileSync('flutter', ['pub', 'get', '--offline'], { cwd: fixture, stdio: 'inherit' });
       }
-    } else if (suite === 'flutter') {
+    } else if (suite === 'flutter' || suite === 'launch') {
       execFileSync('flutter', ['create', '--platforms=macos', '--offline', '--project-name', 'fi_flutter_app', '.'], { cwd: fixture, stdio: 'inherit' });
       // The macOS sandbox blocks outgoing connections (even to localhost) without this entitlement.
       for (const f of ['DebugProfile.entitlements', 'Release.entitlements']) {
@@ -147,6 +147,7 @@ async function main(): Promise<void> {
           FI_FIXTURE: fixture,
           FI_RUNS: process.env.FI_RUNS ?? '3',
           FI_FLUTTER_RUNS: process.env.FI_FLUTTER_RUNS ?? '1',
+          FI_LAUNCH_RUNS: process.env.FI_LAUNCH_RUNS ?? '',
           FI_DEVICES: process.env.FI_DEVICES ?? '',
           FI_ALLOW_PHYSICAL_IOS: process.env.FI_ALLOW_PHYSICAL_IOS ?? '',
           FI_AGENT_DEVICES: process.env.FI_AGENT_DEVICES ?? '',

@@ -2,7 +2,7 @@
 import type { CollectionExampleView } from '../collections';
 import type { GrpcDecodeEntry } from '../grpc';
 import type { StoreItemsView } from '../store';
-import type { AuthFlowSummary, ClientCertFileRole, CollectionEndpointView, CollectionPatch, ContractSummary, Exchange, HostMsg, RecordingSummary, Rule, RuleAction, Status } from '../protocol';
+import type { AuthFlowSummary, TrafficIssue, ClientCertFileRole, CollectionEndpointView, CollectionPatch, ContractSummary, Exchange, HostMsg, RecordingSummary, Rule, RuleAction, Status } from '../protocol';
 import type { StatusClass } from '../util';
 
 export const MAX_HOST_ERRORS = 5;
@@ -24,7 +24,11 @@ export interface Filters {
   pausedOnly: boolean;
   /** CONTRACTS §11.3: show the browser's own traffic (Exchange.browserInternal); hidden by default. */
   showBrowser: boolean;
+  /** CONTRACTS §25.4 "Show requests": only the exchanges of this issue. */
+  issue?: IssueFilter;
 }
+
+export interface IssueFilter { id: string; label: string; ids: string[] }
 
 export interface HeaderRow { name: string; value: string }
 
@@ -113,6 +117,12 @@ export interface State {
   recordingPicks: string[];
   /** CONTRACTS §12.3: 401 → refresh → retry flows found by the host. */
   authFlows: AuthFlowSummary[];
+  /** CONTRACTS §25.4: duplicate requests and N+1, newest first. */
+  trafficIssues: TrafficIssue[];
+  /** Issue ids the user hid (remembered: an id stays the same across runs). */
+  hiddenIssues: string[];
+  /** CONTRACTS §25.5: the exchange picked with "Select for compare", while it is listed. */
+  compareId?: string;
   /** CONTRACTS §13.2: the waterfall column in the traffic list (a view preference, remembered). */
   showWaterfall: boolean;
   /** Bumped when the host asks to show an exchange (`select`): the list scrolls to it even if already selected. */
@@ -157,6 +167,8 @@ export function initialState(): State {
     recordings: [],
     recordingPicks: [],
     authFlows: [],
+    trafficIssues: [],
+    hiddenIssues: [],
     showWaterfall: true,
     revealSeq: 0,
     grpcDecoded: {},
@@ -170,12 +182,12 @@ export function initialState(): State {
 
 /** The part of State worth keeping across webview reloads (vscode.setState). */
 export type Persisted = Pick<State,
-  'filters' | 'view' | 'detailTab' | 'selectedId' | 'splitPct' | 'drafts' | 'editingRuleId' | 'composer' | 'dismissedWarnings' | 'showWaterfall'>;
+  'filters' | 'view' | 'detailTab' | 'selectedId' | 'splitPct' | 'drafts' | 'editingRuleId' | 'composer' | 'dismissedWarnings' | 'showWaterfall' | 'hiddenIssues'>;
 export function toPersisted(s: State): Persisted {
   return {
     filters: s.filters, view: s.view, detailTab: s.detailTab, selectedId: s.selectedId, splitPct: s.splitPct,
     drafts: s.drafts, editingRuleId: s.editingRuleId, composer: s.composer, dismissedWarnings: s.dismissedWarnings,
-    showWaterfall: s.showWaterfall,
+    showWaterfall: s.showWaterfall, hiddenIssues: s.hiddenIssues,
   };
 }
 
@@ -210,6 +222,11 @@ export type Action =
   | { type: 'pickRecording'; id: string }
   | { type: 'clearRecordingPicks' }
   | { type: 'toggleWaterfall' }
+  /** CONTRACTS §25.4: filter the list to an issue's requests; hide an issue / show it again. */
+  | { type: 'showIssue'; id: string }
+  | { type: 'hideIssue'; id: string; hidden: boolean }
+  /** CONTRACTS §25.5: "Select for compare"; without an id the selection is dropped. */
+  | { type: 'selectForCompare'; id?: string }
   /** CONTRACTS §16.4: the panel posted `decodeGrpc` for this version of the exchange. */
   | { type: 'grpcRequested'; id: string; key: string; base: number; at: number }
   /** Open the rule editor on a new, unsaved rule prefilled from an exchange (CONTRACTS §18). */

@@ -13,10 +13,11 @@
  *      top-level `flutterInterceptInstall()` (no expression compile), then `readyToResume`.
  * Never leaves an isolate paused: `readyToResume` runs on every path, at the latest after a 2 s budget per isolate;
  * if that call fails, anything in setup fails, or three sweeps in a row fail, the WebSocket is closed — DDS then
- * drops our permission and resumes whatever waited for us. `Isolate.spawnUri` isolates run another program (root
- * library is not the entry): not installed. The main isolate (launch, hot restart) is installed like any other: the
- * install is idempotent and the entry's own `main` then reuses the same overrides (REVIEW-7 #13: no name checks, so
- * an isolate merely named `main` is intercepted too).
+ * drops our permission and resumes whatever waited for us. Error 106 ("Isolate must be paused") is not a failure:
+ * the IntelliJ / Android Studio debugger resumes isolates with `resume`, which DDS obeys without our approval.
+ * `Isolate.spawnUri` isolates run another program (root library is not the entry): not installed. The main isolate
+ * (launch, hot restart) is installed like any other: the install is idempotent and the entry's own `main` then reuses
+ * the same overrides (REVIEW-7 #13: no name checks, so an isolate merely named `main` is intercepted too).
  */
 import type { VmTransport, VmTransportEvent } from './transport';
 import { cleanText } from './profile';
@@ -67,6 +68,11 @@ function errText(e: unknown): string {
 
 function isGone(e: unknown): boolean {
   return /Sentinel|Collected|Expired|isolate.*(not found|unknown)|Unrecognized isolate|Invalid isolate/i.test(errText(e));
+}
+
+/** VM service error 106: nothing to resume. Another client (the IDE's debugger) resumed the isolate before us. */
+function isAlreadyRunning(e: unknown): boolean {
+  return (e as { code?: unknown })?.code === 106 || /Isolate must be paused/i.test(errText(e));
 }
 
 export function createIsolateInstaller(sessionId: string, deps: IsolateInstallerDeps): IsolateInstaller {
@@ -146,6 +152,12 @@ export function createIsolateInstaller(sessionId: string, deps: IsolateInstaller
     stop();
   }
 
+  /** After error 106: only an isolate that says it is still paused at start could be stuck (a busy one is running). */
+  async function confirmRunning(id: string): Promise<void> {
+    const info = (await timed('getIsolate', { isolateId: id }).catch(() => undefined)) as { pauseEvent?: { kind?: unknown } } | undefined;
+    if (info?.pauseEvent?.kind === 'PauseStart') release('an isolate is still paused after readyToResume');
+  }
+
   function remember(id: string, p: Promise<InstallStatus>): void {
     statuses.set(id, p);
     while (statuses.size > MAX_REMEMBERED) statuses.delete(statuses.keys().next().value as string);
@@ -189,7 +201,9 @@ export function createIsolateInstaller(sessionId: string, deps: IsolateInstaller
           if (r && typeof r === 'object' && (r as { type?: unknown }).type === 'Sentinel') return; // exited meanwhile
         },
         (e) => {
-          if (!stopped && !isGone(e)) release(`readyToResume failed for an isolate (${errText(e)})`);
+          if (stopped || isGone(e)) return;
+          if (isAlreadyRunning(e)) void confirmRunning(id);
+          else release(`readyToResume failed for an isolate (${errText(e)})`);
         },
       );
     };

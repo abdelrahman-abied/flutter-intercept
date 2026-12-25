@@ -244,7 +244,7 @@ export function scrubUrl(u: string, o: ScrubOptions = {}): string {
 
 const URL_IN_TEXT = /\b[a-z][a-z0-9+.-]{0,30}:\/\/[^\s"'<>`\\]+/gi;
 /** A relative URL with a query (`/files/1?sig=…`) after a delimiter. */
-const RELATIVE_URL_IN_TEXT = /(^|[\s"'(<>=,[{])(\.{0,2}\/[A-Za-z0-9._~%!$'()*+,:@/-]{0,2048}\?[^\s"'<>`\\]{1,8192})/g;
+export const RELATIVE_URL_IN_TEXT = /(^|[\s"'(<>=,[{])(\.{0,2}\/[A-Za-z0-9._~%!$'()*+,:@/-]{0,2048}\?[^\s"'<>`\\]{1,8192})/g;
 
 /**
  * Credentials inside free text: JWTs → `o.jwt` (default `''`), the credential after `Bearer` / `Basic` / `Token` /
@@ -316,9 +316,10 @@ function localName(tag: string): string {
 /**
  * Values of secret-named entries inside text that isn't parsed as JSON: `"name": value` pairs (strings `""`, other
  * literals `0` / `null`), `name=value` / `name: value` pairs, `<name>value</name>` elements and `<input name=… value=…>`.
- * `isSecret` decides on the name (default `isSecretName`). Linear: every pattern is bounded per start.
+ * `isSecret` decides on the name (default `isSecretName`). Linear: every pattern is bounded per start. `put` = what goes
+ * in the value's place instead of nothing.
  */
-export function scrubNamedText(text: string, isSecret: (name: string) => boolean = isSecretName, note?: (name: string) => void): string {
+export function scrubNamedText(text: string, isSecret: (name: string) => boolean = isSecretName, note?: (name: string) => void, put = ''): string {
   if (typeof text !== 'string' || text === '') return text;
   let out = text;
   if (out.includes('"')) {
@@ -326,21 +327,21 @@ export function scrubNamedText(text: string, isSecret: (name: string) => boolean
       const name = nameOfJsonKey(rawName);
       if (!isSecret(name) || value === '""' || value === 'null' || value === 'true' || value === 'false') return whole;
       note?.(name);
-      return `"${rawName}"${sep}${value.startsWith('"') ? '""' : '0'}`;
+      return `"${rawName}"${sep}${put || value.startsWith('"') ? `"${put}"` : '0'}`;
     });
   }
   if (out.includes('<')) {
     out = out.replace(XML_ELEMENT, (whole, tag: string, attrs: string | undefined, content: string) => {
       if (!isSecret(localName(tag)) || content.trim() === '') return whole;
       note?.(localName(tag));
-      return `<${tag}${attrs ?? ''}></${tag}>`;
+      return `<${tag}${attrs ?? ''}>${put}</${tag}>`;
     });
     out = out.replace(HTML_INPUT, (tag) => {
       const nm = /\sname\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(tag);
       const name = nm ? (nm[1] ?? nm[2] ?? nm[3] ?? '') : '';
       if (!name || !isSecret(name)) return tag;
       note?.(name);
-      return tag.replace(/(\svalue\s*=\s*)(?:"[^"]*"|'[^']*'|[^\s>]+)/i, '$1""');
+      return tag.replace(/(\svalue\s*=\s*)(?:"[^"]*"|'[^']*'|[^\s>]+)/i, (_m, lead: string) => `${lead}"${put}"`);
     });
   }
   if (out.includes('=') || out.includes(':')) {
@@ -349,7 +350,7 @@ export function scrubNamedText(text: string, isSecret: (name: string) => boolean
       const q = value.startsWith('"') || value.startsWith("'") ? value[0] : '';
       if (value === `${q}${q}`) return whole;
       note?.(name);
-      return `${lead}${name}${sep}${q}${q}`;
+      return `${lead}${name}${sep}${q}${put}${q}`;
     });
   }
   return out;

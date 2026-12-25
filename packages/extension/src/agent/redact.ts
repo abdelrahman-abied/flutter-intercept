@@ -21,12 +21,15 @@
  *   `?variables=` / `?extensions=` JSON parameter. `variables` in JSON bodies are covered by the structural pass.
  * - CONTRACTS §11.5 (frames): WebSocket / SSE text is redacted like a body (`redactFrameText`), plus
  *   `name: value` lines with a sensitive name (STOMP-style headers).
+ * - REVIEW-17 #8: URLs inside header values, JSON strings and other text (absolute, or relative with a query), OAuth codes
+ *   (`?code=`), path parameters (`;jsessionid=`), JSON inside a JSON string, and in text that is no JSON also
+ *   `name=value`, `name: value`, `<name>value</name>` and `<input name=… value=…>` with a sensitive name.
  * - CONTRACTS §14.6 (multipart): `multipart/form-data` bodies (boundary from the content-type, ≤ 5 MB) are parsed:
  *   secret-named fields → "[redacted]", file parts → "[file <name>, N bytes]", other fields redacted like a body of
  *   their own content-type; also when the body was recorded as binary (`redactBody`). Unparseable → the text rules.
  */
 import type { Body } from '@flutter-intercept/proxy';
-import { AUTH_SCHEME, isOpaqueToken, isPrefixedToken, isSecretName, JWT_ANY } from '../mocks/secrets';
+import { AUTH_SCHEME, isOpaqueToken, isPrefixedToken, isSecretName, JWT_ANY, RELATIVE_URL_IN_TEXT, scrubNamedText } from '../mocks/secrets';
 
 export { isOpaqueToken } from '../mocks/secrets';
 
@@ -122,8 +125,8 @@ export function redactHeaders(headers: Headers | undefined): Headers | undefined
           ? v.map(() => REDACTED)
           : REDACTED
         : Array.isArray(v)
-          ? v.map((x) => redactSecretValues(x, true))
-          : redactSecretValues(v, true),
+          ? v.map(redactValue)
+          : redactValue(v),
     );
   }
   return out;
@@ -145,6 +148,12 @@ export function redactGrpcMetadata(headers: Headers | undefined): Headers | unde
   }
   return out;
 }
+
+/**
+ * REVIEW-17 #8: an OAuth authorization code (`?code=4/0AX4Xf…`): long, letters and digits. A country, a product or an
+ * error code of that name stays.
+ */
+const isAuthCode = (name: string, value: string) => /^code$/i.test(name) && value.length >= 10 && !/\s/.test(value) && /\d/.test(value) && /[A-Za-z]/.test(value);
 
 /** Redacts `a=1&token=x` style text (query strings, urlencoded bodies), keeping order and raw keys. */
 export function redactQueryString(qs: string): string {
@@ -170,7 +179,7 @@ export function redactQueryString(qs: string): string {
       } catch {
         // keep raw
       }
-      if (redactSecretValues(value, true) !== value) return `${rawKey}=${REDACTED}`;
+      if (isAuthCode(key, value) || redactSecretValues(value, true) !== value) return `${rawKey}=${REDACTED}`;
       // GraphQL over GET: ?query=<document>&variables=<JSON>&extensions=<JSON>
       const nested = key === 'query' ? redactGraphqlDocument(value) : key === 'variables' || key === 'extensions' ? redactJsonParam(value) : value;
       return nested !== value ? `${rawKey}=${encodeURIComponent(nested)}` : part;
@@ -312,6 +321,12 @@ const WEBHOOK_PATHS: { host: RegExp; marker: string }[] = [
   { host: /^(?:[a-z0-9-]+\.)?discord(?:app)?\.com$/i, marker: 'webhooks' },
 ];
 
+/** REVIEW-17 #8: `cart;jsessionid=8F2…;v=1`: parameters of a path segment are redacted like those of a query. */
+function redactMatrix(seg: string): string {
+  const [name, ...params] = seg.split(';');
+  return [name, ...params.map((p) => (p.includes('=') ? redactQueryString(p) : p))].join(';');
+}
+
 function redactPath(p: string, host = ''): string {
   const segs = p.split('/');
   const hook = WEBHOOK_PATHS.find((w) => w.host.test(host));
@@ -326,7 +341,8 @@ function redactPath(p: string, host = ''): string {
       } catch {
         // keep raw
       }
-      return redactSecretValues(v, true) !== v ? REDACTED : seg;
+      if (redactSecretValues(v, true) !== v) return REDACTED;
+      return seg.includes(';') && seg.includes('=') ? redactMatrix(seg) : seg;
     })
     .join('/');
 }
@@ -368,6 +384,21 @@ function redactFragment(frag: string): string {
 }
 
 const URL_IN_TEXT = /\b[a-z][a-z0-9+.-]{0,30}:\/\/[^\s"'<>`]+/gi;
+
+/**
+ * REVIEW-17 #8: `text` with every URL in it as `redactUrl` shows it, also relative ones with a query (`Location`, `Link`,
+ * `Refresh`, a `next` link in JSON). Only where a URL could hold something: with a user, a query, a fragment or path parameters.
+ */
+export function redactUrlsIn(text: string): string {
+  if (!text.includes('/') || !/[?@#;]/.test(text)) return text;
+  let out = text;
+  if (out.includes('://')) out = out.replace(URL_IN_TEXT, (u) => redactUrl(u));
+  if (out.includes('?')) out = out.replace(RELATIVE_URL_IN_TEXT, (_m, lead: string, u: string) => `${lead}${redactUrl(u)}`);
+  return out;
+}
+
+/** One value with credentials blanked: itself (`redactSecretValues`) or inside the URLs in it. */
+const redactValue = (v: string): string => redactUrlsIn(redactSecretValues(v, true));
 const MAX_REDACT_TEXT = 8192;
 
 /**
@@ -376,7 +407,8 @@ const MAX_REDACT_TEXT = 8192;
  */
 export function redactText(text: string): string {
   const t = text.length > MAX_REDACT_TEXT ? `${text.slice(0, MAX_REDACT_TEXT)}…` : text;
-  return redactSecretValues(t.replace(URL_IN_TEXT, (u) => redactUrl(u)));
+  const out = t.replace(URL_IN_TEXT, (u) => redactUrl(u));
+  return out.includes('"') ? redactJsonLikeText(out) : redactSecretValues(out);
 }
 
 // ------------------------------------------------------------------ lossless JSON redaction
@@ -389,7 +421,7 @@ const NUM = /-?(0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)?/y;
  * Walks `text` as JSON and returns it with the values of sensitive keys replaced by "[redacted]".
  * Everything else is copied verbatim. Throws JsonScanError if `text` isn't a single JSON value.
  */
-export function redactJsonText(text: string): string {
+export function redactJsonText(text: string, nested = 0): string {
   let i = 0;
   const n = text.length;
   let out = '';
@@ -510,6 +542,7 @@ export function redactJsonText(text: string): string {
       // A GraphQL request's document: sensitive inline arguments (CONTRACTS §11.5).
       // Always, also when a JWT was already replaced (REVIEW-5 #8).
       if (key === 'query') cleaned = redactGraphqlDocument(cleaned);
+      else if (cleaned !== REDACTED) cleaned = redactInside(cleaned, nested);
       out += cleaned === decoded ? raw : JSON.stringify(cleaned);
       return;
     } else if (((NUM.lastIndex = i), NUM.test(text))) i = NUM.lastIndex;
@@ -533,7 +566,23 @@ export function redactJsonText(text: string): string {
   return out;
 }
 
-const PAIR = /("((?:[^"\\]|\\.)*)"\s*:\s*)("(?:[^"\\]|\\.)*"|-?\d[\d.eE+-]*|true|false|null)/g;
+/** JSON in a JSON string (`"payload": "{\\"token\\":…}"`) is read this many levels deep. */
+const MAX_NESTED = 3;
+
+/** REVIEW-17 #8: a string value that holds JSON or URLs of its own. */
+function redactInside(text: string, nested: number): string {
+  if (nested < MAX_NESTED && /^\s*[[{]/.test(text) && text.includes('"')) {
+    try {
+      return redactJsonText(text, nested + 1);
+    } catch {
+      return redactJsonLikeText(text);
+    }
+  }
+  return redactUrlsIn(text);
+}
+
+/** The last value may be cut (a truncated body): it ends with the text. */
+const PAIR = /("((?:[^"\\]|\\.)*)"\s*:\s*)("(?:[^"\\]|\\.)*(?:"|\\?$)|-?\d[\d.eE+-]*|true|false|null)/g;
 
 /** Fallback for text that isn't valid JSON: redact `"name": value` pairs by regex. */
 export function redactJsonLikeText(text: string): string {
@@ -564,8 +613,10 @@ export function redactBodyText(text: string, headers?: Headers): string {
       return redactJsonLikeText(text);
     }
   }
-  // text, multipart, GraphQL strings …: JWTs and Bearer credentials anywhere (REVIEW-4 #9)
-  return text.includes('"') ? redactJsonLikeText(text) : redactSecretValues(text);
+  // text, multipart, GraphQL strings …: JWTs and Bearer credentials anywhere (REVIEW-4 #9); XML and HTML elements,
+  // `name=value` and `name: value` with a sensitive name, and URLs (REVIEW-17 #8)
+  const out = text.includes('"') ? redactJsonLikeText(text) : redactSecretValues(text);
+  return redactUrlsIn(scrubNamedText(out, isSensitiveField, undefined, REDACTED));
 }
 
 const HEADER_LINE = /^([A-Za-z0-9_-]+)([ \t]*:[ \t]*)(\S.*)$/gm;

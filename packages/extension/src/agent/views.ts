@@ -11,10 +11,12 @@ import { readOnlyReason, tunnelReason } from '../ui/controller';
 import { isSensitiveHeader, REDACTED, redactBody, redactBodyText, redactGrpcMetadata, redactLogLine, redactFrameText, redactHeaders, redactSecretValues, redactText, redactUrl } from './redact';
 import { decodeGrpcMessages, decodeHeldMessage, grpcCodeName, grpcMethodFromGlob, grpcMethodPath, type DecodedMessage, type GrpcDeps } from '../grpc/service';
 import type { GrpcSchema, ProtoFieldType, ProtoMessage } from '../grpc/types';
+import { analyzeTraffic, type TrafficIssue } from '../analysis/issues';
+import { COLLECTION_RULE_PREFIX } from '../mocks/types';
 import { redactJsonValue } from './samples';
 import { ToolInput } from './schema';
 import { AgentToolError } from './types';
-import { GRPC_MESSAGES_PER_DIR, MAX_GRPC_MESSAGES_JSON, OUTSIDE_PROJECT, bodyBytes, streamingLabel, protoTypeLabel, restoreRedactedJson } from './shared';
+import { GRPC_MESSAGES_PER_DIR, MAX_GRPC_MESSAGES_JSON, MAX_ISSUE_IDS, MAX_ISSUES, OUTSIDE_PROJECT, bodyBytes, streamingLabel, protoTypeLabel, restoreRedactedJson } from './shared';
 import type { AgentApiDeps, Frame, ResolvedFrame } from './shared';
 import { LEARNED_SHOWN_MAX } from '@flutter-intercept/proxy/learned-meta';
 import { AgentContext } from './context';
@@ -559,6 +561,66 @@ export class AgentViews extends AgentContext {
       ...(f.column !== undefined ? { column: f.column } : {}),
       ...(typeof r.inProject === 'boolean' ? { inProject: r.inProject } : {}),
       ...(f.afterAsyncGap ? { afterAsyncGap: true } : {}),
+    };
+  }
+
+  /** Several frames for agents, resolved to files when that is possible. */
+  async frameViews(raw: StackFrame[]): Promise<Record<string, unknown>[]> {
+    let frames: (StackFrame | ResolvedFrame)[] = raw;
+    if (raw.length && this.deps.resolveFrames) {
+      try {
+        const resolved = await this.deps.resolveFrames(raw);
+        if (Array.isArray(resolved) && resolved.length === raw.length) frames = resolved;
+      } catch {
+        // unresolved frames are still useful
+      }
+    }
+    const root = this.deps.projectRoot();
+    return frames.map((f) => this.frameView(f, root));
+  }
+
+  /** The app's call site from its frame view: function, file and line. */
+  callSite(view: Record<string, unknown>): Record<string, unknown> {
+    const { inProject: _i, afterAsyncGap: _a, ...site } = view;
+    return site;
+  }
+
+  /**
+   * CONTRACTS §25.8: duplicates and N+1 for agents. "The same request twice" compares raw URLs and bodies, and a request
+   * that a rule handled may hold a guess the agent put there at a breakpoint: with redaction on it is left out, or the
+   * number of issues would confirm the guess (REVIEW-17 #4). A collection's answer never changes the request.
+   */
+  trafficIssues(all: readonly Exchange[]): TrafficIssue[] {
+    const own = (e: Exchange) => e.matchedRuleId === undefined || e.matchedRuleId.startsWith(COLLECTION_RULE_PREFIX);
+    return analyzeTraffic(this.redact ? all.filter(own) : all);
+  }
+
+  /**
+   * CONTRACTS §25.8: the issues (newest first) that `matched` requests belong to, without the internal id; `ids` = the
+   * first requests that are in `matched`. The call site is read from the exchange it was found in, never from `location`
+   * (a raw URI, may be an absolute path).
+   */
+  async issueViews(found: readonly TrafficIssue[], matched: readonly Exchange[], all: readonly Exchange[]): Promise<Record<string, unknown>> {
+    const inAnswer = new Set(matched.map((e) => e.id));
+    const hit = found.map((issue) => ({ issue, ids: issue.ids.filter((id) => inAnswer.has(id)) })).filter((x) => x.ids.length);
+    const shown = hit.slice(0, MAX_ISSUES);
+    const byId = new Map(all.map((e) => [e.id, e]));
+    const frames = shown.map(({ issue: { source: s } }) => (s ? byId.get(s.exchangeId)?.source?.frames[s.frame] : undefined));
+    const sites = await this.frameViews(frames.filter((f) => f !== undefined));
+    return {
+      issues: shown.map(({ issue: i, ids }, n) => ({
+        kind: i.kind,
+        method: i.method,
+        host: i.host,
+        route: i.route,
+        count: i.count,
+        ids: ids.slice(0, MAX_ISSUE_IDS),
+        windowMs: i.windowMs,
+        extraMs: i.extraMs,
+        extraBytes: i.extraBytes,
+        ...(frames[n] ? { source: this.callSite(sites.shift()!) } : {}),
+      })),
+      ...(hit.length > shown.length ? { issuesTotal: hit.length } : {}),
     };
   }
 

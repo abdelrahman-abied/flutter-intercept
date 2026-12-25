@@ -24,9 +24,9 @@
  */
 import { createHash } from 'crypto';
 import type { Body, Exchange } from '@flutter-intercept/proxy';
-import { redactBodyText, redactHeaders, redactUrl } from '../agent/redact';
+import { redactBodyText, redactHeaders, redactUrl, redactUrlsIn } from '../agent/redact';
 import { inferShape, mergeShapes, type Shape } from '../codegen/infer';
-import { JsonDouble, parseJsonSample, prettyJson } from '../codegen/json';
+import { JsonDouble, parseJsonSample, prettyJsonStart } from '../codegen/json';
 import { isIdSegment, routeTemplate } from '../codegen/route';
 import { frameLines, frameSummary } from './frames';
 import { firstResponseJson, type RecordingGrpc } from './grpc';
@@ -35,8 +35,8 @@ import { requestBodyHash } from './replay';
 import type { Recording, RecordingDiffEntry } from './types';
 
 const MAX_SHAPE_CHANGES = 20;
-const MAX_TEXT_BODY_CHARS = 256 * 1024;
-const MAX_JSON_PARSE_CHARS = 5 * 1024 * 1024;
+export const MAX_TEXT_BODY_CHARS = 256 * 1024;
+export const MAX_JSON_PARSE_CHARS = 5 * 1024 * 1024;
 const SLOWER_FACTOR = 2;
 const MIN_SLOWER_MS = 50;
 
@@ -88,7 +88,7 @@ function needsOrigin(...lists: Exchange[][]): boolean {
   return origins.size > 1;
 }
 
-const byKey = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+export const byKey = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
 // ------------------------------------------------------------------ JSON helpers
 
@@ -362,7 +362,7 @@ export function diff(a: Recording, b: Recording, grpc?: RecordingGrpc): Recordin
 
 // ------------------------------------------------------------------ diffText
 
-const VOLATILE_HEADERS = new Set([
+export const VOLATILE_HEADERS = new Set([
   'date', 'age', 'expires', 'last-modified', 'etag', 'content-length', 'x-request-id', 'request-id', 'x-correlation-id',
   'correlation-id', 'x-trace-id', 'x-span-id', 'traceparent', 'tracestate', 'sentry-trace', 'baggage', 'x-cloud-trace-context',
   'x-amzn-requestid', 'x-amzn-trace-id', 'x-amz-cf-id', 'x-amz-cf-pop', 'x-amz-request-id', 'x-amz-id-2', 'apigw-requestid',
@@ -371,14 +371,14 @@ const VOLATILE_HEADERS = new Set([
   'x-ratelimit-reset', 'ratelimit-remaining', 'ratelimit-reset', 'if-none-match', 'if-modified-since', 'x-powered-by-request',
   'sec-websocket-key', 'sec-websocket-accept', 'last-event-id',
 ]);
-const VOLATILE_PREFIX = /^x-b3-/;
+export const VOLATILE_PREFIX = /^x-b3-/;
 
 /** Cookie header values without their values: `a=1; b=2` → `a=…; b=…` (set-cookie: name and attributes kept). */
-function cookieNames(name: string, value: string): string {
+export function cookieNames(name: string, value: string): string {
   if (name === 'set-cookie') {
     const [pair, ...attrs] = value.split(';');
     const n = pair.split('=')[0].trim();
-    const kept = attrs.map((x) => x.trim()).filter((x) => x && !/^(expires|max-age)=/i.test(x));
+    const kept = attrs.map((x) => x.trim()).filter((x) => x && !/^(expires|max-age)=/i.test(x)).map(redactUrlsIn);
     return [`${n}=…`, ...kept].join('; ');
   }
   return value
@@ -406,7 +406,7 @@ function headerLines(h: Record<string, string | string[]> | undefined): string[]
   return [...lines, ...cookies.sort()].sort(byKey);
 }
 
-function bodyLines(b: Body | undefined, headers: Record<string, string | string[]> | undefined): string[] {
+export function bodyLines(b: Body | undefined, headers: Record<string, string | string[]> | undefined): string[] {
   if (!b) return [];
   if (b.encoding === 'base64') {
     const bytes = Buffer.from(b.text, 'base64');
@@ -414,20 +414,28 @@ function bodyLines(b: Body | undefined, headers: Record<string, string | string[
     return [`[binary ${bytes.length} bytes, sha256 ${sha}…${b.truncated ? ', truncated' : ''}]`];
   }
   if (!b.text) return [];
-  let text = redactBodyText(b.text, headers);
+  return textLines(redactBodyText(b.text, headers), !!b.truncated);
+}
+
+/** The lines of a text body that is already redacted: JSON laid out, at most MAX_TEXT_BODY_CHARS characters. */
+export function textLines(body: string, truncated: boolean): string[] {
+  let text = body;
+  let length: number | undefined;
   const t = text.trim();
-  if ((t.startsWith('{') || t.startsWith('[')) && t.length <= MAX_JSON_PARSE_CHARS && !b.truncated) {
+  if ((t.startsWith('{') || t.startsWith('[')) && t.length <= MAX_JSON_PARSE_CHARS && !truncated) {
     try {
-      text = prettyJson(t);
+      ({ text, length } = prettyJsonStart(t, MAX_TEXT_BODY_CHARS)); // no \r in it: only allowed between the tokens
     } catch {
       // not JSON: as is
     }
   }
-  text = text.replace(/\r\n?/g, '\n');
-  const lines: string[] = [];
-  if (text.length > MAX_TEXT_BODY_CHARS) lines.push(...text.slice(0, MAX_TEXT_BODY_CHARS).split('\n'), `[… ${text.length - MAX_TEXT_BODY_CHARS} more characters]`);
-  else lines.push(...text.split('\n'));
-  if (b.truncated) lines.push('[truncated at the 5 MB capture limit]');
+  if (length === undefined) {
+    text = text.replace(/\r\n?/g, '\n');
+    length = text.length;
+  }
+  const lines = text.slice(0, MAX_TEXT_BODY_CHARS).split('\n');
+  if (length > MAX_TEXT_BODY_CHARS) lines.push(`[… ${length - MAX_TEXT_BODY_CHARS} more characters]`);
+  if (truncated) lines.push('[truncated at the 5 MB capture limit]');
   return lines;
 }
 

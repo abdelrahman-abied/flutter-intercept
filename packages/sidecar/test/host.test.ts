@@ -308,6 +308,95 @@ describe('SidecarHost', () => {
     expect(fs.readFileSync(path.join(project, 'assets/mock.json'), 'utf8')).toBe('{}');
   });
 
+  it('saves, opens and compares bodies through ui.save / ui.openFile / ui.diff — CONTRACTS §25.3, §25.5', async () => {
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xff]);
+    const exchange = (id: string, over: object = {}) => ({
+      id,
+      startedAt: 1,
+      method: 'GET',
+      url: `https://api.example.com/avatar?sig=s3cret-${id}`,
+      requestHeaders: { authorization: `Bearer secret-${id}` },
+      state: 'completed',
+      status: 200,
+      responseHeaders: { 'content-type': 'image/png' },
+      responseBody: { text: png.toString('base64'), encoding: 'base64' },
+      ...over,
+    });
+    const all = new Map<string, object>([
+      ['a', exchange('a')],
+      ['b', exchange('b')],
+      ['html', exchange('html', { responseBody: { text: '<script>1</script>', encoding: 'utf8' } })],
+      ['cut', exchange('cut', { responseBody: { text: png.toString('base64'), encoding: 'base64', truncated: true } })],
+    ]);
+    const ph = (host as unknown as { proxyHost: { getExchange(id: string): unknown; hasExchange(id: string): boolean } }).proxyHost;
+    const real = { getExchange: ph.getExchange, hasExchange: ph.hasExchange };
+    Object.assign(ph, { getExchange: (id: string) => all.get(id), hasExchange: (id: string) => all.has(id) });
+    try {
+      // Save: the chooser gets a name we made, the panel gets the base name only.
+      const target = path.join(tmp, 'saved avatar.png');
+      link.answers['ui.save'] = () => target;
+      expect(await viewMsg({ type: 'saveBody', id: 'a', side: 'response' })).toEqual([{ type: 'bodySaved', name: 'saved avatar.png' }]);
+      expect(fs.readFileSync(target)).toEqual(png);
+      const asked = link.requests.filter((q) => q.method === 'ui.save').at(-1)!.params as { defaultPath: string };
+      expect(path.basename(asked.defaultPath)).toBe('avatar.png');
+      expect(Object.keys(asked)).toEqual(['defaultPath']);
+      for (const answer of [null, 'relative.png', 7]) {
+        link.answers['ui.save'] = () => answer;
+        expect(await viewMsg({ type: 'saveBody', id: 'a', side: 'response' })).toEqual([]); // cancelled
+      }
+      expect(fs.existsSync('relative.png')).toBe(false);
+      // A cut body: only after the user said yes.
+      link.answers['ui.save'] = () => target;
+      link.answers['ui.confirm'] = () => null;
+      const saves = () => link.requests.filter((q) => q.method === 'ui.save').length;
+      const before = saves();
+      expect(await viewMsg({ type: 'saveBody', id: 'cut', side: 'response' })).toEqual([]);
+      expect(saves()).toBe(before);
+      expect((link.requests.filter((q) => q.method === 'ui.confirm').at(-1)!.params as { message: string }).message).toContain('cut');
+
+      // Open: a file inside the project, given to the IDE.
+      link.answers['ui.openFile'] = () => null;
+      expect(await viewMsg({ type: 'openBody', id: 'a', side: 'response' })).toEqual([]);
+      const opened = (link.requests.filter((q) => q.method === 'ui.openFile').at(-1)!.params as { path: string }).path;
+      expect(path.dirname(opened)).toBe(path.join(project, '.dart_tool', 'flutter_intercept', 'preview'));
+      expect(fs.readFileSync(opened)).toEqual(png);
+      const opens = link.requests.filter((q) => q.method === 'ui.openFile').length;
+      for (const id of ['html', 'cut', 'gone']) expect((await viewMsg({ type: 'openBody', id, side: 'response' })).map((r) => r.type), id).toEqual(['error']);
+      expect(link.requests.filter((q) => q.method === 'ui.openFile')).toHaveLength(opens);
+      expect(await viewMsg({ type: 'clear' })).toEqual([]);
+      expect(fs.existsSync(opened)).toBe(false);
+
+      // Compare.
+      link.answers['ui.diff'] = () => null;
+      expect(await viewMsg({ type: 'compareExchanges', a: 'a', b: 'b' })).toEqual([]);
+      const diff = link.requests.filter((q) => q.method === 'ui.diff').at(-1)!.params as { title: string; left: { name: string; content: string }; right: { name: string } };
+      expect([diff.title, diff.left.name, diff.right.name]).toEqual(['GET /avatar ↔ GET /avatar', 'GET /avatar (1).txt', 'GET /avatar (2).txt']);
+      expect(diff.left.content).toContain('/avatar');
+      expect(JSON.stringify(diff)).not.toMatch(/s3cret|secret-/);
+    } finally {
+      Object.assign(ph, real);
+    }
+  });
+
+  it('logs the time to the first app request of a launch, once — CONTRACTS §25.7', async () => {
+    const ph = (host as unknown as { proxyHost: { emit(ev: string, e: unknown): boolean } }).proxyHost;
+    const request = (over: object = {}) => ph.emit('exchange', { id: 'first', startedAt: Date.now() + 1500, method: 'GET', url: 'https://api.example.com/', requestHeaders: {}, state: 'pending', ...over });
+    const lines = () => logs.filter((l) => l.includes('first request ')).length;
+    await host.handle('prepareLaunch', { ...launch('macos', 'macos'), launchId: 'timed' });
+    const before = lines();
+    request({ initiator: 'panel' });
+    request({ browserInternal: true });
+    expect(lines()).toBe(before);
+    request();
+    request();
+    expect(lines()).toBe(before + 1);
+    expect(logs.filter((l) => l.includes('first request ')).at(-1)).toMatch(/first request 1\.\d s after launch$/);
+    // a launch that is left alone is not waited for
+    await host.handle('prepareLaunch', launch('macos', 'macos', 'release'));
+    request();
+    expect(lines()).toBe(before + 1);
+  });
+
   it('passes webLaunchUrl from sessionStarted to the session (web screenshots)', async () => {
     await host.handle('prepareLaunch', launch('web', 'chrome'));
     await host.handle('sessionStarted', { launchId: 'l-web-chrome', sessionId: 'w1', deviceId: 'chrome', webLaunchUrl: 'http://localhost:51234/' });

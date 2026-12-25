@@ -93,7 +93,8 @@ describe('copy as code (WP2)', () => {
     expect($('.row.selected')!.id).toBe('ex-x2');
     expect(Array.from(menu.querySelectorAll('[role="menuitem"]')).map((b) => b.textContent)).toEqual([
       'Copy as cURL', 'Copy as Dart (http)', 'Copy as Dio', 'Resend', 'Edit and resend…', 'Mock this', 'Block this', 'Break on this',
-      'Rewrite this…', 'Script for this…', 'Map this to another server…', 'Generate Dart model', 'Generate test fixture',
+      'Rewrite this…', 'Script for this…', 'Map this to another server…', 'Select for compare', // CONTRACTS §25.5
+      'Generate Dart model', 'Generate test fixture',
     ]);
     await key(menu, 'ArrowDown');
     expect(document.activeElement?.textContent).toBe('Copy as Dart (http)');
@@ -200,6 +201,10 @@ describe('request source (WP1)', () => {
     expect(src.querySelector('.source-loc')!.textContent).toBe('api/cart_api.dart:12');
     await click(button('Open source', src));
     expect(sent()).toEqual([{ type: 'openSource', id: 'cart1', frame: 1 }]);
+    // The location looks like a link, so it is one.
+    await click(button('api/cart_api.dart:12', src));
+    expect(sent()[1]).toEqual({ type: 'openSource', id: 'cart1', frame: 1 });
+    posted.pop();
     const toggle = button(/All frames \(3\)/, src);
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
     await click(toggle);

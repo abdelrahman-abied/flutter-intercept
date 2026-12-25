@@ -97,6 +97,12 @@ Measured failure modes, and what the code does:
   (reported as failed, so the warning shows). If `readyToResume` itself fails (anything but a Collected
   sentinel), the connection is closed. Errors in `getIsolate` / `invoke`, an `@Error` result (e.g. a v4 entry
   without the function: `NoSuchMethodError`), or a non-entry root library all end in `readyToResume`.
+- **IntelliJ / Android Studio (0.17.0).** The Dart plugin's debugger releases isolates with `resume`, which DDS obeys at
+  once, without our approval; our `readyToResume` then gets error 106. Until 0.17.0 that closed the connection (in
+  both sessions looked at: once at launch, once after the first isolates), and every later isolate ran without interception. 106 now keeps it open (one
+  `getIsolate` checks that the isolate isn't still at PauseStart). The install is therefore a race there. Measured in
+  Android Studio 2026.2.2 on macOS with `HttpOverrides.current` in the isolate's first line: 239 of 240 isolates (Debug
+  80/80, after a hot restart 79/80, Run 80/80); the missed one was logged.
 - **No DDS** (`requirePermissionToResume` unknown): one log line, the connection is closed, and the v0.5.0
   warnings stay.
 - **No Debug stream** (`streamListen` fails): the permission is never taken, so nothing is held; the connection

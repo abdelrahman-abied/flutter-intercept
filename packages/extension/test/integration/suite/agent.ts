@@ -110,6 +110,7 @@ function globToRegExp(glob: string): RegExp {
 
 export async function runAgentSuite(): Promise<RunOutcome[]> {
   const results: RunOutcome[] = [];
+  let unansweredRestarts = 0;
   registerOutputTracker();
   const { api } = await activateBoth();
   const cfg = vscode.workspace.getConfiguration('flutterIntercept');
@@ -296,7 +297,9 @@ export async function runAgentSuite(): Promise<RunOutcome[]> {
     };
     let client: Client | undefined;
     const mcpCall = async (name: ToolName, args: Record<string, unknown> = {}): Promise<{ result: any; isError: boolean; text: string }> => {
-      const r: any = await client!.callTool({ name, arguments: args });
+      // A wait gets the time it asks for; every other tool must answer within the client's own limit, as for a real agent.
+      const timeout = typeof args.timeoutMs === 'number' ? args.timeoutMs + 30_000 : undefined;
+      const r: any = await client!.callTool({ name, arguments: args }, undefined, timeout ? { timeout } : undefined);
       const text = (r.content ?? []).map((c: any) => c.text ?? '').join('');
       allOutputs.push(text);
       let result: any;
@@ -304,6 +307,13 @@ export async function runAgentSuite(): Promise<RunOutcome[]> {
         result = JSON.parse(text);
       } catch {
         result = { text };
+      }
+      // Dart-Code sometimes never answers a hot restart that did happen (docs/PLAN.md, v0.17.0). The tool says to check
+      // the app's requests, and every case does: its next wait_for_request only takes a request of the restarted app.
+      if (name === 'hot_restart' && r.isError && /no answer from the debugger after \d+ s \(the app may still have restarted/.test(text)) {
+        unansweredRestarts++;
+        console.log(`[suite] note: ${text.slice(0, 200)}`);
+        return { result, isError: false, text };
       }
       return { result, isError: !!r.isError, text };
     };
@@ -438,7 +448,15 @@ export async function runAgentSuite(): Promise<RunOutcome[]> {
           }
           if (g?.state !== 'completed' || g?.status !== 200 || g?.initiator !== 'agent' || g?.resentFrom !== id) f.push(`resent exchange: ${JSON.stringify(g).slice(0, 300)}`);
           notes.push(`resent ${id} -> ${newId} ${g?.state} ${g?.status}`);
+          // CONTRACTS §25.8: compared with the original, still redacted; an agent sent one of them, so "differs" is never said
+          const cmp = await mcpCall('get_request', { id: newId, compareWith: id, includeBodies: false });
+          const diff = String(cmp.result.diff ?? '');
+          if (cmp.isError || !diff.startsWith('[an agent or a rule had a part') || diff.includes('[redacted, differs]') || Buffer.byteLength(diff) > 16 * 1024) f.push(`compareWith the original: ${cmp.text.slice(0, 300)}`);
         }
+        const same = await mcpCall('get_request', { id, compareWith: id, includeBodies: false });
+        if (same.isError || !String(same.result.diff).startsWith('No difference')) f.push(`compareWith itself: ${same.text.slice(0, 200)}`);
+        const unknown = await mcpCall('get_request', { id, compareWith: 'no-such-id' });
+        if (!unknown.isError || !/no recorded exchange/.test(unknown.text)) f.push(`compareWith an unknown id: ${unknown.text.slice(0, 200)}`);
         const foreign = await mcpCall('resend_request', { id, edit: { url: 'https://example.com/' } });
         if (!foreign.isError || !/must keep the original origin/.test(foreign.text)) f.push(`resend to a foreign origin not refused: ${foreign.text.slice(0, 200)}`);
         // REVIEW-3 #1: an exchange a rule handled (here: a mocked one) is never resent.
@@ -981,12 +999,24 @@ export async function runAgentSuite(): Promise<RunOutcome[]> {
         const g = await mcpCall('get_request', { id: w.result.id, includeBodies: false });
         const tm = g.result.timings ?? {};
         if (g.isError || typeof tm.waitMs !== 'number' || typeof tm.requestMs !== 'number') f.push(`get_request timings: ${JSON.stringify(g.result.timings)}`);
-        if (!tm.reused && typeof tm.connectMs !== 'number') f.push(`new connection without connectMs: ${JSON.stringify(tm)}`);
+        // Inside an upstream proxy's tunnel a new connection has no connectMs (CONTRACTS §13.2, never guessed).
+        const viaProxy = !!vscode.workspace.getConfiguration('flutterIntercept').get<string>('upstreamProxy');
+        if (!viaProxy && !tm.reused && typeof tm.connectMs !== 'number') f.push(`new connection without connectMs: ${JSON.stringify(tm)}`);
         notes.push(`timings ${JSON.stringify(tm)}`);
         const slow0 = await mcpCall('list_requests', { url: USERS1, slowerThanMs: 0, sinceMs: since });
         if (slow0.isError || !(slow0.result.items ?? []).some((i: any) => i.id === w.result.id)) f.push(`slowerThanMs 0: ${slow0.text.slice(0, 200)}`);
         const slowMax = await mcpCall('list_requests', { url: USERS1, slowerThanMs: 600_000, sinceMs: since });
         if (slowMax.isError || slowMax.result.total !== 0) f.push(`slowerThanMs 600000: ${slowMax.text.slice(0, 200)}`);
+
+        // CONTRACTS §25.8: wasted requests, whatever the demo sent: every issue has requests in the answer and a project-relative call site.
+        const waste = await mcpCall('list_requests', { issue: 'any', sinceMs: since, limit: 200 });
+        const issues = (waste.result.issues ?? []) as any[];
+        const inAnswer = new Set((waste.result.items ?? []).map((i: any) => i.id));
+        if (waste.isError || !Array.isArray(waste.result.issues) || !issues.every((i) => ['duplicate', 'n+1'].includes(i.kind) && i.count > 1 && i.ids.length > 0 && i.ids.every((x: string) => inAnswer.has(x)) && i.id === undefined)) f.push(`list_requests issue: ${waste.text.slice(0, 300)}`);
+        if (/file:\/\//.test(JSON.stringify(issues)) || JSON.stringify(issues).includes(process.env.HOME ?? '/Users/')) f.push('list_requests issues leak an absolute path');
+        const counted = (await mcpCall('get_status')).result.trafficIssues;
+        if (typeof counted?.duplicates !== 'number' || typeof counted?.nPlusOne !== 'number') f.push(`get_status trafficIssues: ${JSON.stringify(counted)}`);
+        notes.push(`issues ${JSON.stringify(counted)}`);
 
         // Exports (§13.8): files under .dart_tool/flutter_intercept/exports, redacted.
         for (const [toolName, suffix, check] of [
@@ -1544,6 +1574,7 @@ export async function runAgentSuite(): Promise<RunOutcome[]> {
         if (post.result.status !== 201 || created?.op !== 'create' || created?.resource !== 'todos' || !created?.itemId) f.push(`the app's POST: status ${post.result.status}, collection ${JSON.stringify(post.result.collection)}`);
         if (created?.itemId !== '1') f.push(`created id ${created?.itemId} (expected 1: the seed's max id is 0)`);
         await mcpCall('wait_for_request', { url: TODO1, method: 'GET', sinceMs: since, timeoutMs: 60_000 }); // the batch's GET, before or after the POST
+        await mcpCall('wait_for_request', { url: TODOS, method: 'GET', sinceMs: since, timeoutMs: 60_000 }); // its list, sent after the POST: must not land after the restart
         const has = await mcpCall('get_store', { id: colId, resource: 'todos', filter: 'coffee beans' });
         if (!(has.result.items ?? []).some((r: any) => String(r.id) === String(created?.itemId))) f.push(`get_store after the POST: ${has.text.slice(0, 300)}`);
 
@@ -1552,7 +1583,8 @@ export async function runAgentSuite(): Promise<RunOutcome[]> {
         let h = await mcpCall('hot_restart', { sessionId });
         if (h.isError) f.push(`hot_restart: ${h.text.slice(0, 200)}`);
         const read = await mcpCall('wait_for_request', { url: TODO1, method: 'GET', sinceMs: restartAt, timeoutMs: 90_000 });
-        await mcpCall('wait_for_request', { url: TODOS, method: 'POST', sinceMs: restartAt, timeoutMs: 60_000 }); // that batch's POST, so it can't land later
+        await mcpCall('wait_for_request', { url: TODOS, method: 'POST', sinceMs: restartAt, timeoutMs: 60_000 }); // that batch's POST and the list after it, so they can't land later
+        await mcpCall('wait_for_request', { url: TODOS, method: 'GET', sinceMs: restartAt, timeoutMs: 60_000 });
         if (read.isError || read.result.timedOut || read.result.status !== 200 || read.result.collection?.store?.op !== 'get') f.push(`GET /todos/1 after the restart: ${read.text.slice(0, 300)}`);
         else {
           const g = await mcpCall('get_request', { id: read.result.id, includeBodies: true });
@@ -1874,6 +1906,7 @@ export async function runAgentSuite(): Promise<RunOutcome[]> {
     console.log(`[suite] ${out.failures.length ? 'FAIL' : 'ok  '} ${out.name}${out.failures.length ? ' ' + out.failures.join(', ') : ''}`);
   }
 
+  if (unansweredRestarts) console.log(`[suite] note: ${unansweredRestarts} hot restarts were never answered by the debugger; the app's own requests showed that each one happened`);
   for (const d of suiteSubs) d.dispose();
   launcher.dispose();
   return results;

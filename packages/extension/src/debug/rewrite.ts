@@ -19,6 +19,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { spkiPin } from '../ca';
+import { kindFromId } from '../iosDevices';
 import { EntryPlan, findPubspecRoot, FsLike, GRPC_DEFINE, grpcDefines, isGeneratedEntry, isWithin, planEntry, PROXY_DEFINE, readPubspec } from '../entry/generator';
 
 export const ORIGINAL_PROGRAM_KEY = 'flutterInterceptOriginalProgram';
@@ -137,6 +138,16 @@ export function withInterceptDefines(toolArgs: unknown, sha: string, proxyAddres
   ];
 }
 
+/** CONTRACTS §25.6: the user's own `FLUTTER_INTERCEPT_GRPC` define that asks for the gRPC hook (ours is only ever `0`). */
+function asksForGrpcHook(args: unknown): boolean {
+  const list = Array.isArray(args) ? (args as unknown[]).map(String) : [];
+  const prefix = `${GRPC_DEFINE}=`;
+  return list.some((a, i) => {
+    const define = a.startsWith('--dart-define=') ? a.slice('--dart-define='.length) : list[i - 1] === '--dart-define' ? a : '';
+    return define.startsWith(prefix) && define !== `${prefix}0`;
+  });
+}
+
 const WEB_BROWSER_FLAG = '--web-browser-flag';
 
 /** Every browser flag in `args` (both `--web-browser-flag=X` and `--web-browser-flag X`). */
@@ -253,6 +264,12 @@ export interface RewriteContext {
   /** Setting `flutterIntercept.grpc.enabled` (default true); false adds `FLUTTER_INTERCEPT_GRPC=0` (Flutter only). */
   grpcEnabled?: boolean;
   /**
+   * CONTRACTS §25.6: `usesGrpc` (src/source/resolve.ts), asked for the project that owns the program when `grpcEnabled`
+   * is on. `false` = `FLUTTER_INTERCEPT_GRPC=0` for this launch, unless the launch's own define asks for the hook;
+   * undefined (not known) or no function = on.
+   */
+  usesGrpc?: (projectRoot: string) => boolean | undefined;
+  /**
    * Setting `flutterIntercept.web.enabled` (CONTRACTS §11.3). false/absent = web devices are not intercepted.
    * Web sessions need `caCertPem` (its SPKI pin goes into the browser flags).
    */
@@ -299,13 +316,18 @@ export type RewriteResult =
       proxyHost: string;
       /** Device the host was chosen for (undefined = not known yet). */
       deviceId?: string;
-      /** Flutter + localhost: `adb reverse` needed on `deviceId` (or on every Android device when unknown). */
+      /** Flutter + localhost: `adb reverse` needed on `deviceId` (or on every Android device when unknown). Not for desktop or iOS simulator ids. */
       needsAdbReverse: boolean;
       /** Physical iOS: the session goes through the LAN listener. */
       lan: boolean;
       /** LAN session with `lanDefinesFile`: write `content` to `path` (0600) before launching. Holds the token. */
       lanDefines?: { path: string; content: string };
+      /** CONTRACTS §25.6: the gRPC hook is off only because the project has no gRPC package (the host logs it). */
+      grpcUnused?: boolean;
     };
+
+/** The log line for `grpcUnused`. */
+export const GRPC_UNUSED_LOG = `gRPC hook off for this launch (${GRPC_DEFINE}=0): the project has neither the grpc nor the connectrpc package`;
 
 /** Normalizes Dart-Code's `debuggerType` (number or case-insensitive name) to a name. */
 export function debuggerTypeName(v: unknown): keyof typeof DebuggerType | undefined {
@@ -319,6 +341,11 @@ export function isReleaseLaunch(config: DebugConfig, settingsToolArgs: string[] 
   if (typeof config.flutterMode === 'string' && config.flutterMode.toLowerCase() === 'release') return true;
   const args = ([] as unknown[]).concat(Array.isArray(config.toolArgs) ? config.toolArgs : [], settingsToolArgs);
   return args.some((a) => a === '--release');
+}
+
+/** Flutter's desktop devices and iOS simulators: adb can't list them, so asking it only costs time (docs/PERF-7.md). */
+function neverAndroid(deviceId: string | undefined): boolean {
+  return deviceId === 'macos' || deviceId === 'windows' || deviceId === 'linux' || kindFromId(deviceId) === 'ios-simulator';
 }
 
 /** Same rule as Dart-Code's `isWebDevice`. */
@@ -510,7 +537,11 @@ function rewriteOrSkip(input: DebugConfig, ctx: RewriteContext): RewriteResult {
   // LAN (physical iOS): `flutter-intercept:<token>@<lanIp>:<port>`; the token lives only in this define.
   const definesFile = lan && isOurDefinesFile(ctx.lanDefinesFile) ? ctx.lanDefinesFile : undefined;
   const proxyAddress = lan ? lanProxyAddress(lan) : `${proxyHost}:${proxyPort}`;
-  if (flutter) config.toolArgs = withInterceptDefines(config.toolArgs, plan.sha, proxyAddress, ctx.captureSource !== false, definesFile, ctx.grpcEnabled !== false);
+  const grpcOn = ctx.grpcEnabled !== false;
+  // The define itself is treated as before (`withInterceptDefines` replaces every define we own).
+  const grpcUnused =
+    flutter && grpcOn && !asksForGrpcHook(config.toolArgs) && !asksForGrpcHook(ctx.settingsToolArgs) && ctx.usesGrpc?.(plan.projectRoot) === false;
+  if (flutter) config.toolArgs = withInterceptDefines(config.toolArgs, plan.sha, proxyAddress, ctx.captureSource !== false, definesFile, grpcOn && !grpcUnused);
   if (mode === 'before' || mode === 'already') {
     if (!config.cwd && cwd) config.cwd = cwd;
     // Pin the debugger type; otherwise Dart-Code treats a program under .dart_tool/ as plain Dart.
@@ -524,9 +555,10 @@ function rewriteOrSkip(input: DebugConfig, ctx: RewriteContext): RewriteResult {
     debuggerType: flutter ? 'Flutter' : 'Dart',
     proxyHost,
     deviceId,
-    needsAdbReverse: flutter && !lan && proxyHost === 'localhost',
+    needsAdbReverse: flutter && !lan && proxyHost === 'localhost' && !neverAndroid(deviceId),
     lan: !!lan,
     ...(flutter && definesFile ? { lanDefines: { path: definesFile, content: lanDefinesContent(proxyAddress) } } : {}),
+    ...(grpcUnused ? { grpcUnused } : {}),
   };
 }
 

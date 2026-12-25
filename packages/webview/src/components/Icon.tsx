@@ -6,6 +6,8 @@ const PATHS = {
   plus: 'M8 3v10M3 8h10',
   up: 'M8 13V3M4 7l4-4 4 4',
   down: 'M8 3v10M4 9l4 4 4-4',
+  search: 'M7 2.5a4.5 4.5 0 1 0 0 9 4.5 4.5 0 0 0 0-9zM10.3 10.3 13.5 13.5',
+  warning: 'M8 2.5 14 13.5H2zM8 6.5v3.5M8 11.8h.01',
   clear: 'M2.5 4.5h11M6 4.5V3h4v1.5M4 4.5l.7 8.5h6.6l.7-8.5',
   play: 'M5 3.5v9l7-4.5z',
   pause: 'M5.5 3.5v9M10.5 3.5v9',
@@ -17,6 +19,8 @@ const PATHS = {
   window: 'M7 3.5H3.5v9h9V9M9.5 2.5h4v4M13.5 2.5 8 8',
   timing: 'M2.5 4h5M4.5 8h7M7.5 12h6',
   lock: 'M4 7.5h8v6H4zM5.5 7.5V5.5a2.5 2.5 0 0 1 5 0v2',
+  file: 'M4 2.5h5L12.5 6v7.5H4zM9 2.5V6h3.5',
+  repeat: 'M3 6.5h9L9.5 4M13 9.5H4L6.5 12',
 } as const;
 
 export type IconName = keyof typeof PATHS;

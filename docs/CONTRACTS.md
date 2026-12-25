@@ -868,7 +868,7 @@ package.json `languageModelTools` entries must equal them (unit-tested).
 | `export_har` | R | `{url?, method?, sinceMs?}` | writes `<project>/.dart_tool/flutter_intercept/exports/<ts>.har` (redacted per setting) → `{path, entries}` |
 | `launch_app` | W | `{deviceId?, program?, flutterMode?="debug"}` | starts a normal Dart-Code debug session (our provider intercepts) → `{sessionId}` once started |
 | `stop_app` | W | `{sessionId?}` | `{stopped:n}` |
-| `hot_restart` | W | `{sessionId?}` | `{restarted:n}` (Dart-Code `hotRestart` custom request) |
+| `hot_restart` | W | `{sessionId?}` | `{restarted:n}` (Dart-Code `hotRestart` custom request, all sessions at once; no answer in 45 s → an error saying so, before an MCP client's usual 60 s) |
 
 Validation reuses `validateRule`/`validateEdit` from `src/ui/controller.ts`; every error is returned as a
 tool error with a human-readable message, never thrown into the host.
@@ -1385,7 +1385,9 @@ screenshot}/types.ts`, `rules/types.ts` (`resolveScriptFile`), `vm/types.ts` (`b
   `pause_isolates_on_start`); can we hold them (DDS `requirePermissionToResume(onPauseStart: true)` over a direct
   VM-service WebSocket, or the DAP's own pause handling) and `evaluate` a top-level entry function in the isolate
   before it runs? `compute` / `Isolate.run` / `Isolate.spawn` (same program) vs `spawnUri` (other program: warn only).
-  Must never leave an isolate paused (resume on every error path, 2 s budget per isolate).
+  Must never leave an isolate paused (resume on every error path, 2 s budget per isolate). `readyToResume` answered
+  with error 106 ("Isolate must be paused") means another client resumed it first (the IntelliJ / Android Studio
+  debugger uses `resume`, which needs no approval): keep the connection, unless the isolate is still at PauseStart.
 - Template v5 (amends §9.1): the entry exposes `@pragma('vm:entry-point') void flutterInterceptInstall()` — installs
   the same `HttpOverrides` (proxy, CA trust, trace) in the calling isolate; idempotent; no-op without the define.
 - Setting `flutterIntercept.backgroundIsolates`: `"intercept"` (default if the spike works, debug mode only) |
@@ -3610,3 +3612,204 @@ available or `dynamic` defined. Decisions:
   `link`, which the proxy encodes); the rule editor refuses such header values. `__proto__` / `constructor` /
   `prototype` work as resource names. Number text from the seed or the app is kept in answers (where the host's
   `JSON.parse` exposes the source text).
+
+## 25. v0.17.0 — See more, find waste, compare; a calmer panel (2026-12-25)
+
+Owner request (2026-12-25): previews for files in requests and responses, duplicate-request / N+1 detection with the
+source line, comparing two requests, the small speed fixes, a measured F5 time — and a better looking, easier panel
+**without losing any feature**. Not in 0.17.0: PDF pages drawn inside the panel (pdf.js), WebSocket injection, opening
+HAR files, lazy bodies.
+
+### 25.1 Panel design refresh (webview only)
+- **Space first.** The panel is usually 250–500 px high. Before 0.17.0, toolbar + banners took up to 230 px. Target at
+  1400×480 with one approval and three warnings: ≤ 100 px from the top edge to the list header; ≤ 130 px from the top of
+  the detail pane to its tabs for a plain finished request.
+- **Header row**: the views (tabs with counts) on the left; what applies to the whole session on the right (Intercept,
+  Network, upstream proxy, Export, own window, paused). **Filter row** (Traffic only): search, method, status classes,
+  paused only, browser traffic, clear filters, Waterfall, Clear traffic. No control is hidden by width: rows wrap.
+- **One attention bar**: approval and session warnings share one line with a count; the first item is readable without
+  opening it, "Show all" lists every item in full with its own Dismiss. The approval item always comes first, always
+  shows **what** waits (rule name + reason) and its Review file / Approve… buttons, and can't be dismissed. The full
+  explanation is one click away. Replay, connection, host error and notice bars keep their own line.
+- **List**: Method, Status, Path (state badges at its right end), Host, Time, Size, Waterfall. The path gets the space.
+- **Detail**: title (method, status, host muted, path strong), one line of facts (time, duration, rule, source), one
+  row of actions (rules · send · copy / generate), then the tabs in sentence case.
+- **Colour only from theme variables** (`--vscode-*`), tints through `color-mix` (both hosts run Chromium ≥ 122);
+  high-contrast themes keep a border on everything that is told apart by its background. Nothing is told by colour
+  alone. Motion only where something waits, off under `prefers-reduced-motion`.
+- **No feature lost**: `test/ui-inventory.test.tsx` lists every control (role + accessible name) of the panel in fixed
+  states. The list was taken from 0.16.0 before the change; a control may move, an entry may not disappear.
+- Accessible names and visible labels named in the READMEs stay the same ("Mock this", "Approve…").
+
+- **As built.** `Ctx.shown` / `useShown()` (webview `context.ts`): the filtered list, computed once in `App`. At 1400×480
+  with one approval and three warnings: list header at 93 px (0.16.0: 237), 15 rows (9), body of a paused request 215 px
+  (21). Container queries `toolbar` (980 / 640 px) and `detail` (860 / 520 px) hide words, never controls; the accessible
+  name stays whole ("Mock" is "Mock this"). The inventory (`test/ui-inventory.json`) was taken from 0.16.0: 28 states, all
+  names still there. Regenerate with `FI_WRITE_INVENTORY=1` only on purpose; a removed name is a lost feature.
+- **After REVIEW-17.** Only the *name* of a waiting rule may be cut short, never its reason; warnings behind an approval are
+  counted next to it ("+1 warning"); a warning alone wraps. Every menu is a `popover` placed by `placeMenu` (`bits.tsx`),
+  so no pane clips it. The status line starts with what opens the computer to others (LAN, upstream proxy, agent).
+
+### 25.2 Body preview (webview; shared parser in the proxy package)
+- `packages/proxy/src/multipart.ts`, exported as `@flutter-intercept/proxy/multipart`; pure, no Node APIs (the webview
+  bundles it), never throws:
+  ```ts
+  export const MULTIPART_LIMITS = { bytes: 5 * 1024 * 1024, parts: 1000, headerBytes: 16 * 1024, headers: 100 };
+  export interface MultipartPart {
+    index: number;                       // position in the body, 0-based; the `part` of saveBody / openBody
+    name?: string; filename?: string;    // from Content-Disposition (RFC 7578; filename* RFC 5987), control characters removed
+    contentType?: string;                // lower case, without parameters
+    headers: [string, string][];
+    start: number; end: number;          // the content's byte range in the body
+  }
+  export interface MultipartResult { parts: MultipartPart[]; problem?: string }  // problem: 'no-boundary' | 'malformed' | 'too-large' | 'too-many-parts'
+  export function multipartBoundary(contentType: string | undefined): string | undefined;
+  export function parseMultipart(body: Uint8Array, contentType: string | undefined): MultipartResult;
+  /** What the first bytes are; undefined = not a known type. Never trusts the declared type. */
+  export function sniffType(bytes: Uint8Array): 'png' | 'jpeg' | 'gif' | 'webp' | 'bmp' | 'ico' | 'avif' | 'pdf' | undefined;
+  ```
+- **Images**: as before, plus size in pixels once loaded. **SVG** (`image/svg+xml`): Preview / Source switch; drawn only
+  as `<img src="data:image/svg+xml;base64,…">` (scripts and external references don't run there), never inlined, at
+  most 2 MB. **PDF**: a card with name, size, "Open" and "Save…". **Multipart**: one row per part (name, file name,
+  type, size); text ≤ 64 KB shown, images previewed, other files with Open / Save…; the first 100 parts, then "Show all".
+- **JWT**: an `Authorization: Bearer` header and any JSON string that is a whole JWT get "Decode": header, claims,
+  `exp` / `iat` as time ("expired 3 min before this request"). Always labelled "signature not checked". Panel only.
+- Truncated bodies are never previewed; the reason is said ("cut at 5 MB").
+
+- **As built.** `src/preview.ts` (what a body is shown as), `src/jwt.ts`, `components/{BodyPreview,Jwt}.tsx`. Only the
+  exchange on screen is parsed. Text that merely starts like an image stays text unless it is declared as one. An
+  encrypted token (five segments) has no "Decode". An edited SVG or multipart body at a breakpoint has a "Preview" that
+  follows the edits.
+- **After REVIEW-17.** An SVG is only drawn when `checkSvg` (`src/svg.ts`) can follow every reference in it and it adds up to
+  at most 20 000 repeated elements (all SVG parts of a body together); PNG, GIF and WebP up to 100 megapixels. Otherwise the
+  reason is shown, and the source stays. Only a token's header is read before "Decode" is pressed. Names shown from traffic go
+  through `cleanName` (`multipart.ts`).
+
+### 25.3 Saving and opening a body (host)
+- `saveBody`: decoded bytes (as the app received them, after content decoding) of a body or one multipart part. Name:
+  the part's `filename`, else its field name, `Content-Disposition` of the response, or the last URL segment → base name only,
+  `[^A-Za-z0-9._ -]` → `_`, no leading dots, ≤ 100 characters, Windows device names prefixed; the extension follows
+  the sniffed type, else the declared one. The save dialog always asks. A file that would be committed by git is
+  confirmed as in REVIEW-7 #9. Written with mode 0600.
+- `openBody`: **only** when `sniffType` says png, jpeg, gif, webp, bmp, ico or pdf — anything else (HTML, SVG, scripts,
+  archives) can be saved, not opened. The file goes to `.dart_tool/flutter_intercept/preview/` (created with
+  `ensureDirInside`, files 0600, at most 20 files, oldest removed), emptied on start, dispose and Clear. VS Code: images
+  with `vscode.open`, PDF with `env.openExternal`; plugin: `ui.openFile` (inside the project, so the existing guard holds).
+- No project folder → `openBody` fails with "Open the Flutter project folder to preview files."; `saveBody` still works.
+- Module `extension/src/ui/bodyFiles.ts`; controller deps `saveBytes?(name, bytes)`, `openPreview?(file, type)`.
+
+- **As built.** The save dialog starts in `.dart_tool/flutter_intercept/exports/` (ignored by git), else the project, else
+  the home folder. AVIF is shown and saved, not opened. Of a cut body, a part that ends before the cut is complete; nothing
+  of a cut body can be opened. Preview files are named `<name>-fi<hash>.<ext>`; only files of that pattern are removed.
+- **After REVIEW-17**: a link at the chosen name is replaced, never followed (exports too). A preview that can't be removed is
+  left for the next clean-up and stops nothing. The preview folder ignores itself in git. One save dialog at a time, at
+  most 6 opened files in 5 seconds.
+
+### 25.4 Duplicate requests and N+1 (`extension/src/analysis/issues.ts`, pure)
+```ts
+export interface TrafficIssue {
+  id: string;                    // stable: hash of kind, method, origin, route and call site
+  kind: 'duplicate' | 'n+1';
+  method: string; host: string; route: string;   // route = routeTemplate (no query values)
+  count: number; ids: string[];                   // the exchanges, oldest first, at most 200
+  windowMs: number;                                // first start → last start
+  extraMs: number; extraBytes: number;             // what all but the first cost
+  source?: { exchangeId: string; frame: number; fn: string; location: string };   // the common call site
+}
+export function analyzeTraffic(exchanges: Exchange[], opts?: Partial<typeof ISSUE_DEFAULTS>): TrafficIssue[];
+export const ISSUE_DEFAULTS = { duplicateMin: 3, duplicateWindowMs: 2000, nPlusOneMin: 5, nPlusOneGapMs: 1000, maxIssues: 100 };
+```
+- **Considered**: finished or pending HTTP exchanges of the app. Never: `initiator` set, `browserInternal`, `kind` set,
+  `OPTIONS`, requests with a `Range` header (one file in pieces), and image / video / audio / font responses.
+- **Duplicate**: same method, URL (with query) and body hash; either ≥ 2 that overlap in time (the second started before
+  the first was answered) or ≥ `duplicateMin` within `duplicateWindowMs`. A request sent after an identical one failed
+  (`error`, 401, 408, 429, ≥ 500) is a retry, not a duplicate; 304 answers don't count.
+- **N+1**: ≥ `nPlusOneMin` different URLs with the same method, origin, `routeTemplate` **and call site** (`appFrame`
+  function + location; without sources ≥ 10), each starting ≤ `nPlusOneGapMs` after the one before, that differ in an
+  id segment or in one query parameter which is neither paging (`page|offset|cursor|limit|skip|after|before|start`) nor
+  search text (`q|query|search|term|keyword|prefix`); whole words inside a name count (`pageToken`).
+- An exchange belongs to at most one issue (duplicate wins). Newest issue first. The same id again later (another burst)
+  is the same issue: its requests are added, and the first request of every burst is not counted as extra.
+- Each failed attempt excuses one later identical request; an overlap within `durationMs`' own lag (5 ms) is not one.
+- **Cost**: O(n); body hashes cached per exchange once final; ≤ 10 ms for 1 000 exchanges. Runs with the auth-flow
+  debounce (1 s) and is broadcast only when the result changed.
+- **Panel**: a count in the filter row opens the list of issues (route, count, extra time, call site → `openSource`);
+  choosing one filters the list to its requests. "Hide" per issue id, kept in the webview state.
+
+- **After REVIEW-17**: a parameter that only gets past a cache (`_`, `cb`, `nonce`, `cachebuster`, `rnd`…; `t` / `ts` / `time` /
+  `timestamp` only when it holds a time) counts for neither kind; a number after `page|offset|cursor|skip|start` in the path is
+  paging; the route of a GraphQL duplicate names its operation (`/graphql (GetUser)`). URLs over 4 KB are left out, and URLs with more
+  than 16 parameters are only compared by path.
+- **As built.** The panel shows the count of issues that are not hidden; when all are hidden the control stays, as the way
+  back. "Show requests" is a filter chip counted by "Clear filters"; other filters are reset only when they would hide one
+  of those requests. `ControllerDeps.analyzeTraffic?`; the analysis shares one look at the traffic with the auth flows.
+
+### 25.5 Comparing two requests (`extension/src/recordings/exchangeDiff.ts`, pure)
+- `exchangeDiffTexts(a, b): { left: string; right: string }`: method + URL, headers and pretty JSON bodies in the
+  §12.5 normal form (volatile headers left out). **Redacted**, because editors expose open documents to other tools: a
+  secret that differs reads `[redacted, differs]` on both sides, an equal one `[redacted]`.
+- Opened in the editor's own diff (`vscode.diff` on the existing read-only documents / `ui.diff`). Dep
+  `openTextDiff?(title, left: {name, content}, right: {name, content})`.
+- `exchangeDiffTexts(a, b, { marks: false })` never compares the two sides: for agents (§25.8). Work is bounded before the output is
+  cut: the place of a secret has a fixed length, and JSON is laid out only as far as it is shown (REVIEW-17 #1–#3).
+- Panel: row menu "Select for compare", then "Compare with “GET /v1/me”"; on a resent request "Compare with original".
+
+### 25.6 Small speed fixes
+- `InterceptProxy.getExchange(id)` / `hasExchange(id)`: O(1), a snapshot of one exchange; used wherever one id is
+  looked up. Part of `ProxyLike` and `ControllerHost`.
+- `onRemoved` no longer flushes at once: removed ids are collected and sent with the next scheduled flush, **after** the
+  pending exchanges of that flush; an id that is both pending and removed is only sent as removed. Target: ≤ 260 messages
+  per 200 requests with a full store (0.16.0: 600).
+- The panel filters the list once per change (list, status line and Export share the result).
+- **gRPC hook only when it can matter**: `usesGrpc(root): boolean | undefined` in `source/resolve.ts` reads the package
+  config found there; `false` only when it was read and holds neither `grpc` nor `connectrpc` →
+  `FLUTTER_INTERCEPT_GRPC=0`. Unknown → on, as before. Both hosts; the log says why.
+
+### 25.7 Launch time
+- `extension/src/debug/launchTimer.ts`: `new LaunchTimer(now?)`, `.mark(step)`, `.summary()`. `prepareLaunch` of both hosts
+  logs one line: `launch prepared in 312 ms: proxy 120, ca 2, device 41, lan 0, entry 12, adb 130`, and the first app
+  request of a session logs `first request 2.4 s after launch`. No setting, no telemetry, nothing leaves the machine.
+- PERF-7 measures F5 → first request with and without the extension on the same device (≥ 5 runs each, median).
+
+- **As built.** Time before the proxy step counts in the total only (`mark()` without a name). `FirstRequestTimer`
+  (same module) logs the first app request of a launch; `initiator` and `browserInternal` never count. A launch next to a
+  running session logs none: requests don't say which app sent them. The steps stay one
+  after the other: starting the proxy loads the CA, and Dart-Code's device is a value it already holds.
+- `needsAdbReverse` is false for `macos`, `windows`, `linux` and iOS simulator ids (PERF-7 #2): adb never lists them.
+- gRPC gate: a pubspec or lock file newer than the package config (also the pubspec of a path dependency or another workspace
+  member), a config of a parent folder that doesn't list the project, or an empty one = unknown = hook on. The user's own `FLUTTER_INTERCEPT_GRPC` other than `0` keeps it on.
+
+### 25.8 Agents (no new tool)
+- `get_status` gains `trafficIssues { duplicates, nPlusOne }`; `list_requests` gains `issue: 'duplicate' | 'n+1' | 'any'`
+  and then returns `issues[]` (without the internal id); `get_request` gains `compareWith: id` → `diff`: a unified diff of
+  the §25.5 texts, ≤ 16 KB. All redacted as today. Decoded JWTs and saved files are never offered to agents.
+
+- **As built.** `compareWith`: `-` is `id`, `+` is `compareWith`; binary bodies read `content #1` / `content #2` (no hash).
+  When either request was made by an agent or answered by a rule, secrets read plain `[redacted]` on both sides, their values
+  are **not compared at all**, and the first line says so: otherwise a guessed value could be confirmed (as REVIEW-4 #1;
+  REVIEW-17 #1: removing the marks afterwards left the answer in a length). For the same reason `trafficIssues` and `issue`
+  leave out requests a rule handled while redaction is on, except a collection's answers (REVIEW-17 #4). A limit that stays: a value
+  the agent gave the app through a mock, and the app then sent by itself, can be compared. The
+  diff stays redacted with `agent.redactSecrets` off, as in `diff_recordings`. `issues[]`: at most 50, with at most 20 of
+  the ids that pass the other filters; `count` and the costs describe the whole issue.
+- `ProxyHost.getExchange` is used for lookups by one id.
+- **Redaction (amends §8, REVIEW-17 #8)**, for agents, comparisons, redacted recordings and exports: also URLs inside header values
+  and JSON strings, an OAuth `code` (≥ 10 characters with letters and digits), path parameters (`;jsessionid=`), JSON inside a
+  JSON string (3 levels), the last value of a cut JSON body, and in text that isn't JSON `name=value`, `name: value`, XML elements
+  and HTML inputs with a secret name. A rule from an agent may not fix the value of `code` either.
+
+### 25.9 Messages (amends §4; both `protocol.ts`)
+```ts
+// webview → host
+| { type: 'saveBody'; id: string; side: 'request' | 'response'; part?: number }
+| { type: 'openBody'; id: string; side: 'request' | 'response'; part?: number }
+| { type: 'compareExchanges'; a: string; b: string }
+// host → webview
+| { type: 'bodySaved'; name: string }              // base name only
+| { type: 'trafficIssues'; issues: TrafficIssue[] }
+```
+
+### 25.10 Risks
+- Files from traffic are hostile: opening is limited to sniffed images and PDF, names never carry a path (REVIEW-17).
+- Issue detection can be wrong (polling, deliberate fan-out): it never blocks or changes traffic, and can be hidden.
+- The redesign moves controls people know: the inventory test, and before / after pictures in the changelog.

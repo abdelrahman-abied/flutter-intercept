@@ -21,7 +21,7 @@ vi.mock('vscode', () => ({
   },
 }));
 
-import { disposeRecordingDiffs, openRecordingDiff, RECORDING_DIFF_SCHEME } from '../../src/recordings/vscodeDiff';
+import { disposeRecordingDiffs, openRecordingDiff, openTextDiff, RECORDING_DIFF_SCHEME } from '../../src/recordings/vscodeDiff';
 
 const rec = (id: string, name: string, status: number): Recording => ({
   version: 1,
@@ -49,5 +49,22 @@ describe('openRecordingDiff', () => {
     expect(calls.provider!.provideTextDocumentContent(right)).toContain('→ 500');
     disposeRecordingDiffs();
     expect(calls.provider!.provideTextDocumentContent(left)).toBe('');
+  });
+});
+
+describe('openTextDiff (CONTRACTS §25.5)', () => {
+  it('two texts on the same read-only scheme, also with equal names', async () => {
+    calls.commands.length = 0;
+    await openTextDiff('GET /v1/me ↔ GET /v1/me', { name: 'GET /v1/me (1).txt', content: 'one' }, { name: 'GET /v1/me (2).txt', content: 'two' });
+    await openTextDiff('same', { name: '???', content: 'left' }, { name: '???', content: 'right' });
+    const [cmd, left, right, title, opts] = calls.commands[0] as [string, { path: string; scheme: string }, { path: string }, string, unknown];
+    expect([cmd, title, opts]).toEqual(['vscode.diff', 'GET /v1/me ↔ GET /v1/me', { preview: true }]);
+    expect(left.scheme).toBe(RECORDING_DIFF_SCHEME);
+    expect([left.path, right.path]).toEqual(['/GET -v1-me (1).txt', '/GET -v1-me (2).txt']);
+    const text = (uri: unknown) => calls.provider!.provideTextDocumentContent(uri);
+    expect([text(left), text(right)]).toEqual(['one', 'two']);
+    expect([text(calls.commands[1][1]), text(calls.commands[1][2])]).toEqual(['left', 'right']);
+    disposeRecordingDiffs();
+    expect(text(left)).toBe('');
   });
 });

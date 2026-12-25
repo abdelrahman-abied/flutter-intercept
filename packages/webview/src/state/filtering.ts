@@ -7,7 +7,7 @@ import type { Filters, State } from './core';
 // ---------------------------------------------------------------- filtering
 
 export function hasActiveFilters(f: Filters): boolean {
-  return !!f.text.trim() || !!f.method || f.statusClasses.length > 0 || f.pausedOnly;
+  return !!f.text.trim() || !!f.method || f.statusClasses.length > 0 || f.pausedOnly || !!f.issue;
 }
 
 /**
@@ -20,7 +20,9 @@ export function filterExchanges(exchanges: Exchange[], f: Filters, contracts?: R
   const hideBrowser = !f.showBrowser && !parsed.keys.has('browser');
   if (!hasActiveFilters(f) && !(hideBrowser && exchanges.some(isBrowserInternal))) return exchanges;
   const method = f.method.toUpperCase();
+  const only = f.issue && new Set(f.issue.ids);
   return exchanges.filter((e) => {
+    if (only && !only.has(e.id)) return false;
     if (hideBrowser && e.browserInternal) return false;
     if (f.pausedOnly && !isPaused(e)) return false;
     if (method && e.method.toUpperCase() !== method) return false;
@@ -45,6 +47,23 @@ export function hiddenBrowserCount(exchanges: Exchange[], f: Filters): number {
 export function findExchange(state: Pick<State, 'exchanges'>, id: string): Exchange | undefined {
   for (let k = state.exchanges.length - 1; k >= 0; k--) if (state.exchanges[k].id === id) return state.exchanges[k];
   return undefined;
+}
+
+/**
+ * After exchanges left the list: an issue filter without any of its requests, and a compare selection that is gone, are
+ * dropped (CONTRACTS §25.4 / §25.5). The same object when nothing changes.
+ */
+export function dropGone(state: State): State {
+  const { issue } = state.filters;
+  const ids = issue && new Set(issue.ids);
+  const staleIssue = !!ids && !state.exchanges.some((e) => ids.has(e.id));
+  const staleCompare = !!state.compareId && !findExchange(state, state.compareId);
+  if (!staleIssue && !staleCompare) return state;
+  return {
+    ...state,
+    filters: staleIssue ? { ...state.filters, issue: undefined } : state.filters,
+    compareId: staleCompare ? undefined : state.compareId,
+  };
 }
 
 export function pausedCount(exchanges: Exchange[]): number {

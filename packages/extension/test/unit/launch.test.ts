@@ -1,8 +1,9 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { AGENT_SESSION_NAME, createAppLauncher, LauncherVscode } from '../../src/agent/launch';
+import { DEFAULT_REQUEST_TIMEOUT_MSEC } from '@modelcontextprotocol/sdk/shared/protocol.js';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { AGENT_SESSION_NAME, createAppLauncher, HOT_RESTART_TIMEOUT_MS, LauncherVscode } from '../../src/agent/launch';
 import { AgentToolError } from '../../src/agent/types';
 
 let ws: string;
@@ -236,6 +237,26 @@ describe('AppLauncher sessions / stop / hotRestart', () => {
     await l.launch({ deviceId: 'a' });
     await expect(l.hotRestart()).rejects.toThrow(/no answer from the debugger after 0 s/);
     l.dispose();
+  });
+
+  it('hotRestart() answers before an MCP client gives up, also with several sessions that never answer', async () => {
+    const f = fake({ hotRestart: () => new Promise<void>(() => undefined) });
+    const l = createAppLauncher({ vscode: f.vs });
+    await l.launch({ deviceId: 'a' });
+    await l.launch({ deviceId: 'b' });
+    vi.useFakeTimers();
+    try {
+      const answer = l.hotRestart().then(
+        () => 'restarted',
+        (e: Error) => e.message,
+      );
+      await vi.advanceTimersByTimeAsync(DEFAULT_REQUEST_TIMEOUT_MSEC - 10_000);
+      expect(await Promise.race([answer, Promise.resolve('still waiting')])).toMatch(/s1: no answer from the debugger after 45 s .*; s2: no answer/);
+    } finally {
+      vi.useRealTimers();
+      l.dispose();
+    }
+    expect(HOT_RESTART_TIMEOUT_MS).toBeLessThan(DEFAULT_REQUEST_TIMEOUT_MSEC);
   });
 
   it('hotRestart() surfaces adapter errors', async () => {

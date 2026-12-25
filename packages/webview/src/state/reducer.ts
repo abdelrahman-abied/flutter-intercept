@@ -1,4 +1,5 @@
 /** The reducer: UI actions (host messages are applied by ./hostMsg). Split out of ../state.ts (QUALITY-1 Q6). */
+import { hideIssue, issueLabel } from '../issues';
 import { togglePick } from '../scenarios';
 import { isPaused } from '../util';
 import { blankComposer, composerFromExchange } from './composer';
@@ -29,6 +30,7 @@ export function reducer(state: State, action: Action): State {
         composer: p.composer ? { ...p.composer, sending: false } : state.composer,
         dismissedWarnings: Array.isArray(p.dismissedWarnings) ? p.dismissedWarnings.filter((x) => typeof x === 'string') : state.dismissedWarnings,
         showWaterfall: typeof p.showWaterfall === 'boolean' ? p.showWaterfall : state.showWaterfall,
+        hiddenIssues: Array.isArray(p.hiddenIssues) ? p.hiddenIssues.filter((x) => typeof x === 'string') : state.hiddenIssues,
       };
     }
 
@@ -175,6 +177,25 @@ export function reducer(state: State, action: Action): State {
 
     case 'toggleWaterfall':
       return { ...state, showWaterfall: !state.showWaterfall };
+
+    case 'showIssue': {
+      const issue = state.trafficIssues.find((i) => i.id === action.id);
+      if (!issue) return state;
+      const listed = new Set(state.exchanges.map((e) => e.id));
+      const want = issue.ids.filter((id) => listed.has(id)).length;
+      if (!want) return { ...state, notice: notice('Those requests are no longer listed (cleared, or dropped from the history).') };
+      const filter = { id: issue.id, label: issueLabel(issue), ids: issue.ids };
+      // Other filters stay unless they hide one of the requests.
+      const filters = { ...state.filters, issue: filter };
+      const all = filterExchanges(state.exchanges, filters, state.contracts).length === want;
+      return { ...state, view: 'traffic', filters: all ? filters : { ...EMPTY_FILTERS, showBrowser: state.filters.showBrowser, issue: filter } };
+    }
+
+    case 'hideIssue':
+      return { ...state, hiddenIssues: hideIssue(state.hiddenIssues, action.id, action.hidden) };
+
+    case 'selectForCompare':
+      return { ...state, compareId: action.id && findExchange(state, action.id) ? action.id : undefined };
 
     case 'openCertDialog':
       return { ...state, certDialog: { id: (state.certDialog?.id ?? 0) + 1, host: action.host, files: {} } };

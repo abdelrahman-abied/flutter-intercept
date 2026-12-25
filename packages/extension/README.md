@@ -36,6 +36,8 @@ and the traffic shows up.
   `m:POST`, `s:4xx`, `s:error`, `t:json`, `body:"token"`, `h:authorization`, `state:mocked`, `src:login_page.dart`,
   `grpc:unavailable` (prefix any of them with `-` to exclude).
 - Keyboard navigation and a resizable detail pane.
+- **Issues** counts requests your app could avoid: the same request sent again, and one request per item of a list
+  (N+1), with the line of code that sends them ([details](#find-duplicate-requests-and-n1)).
 
 **Mock from a collection — no test server needed**
 - Point Flutter Intercept at your team's Postman collection (v2.0 / v2.1), OpenAPI 3 or Swagger 2.0 document (JSON or
@@ -163,7 +165,7 @@ and the traffic shows up.
 - **TLS passthrough** lets hosts your app pins itself through without decryption, so pinning keeps working.
 - **Client certificates** (mTLS): the proxy presents your certificate to servers that require one.
 - Native clients (`cronet_http`, `ok_http`) can be routed through the proxy on Android emulators.
-- A banner names hosts whose requests bypass the proxy (an `HttpOverrides` zone or a custom `connectionFactory`).
+- A warning names hosts whose requests bypass the proxy (an `HttpOverrides` zone or a custom `connectionFactory`).
 
 **Copy and resend**
 - **Copy as cURL**, **Copy as Dart (http)** or **Copy as Dio** from the detail pane or a row's right-click menu;
@@ -172,8 +174,16 @@ and the traffic shows up.
   gRPC calls too ([details](#resend-a-grpc-call-or-edit-it-and-resend)).
 
 **Request and response details**
-- Headers and bodies. gzip/deflate/br are decoded, JSON shows as a collapsible tree, binary bodies show their
-  size, and images get a preview.
+- Headers and bodies. gzip/deflate/br are decoded and JSON shows as a collapsible tree.
+- Previews for images and SVG, the parts of an uploaded form (text, images, files), and a card for PDF files. **Open**
+  shows an image or PDF in its viewer; **Save…** writes any body, or one part of an upload, to a file
+  ([details](#preview-open-and-save-files)).
+- **Decode** shows what a JWT says, and whether it had expired when it was sent
+  ([details](#read-a-token-jwt)).
+- **Compare** puts two requests side by side in VS Code's diff editor, secrets hidden
+  ([details](#compare-two-requests)).
+
+![An uploaded form: its JSON part, a preview of the attached photo and a PDF file, each with Open and Save](media/screenshots/previews-dark.png)
 
 **Breakpoints**
 - Pause a request before it reaches the server, or a response before your app receives it.
@@ -301,8 +311,8 @@ Cursor, Windsurf, and any client that speaks MCP (Model Context Protocol).
 | What the agent can do | Tool |
 | --- | --- |
 | See whether the proxy and app sessions are running | `get_status` |
-| List recent requests (filter by URL, method, status, state) | `list_requests` |
-| Read one request in full (headers, bodies, timing phases, script log, error) | `get_request` |
+| List recent requests (filter by URL, method, status, state), or only duplicate and N+1 requests (`issue`) | `list_requests` |
+| Read one request in full (headers, bodies, timing phases, script log, error), or what differs from another one (`compareWith`) | `get_request` |
 | Wait until the app makes a matching request (with a timeout) | `wait_for_request` |
 | See requests paused at a breakpoint | `list_paused` |
 | List the rules in priority order | `list_rules` |
@@ -387,7 +397,8 @@ In VS Code the tools are named `flutter_intercept_<tool>`; over MCP they use the
 - **Secret redaction.** With `flutterIntercept.agent.redactSecrets` on (the default), agents see `[redacted]`
   instead of:
   - authorization, cookie and token-like headers;
-  - password, token, key and session fields in URLs and JSON bodies;
+  - password, token, key and session fields in URLs, JSON, forms, XML and plain text, also in URLs inside headers and
+    JSON values, and sign-in codes (`?code=…`);
   - the same fields in decoded gRPC messages, and credential metadata (`authorization`, cookies, custom `-bin`
     entries). Without the app's generated code, gRPC messages have field numbers instead of names, so they're
     redacted by value only (JWTs, long opaque tokens).
@@ -472,95 +483,99 @@ endpoints.
 17. [Jump from a request to the code that sent it](#jump-from-a-request-to-the-code-that-sent-it)
 18. [Copy a request as cURL, Dart or Dio](#copy-a-request-as-curl-dart-or-dio)
 19. [Resend a request, or edit it and resend](#resend-a-request-or-edit-it-and-resend)
+20. [Preview, open and save files](#preview-open-and-save-files)
+21. [Read a token (JWT)](#read-a-token-jwt)
+22. [Compare two requests](#compare-two-requests)
+23. [Find duplicate requests and N+1](#find-duplicate-requests-and-n1)
 
 **Bad networks**
 
-20. [Simulate a slow, flaky or offline network](#simulate-a-slow-flaky-or-offline-network)
-21. [Slow down or break a single endpoint](#slow-down-or-break-a-single-endpoint)
+24. [Simulate a slow, flaky or offline network](#simulate-a-slow-flaky-or-offline-network)
+25. [Slow down or break a single endpoint](#slow-down-or-break-a-single-endpoint)
 
 **Your models vs the real API**
 
-22. [Check responses against your models](#check-responses-against-your-models)
-23. [Break a field on purpose](#break-a-field-on-purpose)
-24. [Generate a Dart model from traffic](#generate-a-dart-model-from-traffic)
-25. [Generate a fixture test](#generate-a-fixture-test)
+26. [Check responses against your models](#check-responses-against-your-models)
+27. [Break a field on purpose](#break-a-field-on-purpose)
+28. [Generate a Dart model from traffic](#generate-a-dart-model-from-traffic)
+29. [Generate a fixture test](#generate-a-fixture-test)
 
 **Web, sockets and GraphQL**
 
-26. [Run a Flutter Web app in Chrome](#run-a-flutter-web-app-in-chrome)
-27. [Get past CORS errors while you develop](#get-past-cors-errors-while-you-develop)
-28. [Watch WebSocket messages and SSE events](#watch-websocket-messages-and-sse-events)
-29. [Work with GraphQL operations](#work-with-graphql-operations)
-30. [See requests from native clients and background isolates](#see-requests-from-native-clients-and-background-isolates)
+30. [Run a Flutter Web app in Chrome](#run-a-flutter-web-app-in-chrome)
+31. [Get past CORS errors while you develop](#get-past-cors-errors-while-you-develop)
+32. [Watch WebSocket messages and SSE events](#watch-websocket-messages-and-sse-events)
+33. [Work with GraphQL operations](#work-with-graphql-operations)
+34. [See requests from native clients and background isolates](#see-requests-from-native-clients-and-background-isolates)
 
 **Team rules and scenarios**
 
-31. [Share rules with your team](#share-rules-with-your-team)
-32. [Approve rules that came from the repo](#approve-rules-that-came-from-the-repo)
-33. [Keep a mock body in a file](#keep-a-mock-body-in-a-file)
-34. [Answer successive requests differently](#answer-successive-requests-differently)
-35. [Test token refresh with Expire token](#test-token-refresh-with-expire-token)
+35. [Share rules with your team](#share-rules-with-your-team)
+36. [Approve rules that came from the repo](#approve-rules-that-came-from-the-repo)
+37. [Keep a mock body in a file](#keep-a-mock-body-in-a-file)
+38. [Answer successive requests differently](#answer-successive-requests-differently)
+39. [Test token refresh with Expire token](#test-token-refresh-with-expire-token)
 
 **Record, replay and reroute**
 
-36. [Record traffic and replay it](#record-traffic-and-replay-it)
-37. [Compare two recordings](#compare-two-recordings)
-38. [Send requests to another server](#send-requests-to-another-server)
-39. [Change headers, status or body text](#change-headers-status-or-body-text)
-40. [Chain to Charles, Burp or a corporate proxy](#chain-to-charles-burp-or-a-corporate-proxy)
+40. [Record traffic and replay it](#record-traffic-and-replay-it)
+41. [Compare two recordings](#compare-two-recordings)
+42. [Send requests to another server](#send-requests-to-another-server)
+43. [Change headers, status or body text](#change-headers-status-or-body-text)
+44. [Chain to Charles, Burp or a corporate proxy](#chain-to-charles-burp-or-a-corporate-proxy)
 
 **Timing, scripts, exports and CI**
 
-41. [Open the traffic view in its own window](#open-the-traffic-view-in-its-own-window)
-42. [See where a request's time went](#see-where-a-requests-time-went)
-43. [Change requests and responses with a script](#change-requests-and-responses-with-a-script)
-44. [Export traffic as OpenAPI or Postman](#export-traffic-as-openapi-or-postman)
-45. [Get notified when requests fail](#get-notified-when-requests-fail)
-46. [Run integration tests through Flutter Intercept in CI](#run-integration-tests-through-flutter-intercept-in-ci)
+45. [Open the traffic view in its own window](#open-the-traffic-view-in-its-own-window)
+46. [See where a request's time went](#see-where-a-requests-time-went)
+47. [Change requests and responses with a script](#change-requests-and-responses-with-a-script)
+48. [Export traffic as OpenAPI or Postman](#export-traffic-as-openapi-or-postman)
+49. [Get notified when requests fail](#get-notified-when-requests-fail)
+50. [Run integration tests through Flutter Intercept in CI](#run-integration-tests-through-flutter-intercept-in-ci)
 
 **Pinned hosts, certificates and native clients**
 
-47. [Let pinned hosts through without decryption](#let-pinned-hosts-through-without-decryption)
-48. [Apps with their own certificate (mTLS)](#apps-with-their-own-certificate-mtls)
-49. [Route native clients on an Android emulator](#route-native-clients-on-an-android-emulator)
-50. [Find requests that bypass the proxy](#find-requests-that-bypass-the-proxy)
+51. [Let pinned hosts through without decryption](#let-pinned-hosts-through-without-decryption)
+52. [Apps with their own certificate (mTLS)](#apps-with-their-own-certificate-mtls)
+53. [Route native clients on an Android emulator](#route-native-clients-on-an-android-emulator)
+54. [Find requests that bypass the proxy](#find-requests-that-bypass-the-proxy)
 
 **gRPC**
 
-51. [See gRPC calls and their messages](#see-grpc-calls-and-their-messages)
-52. [Mock a gRPC call](#mock-a-grpc-call)
-53. [Pause and edit gRPC messages](#pause-and-edit-grpc-messages)
-54. [Change fields in gRPC responses](#change-fields-in-grpc-responses)
-55. [Record, replay and compare gRPC calls](#record-replay-and-compare-grpc-calls)
-56. [Read gRPC messages with .proto files](#read-grpc-messages-with-proto-files)
-57. [Fail, slow down or block gRPC calls](#fail-slow-down-or-block-grpc-calls)
-58. [See inside gRPC over TLS](#see-inside-grpc-over-tls)
-59. [Change gRPC metadata and trailers](#change-grpc-metadata-and-trailers)
-60. [Change gRPC calls with a script](#change-grpc-calls-with-a-script)
-61. [Send gRPC calls to another server](#send-grpc-calls-to-another-server)
-62. [Resend a gRPC call, or edit it and resend](#resend-a-grpc-call-or-edit-it-and-resend)
-63. [See gRPC-Web calls from Flutter Web](#see-grpc-web-calls-from-flutter-web)
-64. [Copy a gRPC call as grpcurl](#copy-a-grpc-call-as-grpcurl)
-65. [See TLS gRPC on the iOS simulator](#see-tls-grpc-on-the-ios-simulator)
+55. [See gRPC calls and their messages](#see-grpc-calls-and-their-messages)
+56. [Mock a gRPC call](#mock-a-grpc-call)
+57. [Pause and edit gRPC messages](#pause-and-edit-grpc-messages)
+58. [Change fields in gRPC responses](#change-fields-in-grpc-responses)
+59. [Record, replay and compare gRPC calls](#record-replay-and-compare-grpc-calls)
+60. [Read gRPC messages with .proto files](#read-grpc-messages-with-proto-files)
+61. [Fail, slow down or block gRPC calls](#fail-slow-down-or-block-grpc-calls)
+62. [See inside gRPC over TLS](#see-inside-grpc-over-tls)
+63. [Change gRPC metadata and trailers](#change-grpc-metadata-and-trailers)
+64. [Change gRPC calls with a script](#change-grpc-calls-with-a-script)
+65. [Send gRPC calls to another server](#send-grpc-calls-to-another-server)
+66. [Resend a gRPC call, or edit it and resend](#resend-a-grpc-call-or-edit-it-and-resend)
+67. [See gRPC-Web calls from Flutter Web](#see-grpc-web-calls-from-flutter-web)
+68. [Copy a gRPC call as grpcurl](#copy-a-grpc-call-as-grpcurl)
+69. [See TLS gRPC on the iOS simulator](#see-tls-grpc-on-the-ios-simulator)
 
 **Devices**
 
-66. [Run on an Android emulator or phone](#run-on-an-android-emulator-or-phone)
-67. [Run on the iOS simulator or macOS](#run-on-the-ios-simulator-or-macos)
-68. [Run on a physical iPhone](#run-on-a-physical-iphone)
-69. [Call a server on your Mac from the app](#call-a-server-on-your-mac-from-the-app)
+70. [Run on an Android emulator or phone](#run-on-an-android-emulator-or-phone)
+71. [Run on the iOS simulator or macOS](#run-on-the-ios-simulator-or-macos)
+72. [Run on a physical iPhone](#run-on-a-physical-iphone)
+73. [Call a server on your Mac from the app](#call-a-server-on-your-mac-from-the-app)
 
 **AI agents**
 
-70. [Connect an AI agent](#connect-an-ai-agent)
-71. [Teach your agent the workflow and give it tasks](#teach-your-agent-the-workflow-and-give-it-tasks)
-72. [Control what agents can see and do](#control-what-agents-can-see-and-do)
-73. [Let agents check models and verify changes](#let-agents-check-models-and-verify-changes)
-74. [Let agents read sockets, GraphQL and CORS](#let-agents-read-sockets-graphql-and-cors)
-75. [Let agents record, replay and run scenarios](#let-agents-record-replay-and-run-scenarios)
-76. [Let agents export, time and take screenshots](#let-agents-export-time-and-take-screenshots)
-77. [Let agents work with gRPC calls](#let-agents-work-with-grpc-calls)
-78. [Let agents mock from a collection](#let-agents-mock-from-a-collection)
+74. [Connect an AI agent](#connect-an-ai-agent)
+75. [Teach your agent the workflow and give it tasks](#teach-your-agent-the-workflow-and-give-it-tasks)
+76. [Control what agents can see and do](#control-what-agents-can-see-and-do)
+77. [Let agents check models and verify changes](#let-agents-check-models-and-verify-changes)
+78. [Let agents read sockets, GraphQL and CORS](#let-agents-read-sockets-graphql-and-cors)
+79. [Let agents record, replay and run scenarios](#let-agents-record-replay-and-run-scenarios)
+80. [Let agents export, time and take screenshots](#let-agents-export-time-and-take-screenshots)
+81. [Let agents work with gRPC calls](#let-agents-work-with-grpc-calls)
+82. [Let agents mock from a collection](#let-agents-mock-from-a-collection)
 
 ### Run your app with interception
 
@@ -580,17 +595,19 @@ launch. If F5 isn't picked up, run **Flutter Intercept: Debug with Intercept** f
 
 You'll inspect what your app sent and what the server answered.
 
-1. Each row shows **Method**, **Status**, **Host**, **Path**, **Time**, **Size** and **State** (paused,
-   mocked, blocked, error).
+1. Each row shows **Method**, **Status**, **Path** with its **State** (paused, mocked, blocked, error), **Host**,
+   **Time**, **Size** and a **Waterfall**.
 2. Click a row, or move with the arrow keys, **Home**, **End**, **Page Up** and **Page Down**. Press **Enter** to
    move focus into the details and **Esc** to close them.
 3. Switch between the **Request** and **Response** tabs. Each shows **Headers** and **Body**.
 4. Drag the splitter between the list and the details to resize them.
+5. Warnings share one line above the list. Click **Show all** to read every one of them in full.
 
 **You should see:** JSON as a collapsible tree, compressed bodies already decoded, and a preview for images.
 
-**Tip:** right-click a row (or press **Shift+F10**) for the same actions as the detail pane. **Clear traffic** in
-the toolbar empties the list; requests still in flight stay.
+**Tip:** right-click a row (or press **Shift+F10**) for the same actions as the detail pane. In a small pane the buttons
+are shortened (**Mock** instead of **Mock this**); hover one to see what it does. **Clear traffic** (the bin icon) empties
+the list; requests still in flight stay.
 
 ### Find requests with filters and search
 
@@ -607,7 +624,7 @@ You'll narrow a busy list down to the requests you care about.
      `preflight`, `patched`), `captured:native`, `browser:internal` (or `app`);
    - `grpc:unavailable` (a gRPC status name or code `0`–`16`; also `error`, `pending`, `stream`).
 3. Put `-` in front of any word or filter to exclude it, for example `-s:2xx`.
-4. Or use the toolbar: **All methods**, the **2xx** to **5xx** and **err** toggles, and **paused only**.
+4. Or use the row next to it: **All methods**, the **2xx** to **5xx** and **err** toggles, and **paused only**.
 
 **You should see:** the status line shows how many exchanges are listed and how many are shown.
 
@@ -788,7 +805,7 @@ You'll stop a request before it reaches the server (or a response before the app
 1. Select a request, for example `GET https://jsonplaceholder.typicode.com/users/1`, and click
    **Break on this**. This pauses its *responses*.
 2. Trigger the request again in your app.
-3. The row shows as paused, the toolbar shows **1 paused**, and the details open on a banner with a countdown.
+3. The row shows as paused, the toolbar shows **1 paused**, and the details say so with a countdown.
 4. Edit the status, headers or body (for a paused request: method, URL, headers and body). JSON is checked as
    you type; **Format** tidies it and **Go to error** finds a mistake.
 5. Click **Resume with edits**, **Resume unchanged** or **Abort**.
@@ -897,6 +914,71 @@ You'll replay a request without touching the app.
 **Tip:** resent requests go through the proxy like app traffic, so your rules and the network profile apply.
 **Resend** is disabled for binary or truncated bodies; use **Edit and resend**. gRPC calls are resent from their
 recorded messages: see [Resend a gRPC call, or edit it and resend](#resend-a-grpc-call-or-edit-it-and-resend).
+
+### Preview, open and save files
+
+You'll look at the files your app uploads and downloads.
+
+1. Select a request that uploads a form with a file, and open **Request**.
+2. Each part is a row with its field name, file name, type and size. Text and images are shown right there.
+3. Click **Open** next to an image or a PDF to see it in full, or **Save…** to keep it.
+4. Select a response that is an image, an SVG or a PDF. An SVG has **Preview** and **Source**; a PDF shows a card with
+   **Open** and **Save…**.
+
+**You should see:** the image in an editor tab, or the PDF in your PDF viewer. **Save…** asks for a place first and
+suggests the file's own name.
+
+**Tip:** **Save…** works for every body, also JSON and binary ones, and writes it decoded, as your app got it. If the
+file would end up in git, you're asked first: it holds data from your traffic.
+
+**Note:** an SVG that repeats its own parts very many times, or an image over 100 megapixels, isn't drawn, because it could
+freeze the panel. The panel says so, and you can still read an SVG's source or save the file.
+
+### Read a token (JWT)
+
+![Decode under an Authorization header: the token expired 3 minutes before the request, with its header and claims](media/screenshots/jwt-dark.png)
+
+You'll check what a token says without pasting it into a website.
+
+1. Select a request with an `Authorization: Bearer …` header, or a response with a token in its JSON.
+2. Click **Decode** next to the token.
+
+**You should see:** the token's header and claims, and its times next to the request's, such as "expired 3 min before
+this request".
+
+**Tip:** the signature isn't checked, and the decoded text stays in the panel: it isn't saved, copied or given to agents.
+
+### Compare two requests
+
+You'll find out why one call worked and another didn't.
+
+1. Right-click the first request and choose **Select for compare**.
+2. Right-click the second one and choose **Compare with "GET /v1/me"**.
+3. For a request you resent, click **Compare with original** in its details.
+
+**You should see:** both requests side by side in the diff editor: URL, headers, status and bodies. Values that change
+every time (dates, trace ids) are left out.
+
+**Tip:** secrets are hidden. `[redacted, differs]` on both sides means the two values are not the same, for example a new
+token.
+
+### Find duplicate requests and N+1
+
+![Issues: 12 stock requests sent one per product, and settings loaded three times, each with its line of code](media/screenshots/issues-dark.png)
+
+You'll find requests your app sends for nothing.
+
+1. Use the app for a while, then look at **Issues** in the filter row (it only appears when there are any).
+2. Click it. Each line says what happened: the same request sent again (**Duplicate**), or one request per item of a list
+   (**N+1**), how many, and what the extra ones cost.
+3. Click the file name to jump to the code that sends them, or **Show requests** to list only those.
+4. **Hide** an issue that is on purpose. Hidden ones can be shown again.
+
+**You should see:** for example "12 requests in 605 ms · 1.31 s extra, from `StockApi.byProduct`".
+
+**Tip:** a common cause of duplicates is a request started in `build()`, or two widgets that load the same data. Retries
+after an error, paging and search while typing are not reported, and a parameter that only gets past a cache (`?_=…`)
+doesn't make requests different. With redaction on, agents don't get issues about requests a rule answered or changed.
 
 ### Simulate a slow, flaky or offline network
 
@@ -1073,7 +1155,7 @@ You'll see requests made outside your app's main isolate, and find the ones Flut
 2. Those requests appear in the list like any other; rules, breakpoints and mocks apply to them.
 3. Run an app that uses `cupertino_http`, `cronet_http` or another native client: its requests appear marked
    **native**, read from the app's HTTP profile in debug and profile mode.
-4. A banner names what isn't intercepted (a native client, or a background isolate in profile mode or one started
+4. A warning names what isn't intercepted (a native client, or a background isolate in profile mode or one started
    with `Isolate.spawnUri`); close it with **Dismiss this warning**.
 
 **You should see:** background-isolate requests in the list. Native requests show what the HTTP profile recorded,
@@ -1104,11 +1186,12 @@ token, password or key isn't shared; replace it with a placeholder such as `test
 You'll decide which shared rules may change where your app's requests go.
 
 1. Pull a project whose `.vscode/flutter-intercept.json` has rules that could redirect or alter your traffic.
-2. A banner at the top of the panel says how many shared rules are held back, and lists each one with the reason.
+2. A line above the list says that rules wait for your approval, which one is first and why. **Show all** or **Details**
+   lists each one with the reason.
 3. Click **Review file** to read `.vscode/flutter-intercept.json`.
 4. Click **Approve…**. VS Code lists the held rules again; click **Approve** only if you trust who wrote them.
 
-**You should see:** the banner go away and the approved rules run.
+**You should see:** the line go away and the approved rules run.
 
 **Tip:** rules are held back when they send requests to another server (Map Remote to a non-local host), change
 request headers or bodies, answer with a redirect, HTML or JavaScript, set cookies or CORS headers, or change the
@@ -1456,10 +1539,10 @@ Physical phones and iOS simulators can't be routed this way; their native reques
 You'll find app code that sends requests around Flutter Intercept.
 
 1. Run a debug session and use the app.
-2. If a banner says requests to a host bypass the proxy, the app uses its own `HttpOverrides` zone
+2. If a warning above the list says requests to a host bypass the proxy, the app uses its own `HttpOverrides` zone
    (`HttpOverrides.runWithHttpOverrides` or `runZoned`) or a custom `connectionFactory` for them.
 
-**You should see:** one banner per host, naming it and the likely cause.
+**You should see:** one warning per host, naming it and the likely cause (**Show all** when there are several).
 
 **Tip:** checking runs for the first minute after the app starts or hot-restarts (all session long for apps that
 use native clients). Remove the app's own override in debug builds to intercept those requests.
@@ -2200,7 +2283,7 @@ What isn't intercepted, or behaves differently while intercepting:
   are listed read-only (from the app's HTTP profile). On Android emulators they can be routed through the proxy
   (`nativeClients: proxy`, HTTPS needs the app's debug network security config); not on phones or iOS simulators.
 - **Background isolates**: intercepted in debug sessions only. In profile mode, and for isolates started with
-  `Isolate.spawnUri`, their requests go direct and a banner tells you. Requests from very short-lived isolates may
+  `Isolate.spawnUri`, their requests go direct and a warning tells you. Requests from very short-lived isolates may
   have no source line.
 - **Apps that install their own `HttpOverrides` zone** (`HttpOverrides.runWithHttpOverrides` or `runZoned`
   around their code): the inner zone wins.
@@ -2209,7 +2292,7 @@ What isn't intercepted, or behaves differently while intercepting:
 - **Dio `validateCertificate` pinning**: Dio checks the certificate it receives, which is the proxy's. Add those
   hosts to `flutterIntercept.tlsPassthrough`: they're then passed through undecrypted (listed, not readable).
 - **mTLS**: client certificates come from `flutterIntercept.clientCertificates`, not from the app's own code.
-- **A custom `connectionFactory`** that ignores the proxy host and port bypasses the proxy (a banner names the host).
+- **A custom `connectionFactory`** that ignores the proxy host and port bypasses the proxy (a warning names the host).
 - **WebSockets**: block, fault and throttle rules apply; mocks, breakpoints and mutations pass sockets through.
 - **gRPC**:
   - Contents are shown for plain-text (h2c) channels, for `flutterIntercept.grpc.decryptHosts`, and on an iOS
@@ -2259,6 +2342,10 @@ What isn't intercepted, or behaves differently while intercepting:
   binary bodies reach them as omitted. They don't apply to WebSockets.
 - **Screenshots** capture Flutter's own content (not the status bar or native dialogs) when taken through the debug
   connection; Flutter Web uses the debug Chrome, physical iPhones `devicectl` when the debug connection can't.
+- **Previews**: a body cut at the 5 MB limit can be saved (as far as it was kept) but not previewed or opened. Only PNG,
+  JPEG, GIF, WebP, BMP, ICO and PDF files can be opened, judged by their content. PDF pages open in your PDF viewer, not
+  inside the panel. A token's signature is never checked.
+- **Issues** are judged from the traffic alone: polling the same URL quickly on purpose looks like a duplicate. Hide it.
 - **What the panel keeps**: bodies are shown up to 5 MB, after which they're marked truncated. Recorded traffic
   is cleared when the window reloads; rules are kept.
 
@@ -2324,6 +2411,13 @@ What isn't intercepted, or behaves differently while intercepting:
   unredacted recording is refused where git would track it. Redacted recordings never contain gRPC messages as
   captured (they're redacted with the schema, or zeroed) nor a hash of them, and gRPC replay answers only the origin
   a call was recorded from.
+- **Files from traffic are treated as hostile.** File names are reduced to a plain, safe name, and the save dialog always
+  asks where to write. **Open** goes by the file's first bytes, never by its name or declared type, so a web page or a
+  program can't be opened as an image. Opened files are copies in `.dart_tool/flutter_intercept/preview/` (at most 20,
+  readable only by you), deleted when you clear the traffic and when VS Code closes or starts. SVG images are drawn where
+  scripts and links to other servers don't run.
+- **Comparing requests hides secrets**: the diff editor shows only whether two secret values differ. For agents, not even
+  that when an agent or a rule had a part in one of the requests.
 - **Only sessions you launch from VS Code** while interception is on.
   - It doesn't attach to running apps.
   - It leaves test runs alone. Flutter Web is intercepted only on the Chrome and Edge devices, through the

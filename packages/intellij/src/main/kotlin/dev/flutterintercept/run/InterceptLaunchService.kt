@@ -13,6 +13,7 @@ import com.intellij.execution.runners.ExecutionEnvironment
 import com.intellij.execution.runners.ExecutionEnvironmentBuilder
 import com.intellij.execution.runners.ExecutionUtil
 import com.intellij.execution.runners.ProgramRunner
+import com.intellij.notification.NotificationType
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.diagnostic.Logger
@@ -25,6 +26,7 @@ import com.intellij.util.concurrency.AppExecutorUtil
 import dev.flutterintercept.api.InterceptSidecar
 import dev.flutterintercept.api.LaunchPlan
 import dev.flutterintercept.api.LaunchRequest
+import dev.flutterintercept.core.Notifications
 import io.flutter.run.FlutterDevice
 import io.flutter.run.FlutterLaunchMode
 import io.flutter.run.SdkAttachConfig
@@ -85,11 +87,36 @@ class InterceptLaunchService(private val project: Project) : Disposable {
     fun originalOf(config: SdkRunConfig): SdkRunConfig = config.getUserData(ORIGINAL)?.get() ?: config
 
     /**
+     * Whether the Flutter runner takes [config]. It looks up the running app by configuration identity, so it is shown
+     * the copy we launched. When it refuses only because of that running app, we still take the launch ([launch] then
+     * says why nothing starts): passed on, the Flutter runner would get the user's configuration, not recognize the
+     * running app and start a second, unintercepted one next to it.
+     */
+    fun canRun(executorId: String, config: SdkRunConfig, delegate: ProgramRunner<*>): Boolean =
+        delegate.canRun(executorId, cloneFor(originalOf(config)) ?: config) || isRunningAlready(executorId, config, delegate)
+
+    /** The app we launched for [config] still starts, or runs in another mode (Run / Debug), on the selected device. */
+    private fun isRunningAlready(executorId: String, config: SdkRunConfig, delegate: ProgramRunner<*>): Boolean {
+        val original = originalOf(config)
+        val clone = cloneFor(original) ?: return false
+        return !delegate.canRun(executorId, clone) && delegate.canRun(executorId, original)
+    }
+
+    /**
      * Entry point (EDT): decide, prepare in the background (bounded), then run the patched copy — or the configuration
      * unchanged when anything says no or goes wrong (one log line says why).
      */
     fun launch(env: ExecutionEnvironment, delegate: ProgramRunner<*>) {
         env.putUserData(PREPARED, null) // a rerun copies user data: never reuse an old launch id
+        val config = originalOf(env)
+        if (config != null && isRunningAlready(env.executor.id, config, delegate)) {
+            LOG.info("Flutter Intercept: ${config.name} is already starting or running in another mode; not starting it again")
+            Notifications.notify(
+                project, NotificationType.INFORMATION,
+                "${config.name} is already starting or running on this device. Stop it before you start it in another mode.",
+            )
+            return
+        }
         val input = try {
             describe(env, DeviceService.getInstance(project).selectedDevice)
         } catch (e: Throwable) {

@@ -5,6 +5,8 @@
 package dev.flutterintercept.toolwindow
 
 import com.intellij.openapi.Disposable
+import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Disposer
@@ -14,6 +16,7 @@ import java.lang.reflect.InvocationHandler
 import java.lang.reflect.InvocationTargetException
 import java.lang.reflect.Proxy
 import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicReference
 import javax.swing.JComponent
 
 /** A browser view inside the tool window (JCEF or the Flutter plugin's JxBrowser). */
@@ -97,18 +100,85 @@ class FlutterEmbeddedBrowser(
     }
 
     /**
-     * Opens a tab of the Flutter plugin's embedded browser and returns its view. EDT. [ensureInstalled] first.
+     * Opens a tab of the Flutter plugin's embedded browser; [onResult] gets it on the EDT, unless [parent] or the
+     * project was disposed meanwhile (the tab is closed then). EDT. [ensureInstalled] first.
+     * The first tab starts Chromium, which takes seconds: the tab is created on a pooled thread so the IDE stays usable,
+     * and only its Swing component is made on the EDT.
      * The Flutter plugin writes status messages into the ContentManager it gets, so it gets a private, detached one.
      */
-    fun open(project: Project, guard: NavigationGuard, parent: Disposable): Result {
-        if (!isPresent()) return Result.Unavailable("the Flutter plugin's embedded browser API isn't available")
-        return try {
-            val detached = ContentFactory.getInstance().createContentManager(true, project)
-            Disposer.register(parent, detached)
-            val browser = cls(names.embeddedBrowser)!!.getMethod("getInstance", Project::class.java).invoke(null, project)
-                ?: return Result.Unavailable("the Flutter plugin's embedded browser isn't registered")
-            val tab = browser.javaClass.getMethod("openEmbeddedTab", ContentManager::class.java).invoke(browser, detached)
-                ?: return Result.Unavailable("the embedded browser isn't ready yet")
+    fun open(project: Project, guard: NavigationGuard, parent: Disposable, onResult: (Result) -> Unit) {
+        if (!isPresent()) return onResult(Result.Unavailable("the Flutter plugin's embedded browser API isn't available"))
+        val alive = Disposer.newCheckedDisposable(parent, "Flutter Intercept JxBrowser tab")
+        val detached = try {
+            ContentFactory.getInstance().createContentManager(true, project).also { Disposer.register(parent, it) }
+        } catch (e: Throwable) {
+            return onResult(failed(e))
+        }
+        ApplicationManager.getApplication().executeOnPooledThread {
+            val created = runCatching { createTab(project, detached) }
+            ApplicationManager.getApplication().invokeLater({
+                if (alive.isDisposed || project.isDisposed) {
+                    (created.getOrNull() as? Tab.Created)?.let { closeTab(it.tab) }
+                    return@invokeLater
+                }
+                onResult(
+                    try {
+                        when (val t = created.getOrThrow()) {
+                            is Tab.Created -> showTab(t.tab, detached, guard, parent)
+                            is Tab.None -> Result.Unavailable(t.reason)
+                            is Tab.OnEdt -> openEmbeddedTab(t.browser, detached)?.let { showTab(it, detached, guard, parent) }
+                                ?: Result.Unavailable(NOT_READY)
+                        }
+                    } catch (e: Throwable) {
+                        failed(e)
+                    },
+                )
+            }, ModalityState.any())
+        }
+    }
+
+    private sealed class Tab {
+        class Created(val tab: Any) : Tab()
+        class None(val reason: String) : Tab()
+        /** We can't tell whether the plugin's engine runs (a changed Flutter plugin): open on the EDT, as it does itself. */
+        class OnEdt(val browser: Any) : Tab()
+    }
+
+    /** Off the EDT. With the engine set, `openEmbeddedTab` touches no Swing; without it, it writes a status message (EDT). */
+    private fun createTab(project: Project, detached: ContentManager): Tab {
+        val browser = cls(names.embeddedBrowser)!!.getMethod("getInstance", Project::class.java).invoke(null, project)
+            ?: return Tab.None("the Flutter plugin's embedded browser isn't registered")
+        return when (engineReady(browser)) {
+            true -> openEmbeddedTab(browser, detached)?.let(Tab::Created) ?: Tab.None(NOT_READY)
+            false -> Tab.None(NOT_READY)
+            null -> Tab.OnEdt(browser)
+        }
+    }
+
+    private fun openEmbeddedTab(browser: Any, detached: ContentManager): Any? =
+        browser.javaClass.getMethod("openEmbeddedTab", ContentManager::class.java).invoke(browser, detached)
+
+    /** Whether the plugin's Chromium engine is set (it is, asynchronously, after installation); null = unknown. */
+    private fun engineReady(browser: Any): Boolean? = try {
+        val field = browser.javaClass.getDeclaredField("engineRef").apply { isAccessible = true }
+        (field.get(browser) as AtomicReference<*>).get() != null
+    } catch (_: Throwable) {
+        null
+    }
+
+    private fun closeTab(tab: Any) {
+        try { cls(names.tab)!!.getMethod("close").invoke(tab) } catch (_: Throwable) {}
+    }
+
+    private fun failed(e: Throwable): Result {
+        val cause = (e as? InvocationTargetException)?.targetException ?: e
+        LOG.warn("Flutter embedded browser couldn't open: ${cause.javaClass.simpleName}")
+        return Result.Unavailable("the Flutter plugin's embedded browser couldn't open (${cause.javaClass.simpleName})")
+    }
+
+    /** EDT: the tab's component, zoom and navigation guard. The tab is closed when that fails. */
+    private fun showTab(tab: Any, detached: ContentManager, guard: NavigationGuard, parent: Disposable): Result {
+        try {
             val tabIface = cls(names.tab)!!
             val component = tabIface.getMethod("getTabComponent", ContentManager::class.java).invoke(tab, detached) as JComponent
             try { tabIface.getMethod("matchIdeZoom").invoke(tab) } catch (_: Throwable) {}
@@ -120,16 +190,13 @@ class FlutterEmbeddedBrowser(
                     guard.expect(url)
                     tabIface.getMethod("loadUrl", String::class.java).invoke(tab, url)
                 }
-                override fun dispose() {
-                    try { tabIface.getMethod("close").invoke(tab) } catch (_: Throwable) {}
-                }
+                override fun dispose() = closeTab(tab)
             }
             Disposer.register(parent) { view.dispose() }
-            Result.Ready(view)
+            return Result.Ready(view)
         } catch (e: Throwable) {
-            val cause = (e as? InvocationTargetException)?.targetException ?: e
-            LOG.warn("Flutter embedded browser couldn't open: ${cause.javaClass.simpleName}")
-            Result.Unavailable("the Flutter plugin's embedded browser couldn't open (${cause.javaClass.simpleName})")
+            closeTab(tab)
+            return failed(e)
         }
     }
 
@@ -189,6 +256,8 @@ class FlutterEmbeddedBrowser(
 
     companion object {
         private val LOG = Logger.getInstance(FlutterEmbeddedBrowser::class.java)
+        /** Worth retrying: right after installation the Flutter plugin sets its engine asynchronously. */
+        const val NOT_READY = "the embedded browser isn't ready yet"
 
         fun statusName(status: Any?): String? = (status as? Enum<*>)?.name ?: status?.toString()
 

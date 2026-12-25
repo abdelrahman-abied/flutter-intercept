@@ -1,17 +1,19 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { useApp } from '../context';
+import { useApp, useShown } from '../context';
 import { FILTER_HINT, parseFilter } from '../filter';
 import type { NetworkProfile } from '../protocol';
 import {
-  checkThrottle, customProfile, filterExchanges, hasActiveFilters, hiddenBrowserCount, isProfileActive, pausedCount, PROFILE_CHOICES, profileChoice,
+  checkThrottle, customProfile, findExchange, hasActiveFilters, hiddenBrowserCount, isProfileActive, pausedCount, PROFILE_CHOICES, profileChoice,
   profileDetails, profileForChoice, profileLabel, throttleFieldsOf, type ProfileChoice, type ThrottleFields,
 } from '../state';
 import { STATUS_CLASSES } from '../util';
 import { authAlerts, INSECURE_TITLE } from '../scenarios';
 import { fromVsCodeProxy, upstreamLabel, upstreamTitle } from '../connection';
 import { EXPORT_FORMATS, EXPORT_LABEL, EXPORT_TITLE, exportScope } from '../exporting';
+import { shortRouteLabel } from './actions';
 import { Button, MenuButton, type MenuItem } from './bits';
 import { Icon } from './Icon';
+import { FilterChip, IssuesControl } from './Issues';
 
 const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'];
 
@@ -23,76 +25,107 @@ export function Toolbar() {
   const browserHidden = hiddenBrowserCount(state.exchanges, filters);
   const alerts = authAlerts(state.authFlows);
   const collections = status.collections ?? [];
+  const picked = state.compareId ? findExchange(state, state.compareId) : undefined;
   const colIssues = collections.reduce((n, c) => n + (c.problems?.length ?? 0) + (c.unresolved?.length ?? 0), 0);
   const anyBrowser = filters.showBrowser || browserHidden > 0 || state.exchanges.some((e) => e.browserInternal);
 
   return (
+    // CONTRACTS §25.1: one row for the views and the session, a second one (Traffic only) for the filters.
     <div class="toolbar" role="toolbar" aria-label="Flutter Intercept">
-      <div class="seg" role="tablist" aria-label="View">
-        <button type="button" role="tab" class="seg-btn" aria-selected={view === 'traffic'}
-          onClick={() => dispatch({ type: 'setView', view: 'traffic' })}>
-          Traffic
-        </button>
-        <button type="button" role="tab" class="seg-btn" aria-selected={view === 'rules'}
-          onClick={() => dispatch({ type: 'setView', view: 'rules' })}>
-          Rules{state.rules.length ? <span class="count">{state.rules.filter((r) => r.enabled).length}/{state.rules.length}</span> : null}
-        </button>
-        <button type="button" role="tab" class="seg-btn" aria-selected={view === 'collections'}
-          title={collections.length
-            ? (colIssues ? `${collections.length} collection${collections.length === 1 ? '' : 's'} — ${colIssues} issue${colIssues === 1 ? '' : 's'} to review` : 'Mock requests from Postman collections or OpenAPI 3 files')
-            : 'Mock requests from a Postman collection or OpenAPI 3 file'}
-          onClick={() => dispatch({ type: 'setView', view: 'collections' })}>
-          Collections
-          {collections.length ? <span class={`count${colIssues ? ' warn-count' : ''}`}>{collections.filter((c) => c.enabled).length}/{collections.length}</span> : null}
-        </button>
-        <button type="button" role="tab" class="seg-btn" aria-selected={view === 'recordings'}
-          title={status.replay ? `Replaying “${status.replay.recording}”` : 'Save, replay and compare traffic'}
-          onClick={() => dispatch({ type: 'setView', view: 'recordings' })}>
-          Recordings
-          {status.replay
-            ? <span class="count replay-count" aria-label="replaying">▶</span>
-            : state.recordings.length ? <span class="count">{state.recordings.length}</span> : null}
-        </button>
-        <button type="button" role="tab" class="seg-btn" aria-selected={view === 'auth'}
-          title={alerts ? `${alerts} token refresh flow${alerts === 1 ? '' : 's'} need attention (stampede or failed retry)` : 'Token refresh flows (401 → refresh → retry)'}
-          onClick={() => dispatch({ type: 'setView', view: 'auth' })}>
-          Auth
-          {alerts ? <span class="count warn-count">{alerts}</span> : state.authFlows.length ? <span class="count">{state.authFlows.length}</span> : null}
-        </button>
+      <div class="tb-row tb-main">
+        <div class="views" role="tablist" aria-label="View">
+          <button type="button" role="tab" class="view-tab" aria-selected={view === 'traffic'}
+            onClick={() => dispatch({ type: 'setView', view: 'traffic' })}>
+            Traffic
+          </button>
+          <button type="button" role="tab" class="view-tab" aria-selected={view === 'rules'}
+            onClick={() => dispatch({ type: 'setView', view: 'rules' })}>
+            Rules{state.rules.length ? <span class="count">{state.rules.filter((r) => r.enabled).length}/{state.rules.length}</span> : null}
+          </button>
+          <button type="button" role="tab" class="view-tab" aria-selected={view === 'collections'}
+            title={collections.length
+              ? (colIssues ? `${collections.length} collection${collections.length === 1 ? '' : 's'} — ${colIssues} issue${colIssues === 1 ? '' : 's'} to review` : 'Mock requests from Postman collections or OpenAPI 3 files')
+              : 'Mock requests from a Postman collection or OpenAPI 3 file'}
+            onClick={() => dispatch({ type: 'setView', view: 'collections' })}>
+            Collections
+            {collections.length ? <span class={`count${colIssues ? ' warn-count' : ''}`}>{collections.filter((c) => c.enabled).length}/{collections.length}</span> : null}
+          </button>
+          <button type="button" role="tab" class="view-tab" aria-selected={view === 'recordings'}
+            title={status.replay ? `Replaying “${status.replay.recording}”` : 'Save, replay and compare traffic'}
+            onClick={() => dispatch({ type: 'setView', view: 'recordings' })}>
+            Recordings
+            {status.replay
+              ? <span class="count replay-count" aria-label="replaying">▶</span>
+              : state.recordings.length ? <span class="count">{state.recordings.length}</span> : null}
+          </button>
+          <button type="button" role="tab" class="view-tab" aria-selected={view === 'auth'}
+            title={alerts ? `${alerts} token refresh flow${alerts === 1 ? '' : 's'} need attention (stampede or failed retry)` : 'Token refresh flows (401 → refresh → retry)'}
+            onClick={() => dispatch({ type: 'setView', view: 'auth' })}>
+            Auth
+            {alerts ? <span class="count warn-count">{alerts}</span> : state.authFlows.length ? <span class="count">{state.authFlows.length}</span> : null}
+          </button>
+        </div>
+        <span class="spacer" />
+        <div class="tb-session">
+          {paused > 0 && (
+            <button type="button" class="paused-alert" onClick={() => dispatch({ type: 'showPaused' })}
+              title="Exchanges are waiting at a breakpoint. The app is blocked until you resume or abort them. Click to jump to the next one.">
+              <Icon name="pause" />
+              {paused} paused
+            </button>
+          )}
+          {status.upstreamProxy && (
+            <span class={`upstream-chip${status.upstreamProxyInsecure ? ' insecure' : ''}${fromVsCodeProxy(status) ? ' vscode-proxy' : ''}`}
+              title={status.upstreamProxyInsecure ? `${upstreamTitle(status)}\n\n${INSECURE_TITLE}` : upstreamTitle(status)}>
+              <span class="dot" aria-hidden="true" />{upstreamLabel(status)}
+              {status.upstreamProxyInsecure && <strong class="insecure-text"> · certificate checks OFF</strong>}
+            </span>
+          )}
+          <button
+            type="button"
+            class={`intercept-toggle ${status.interceptEnabled ? 'on' : 'off'}`}
+            aria-pressed={status.interceptEnabled}
+            title={status.interceptEnabled
+              ? 'Interception is on: Flutter debug sessions are routed through the proxy. Click to turn off.'
+              : 'Interception is off: the next debug session runs without the proxy. Click to turn on.'}
+            onClick={() => post({ type: 'setInterceptEnabled', enabled: !status.interceptEnabled })}
+          >
+            <span class="dot" aria-hidden="true" />
+            Intercept {status.interceptEnabled ? 'on' : 'off'}
+          </button>
+          <NetworkPicker profile={status.networkProfile} onSet={(profile) => post({ type: 'setNetworkProfile', profile })} />
+          <ExportMenu />
+          <Button kind="icon" title="Clear traffic" onClick={() => post({ type: 'clear' })} disabled={!state.exchanges.length}>
+            <Icon name="clear" />
+          </Button>
+          {!inIde() && (
+            <Button kind="icon" title={inEditor()
+              ? 'Move Flutter Intercept to its own window'
+              : 'Open Flutter Intercept in its own window (an editor tab you can move to another screen)'}
+              onClick={() => post({ type: 'openInNewWindow' })}>
+              <Icon name="window" />
+            </Button>
+          )}
+        </div>
       </div>
 
-      <button
-        type="button"
-        class={`intercept-toggle ${status.interceptEnabled ? 'on' : 'off'}`}
-        aria-pressed={status.interceptEnabled}
-        title={status.interceptEnabled
-          ? 'Interception is on: Flutter debug sessions are routed through the proxy. Click to turn off.'
-          : 'Interception is off: the next debug session runs without the proxy. Click to turn on.'}
-        onClick={() => post({ type: 'setInterceptEnabled', enabled: !status.interceptEnabled })}
-      >
-        <span class="dot" aria-hidden="true" />
-        Intercept {status.interceptEnabled ? 'on' : 'off'}
-      </button>
-
-      <Button kind="icon" title="Clear traffic" onClick={() => post({ type: 'clear' })} disabled={!state.exchanges.length}>
-        <Icon name="clear" />
-      </Button>
-
       {view === 'traffic' && (
-        <>
-          <span class="sep" aria-hidden="true" />
-          <input
-            class="filter-text"
-            type="search"
-            placeholder="Filter: url m:POST s:4xx t:json body:token -word"
-            aria-label="Filter"
-            title={filterErrors.length ? `${filterErrors.join('\n')}\n\n${FILTER_HINT}` : FILTER_HINT}
-            aria-invalid={filterErrors.length > 0}
-            aria-description={FILTER_HINT}
-            spellcheck={false}
-            value={filters.text}
-            onInput={(e) => dispatch({ type: 'setFilters', patch: { text: (e.target as HTMLInputElement).value } })}
-          />
+        <div class="tb-row tb-filter">
+          <span class="search">
+            <Icon name="search" />
+            <input
+              class="filter-text"
+              type="search"
+              placeholder="Filter: url m:POST s:4xx t:json body:token -word"
+              aria-label="Filter"
+              title={filterErrors.length ? `${filterErrors.join('\n')}\n\n${FILTER_HINT}` : FILTER_HINT}
+              aria-invalid={filterErrors.length > 0}
+              aria-description={FILTER_HINT}
+              spellcheck={false}
+              value={filters.text}
+              onInput={(e) => dispatch({ type: 'setFilters', patch: { text: (e.target as HTMLInputElement).value } })}
+            />
+          </span>
           <select
             class="filter-method"
             aria-label="Filter by method"
@@ -123,45 +156,27 @@ export function Toolbar() {
               </button>
             )}
           </div>
+          <IssuesControl />
+          {filters.issue && (
+            <FilterChip text={filters.issue.label} title={`Only the requests of this issue are listed: ${filters.issue.label}`}
+              action="show all requests again" onClear={() => dispatch({ type: 'setFilters', patch: { issue: undefined } })} />
+          )}
+          {picked && (
+            <FilterChip text={`Compare: ${shortRouteLabel(picked)}`} action="cancel compare" onClear={() => dispatch({ type: 'selectForCompare' })}
+              title={`${picked.method} ${picked.url}\nNow open the menu of another request (right-click or Shift+F10) and choose “Compare with …”.`} />
+          )}
           {hasActiveFilters(filters) && (
             <Button kind="icon" title="Clear filters" onClick={() => dispatch({ type: 'clearFilters' })}>
               <Icon name="close" />
             </Button>
           )}
+          <span class="spacer" />
           <button type="button" class="toggle wf-toggle" aria-pressed={state.showWaterfall}
             title={state.showWaterfall ? 'Hide the timing waterfall column' : 'Show the timing waterfall column (DNS, connect, TLS, wait, download)'}
             onClick={() => dispatch({ type: 'toggleWaterfall' })}>
-            <Icon name="timing" /> Waterfall
+            <Icon name="timing" /> <span class="tb-word">Waterfall</span>
           </button>
-        </>
-      )}
-
-      <span class="sep" aria-hidden="true" />
-      <NetworkPicker profile={status.networkProfile} onSet={(profile) => post({ type: 'setNetworkProfile', profile })} />
-
-      {status.upstreamProxy && (
-        <span class={`upstream-chip${status.upstreamProxyInsecure ? ' insecure' : ''}${fromVsCodeProxy(status) ? ' vscode-proxy' : ''}`}
-          title={status.upstreamProxyInsecure ? `${upstreamTitle(status)}\n\n${INSECURE_TITLE}` : upstreamTitle(status)}>
-          <span class="dot" aria-hidden="true" />{upstreamLabel(status)}
-          {status.upstreamProxyInsecure && <strong class="insecure-text"> · certificate checks OFF</strong>}
-        </span>
-      )}
-      <span class="spacer" />
-      <ExportMenu />
-      {!inIde() && (
-        <Button kind="icon" title={inEditor()
-          ? 'Move Flutter Intercept to its own window'
-          : 'Open Flutter Intercept in its own window (an editor tab you can move to another screen)'}
-          onClick={() => post({ type: 'openInNewWindow' })}>
-          <Icon name="window" />
-        </Button>
-      )}
-      {paused > 0 && (
-        <button type="button" class="paused-alert" onClick={() => dispatch({ type: 'showPaused' })}
-          title="Exchanges are waiting at a breakpoint. The app is blocked until you resume or abort them. Click to jump to the next one.">
-          <Icon name="pause" />
-          {paused} paused
-        </button>
+        </div>
       )}
     </div>
   );
@@ -184,10 +199,8 @@ export function inIde(): boolean {
  */
 export function ExportMenu() {
   const { state, post } = useApp();
-  const scope = useMemo(
-    () => exportScope(filterExchanges(state.exchanges, state.filters, state.contracts), hasActiveFilters(state.filters)),
-    [state.exchanges, state.filters, state.contracts],
-  );
+  const shown = useShown();
+  const scope = useMemo(() => exportScope(shown, hasActiveFilters(state.filters)), [shown, state.filters]);
   const none = scope.count === 0;
   const what = scope.filtered
     ? `the ${scope.count} HTTP exchange${scope.count === 1 ? '' : 's'} the filter shows`
@@ -208,7 +221,7 @@ export function ExportMenu() {
   return (
     <MenuButton label="Export" class="export-menu" items={items}
       title={none ? 'Export traffic as OpenAPI, Postman or HAR — no HTTP exchanges yet' : `Export ${what} as OpenAPI, Postman or HAR`}>
-      <Icon name="export" /> Export{scope.filtered ? ` (${scope.count})` : ''}… <Icon name="chevronDown" />
+      <Icon name="export" /> <span class="tb-word">Export{scope.filtered ? ' ' : '…'}</span>{scope.filtered && <span>({scope.count})…</span>} <Icon name="chevronDown" />
     </MenuButton>
   );
 }
@@ -228,7 +241,7 @@ export function NetworkPicker({ profile, onSet }: { profile?: NetworkProfile; on
           'Applies to everything this app sends through the proxy (mocks and blocks still answer as set).'
         : 'Simulate a slow, flaky or offline network for this app only'}>
         {active && <span class="dot" aria-hidden="true" />}
-        Network
+        <span class="tb-word">Network</span>
         <select aria-label="Network profile" value={choice}
           onChange={(e) => {
             const v = (e.target as HTMLSelectElement).value as ProfileChoice;

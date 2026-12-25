@@ -24,6 +24,9 @@ export type HostMsg =
   // CONTRACTS §12.7
   | { type: 'recordings'; recordings: RecordingSummary[] }
   | { type: 'authFlows'; flows: AuthFlowSummary[] }
+  // CONTRACTS §25.9
+  | { type: 'bodySaved'; name: string } // base name only
+  | { type: 'trafficIssues'; issues: TrafficIssue[] }
   // CONTRACTS §13.7
   | { type: 'select'; id: string }                                     // focus this exchange (from a notification's "Show")
   | { type: 'exported'; format: ExportFormat; path: string }           // after a successful 'export'
@@ -70,6 +73,10 @@ export interface AgentStatus { access: string; mcpUrl?: string; clients: number;
 
 // webview → host
 export type ViewMsg =
+  // CONTRACTS §25.9: `part` = a multipart part's index
+  | { type: 'saveBody'; id: string; side: 'request' | 'response'; part?: number }
+  | { type: 'openBody'; id: string; side: 'request' | 'response'; part?: number }
+  | { type: 'compareExchanges'; a: string; b: string }
   | { type: 'ready' }
   | { type: 'resume'; id: string; edit?: RequestEdit | ResponseEdit | GrpcEdit } // GrpcEdit: CONTRACTS §17.2
   | { type: 'abort'; id: string }
@@ -151,6 +158,27 @@ export interface SessionWarning {
   kind: 'background-isolate' | 'native-client' | 'web' | 'bypass' | 'other';
   text: string;         // one sentence, e.g. "Requests from background isolate \"worker\" are not intercepted."
   sessionId?: string;
+}
+
+/** CONTRACTS §25.4: identical requests sent more than needed, or one request per item of a list (N+1). */
+export interface TrafficIssue {
+  /** Stable across runs: hash of kind, method, origin, route and call site. */
+  id: string;
+  kind: 'duplicate' | 'n+1';
+  method: string;
+  host: string;
+  /** Route template without query values, e.g. `/users/{id}`. */
+  route: string;
+  count: number;
+  /** The exchanges, oldest first, at most 200. */
+  ids: string[];
+  /** First start → last start. */
+  windowMs: number;
+  /** What all but the first request cost. */
+  extraMs: number;
+  extraBytes: number;
+  /** The call site they share. */
+  source?: { exchangeId: string; frame: number; fn: string; location: string };
 }
 
 /** CONTRACTS §12.7 */

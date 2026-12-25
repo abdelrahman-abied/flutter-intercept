@@ -535,3 +535,63 @@ needed a rerun after the fix below); `verifyPlugin` Compatible with AI-262. Foun
   the rerun on a stable network passed.
 Screenshots: `media/screenshots/remembered-data-dark.png`, `out-of-date-dark.png` (README tutorials); the Collections
 tab's subtitle now names every source. Not verified: a physical iPhone / Android device, Cursor and other editors.
+
+## v0.17.0 — See more, find waste, compare; a calmer panel (planned 2026-12-25)
+
+Owner request: file previews, duplicate / N+1 detection, comparing two requests, small speed fixes, F5 time measured,
+and a better panel design with every feature kept. Contract: docs/CONTRACTS.md §25. Baseline before any change
+(2026-12-25): build and all unit tests pass (proxy 637, webview 726).
+
+| WP | Owner area (disjoint files) | Contract | Depends on |
+|---|---|---|---|
+| WP0 (lead) | CONTRACTS §25; types and messages in both `protocol.ts`; stubs in `ui/handlers.ts` | §25 | — |
+| U — design (lead) | `packages/webview/**` except `protocol.ts`: header, attention bar, list, detail, rules, status line; inventory test | §25.1, §25.6 (one filter pass) | WP0 |
+| P — proxy | `packages/proxy/**`: `multipart.ts` (+ export), `getExchange` / `hasExchange` | §25.2 parser, §25.6 | WP0 |
+| N — analysis | `extension/src/analysis/issues.ts`, `extension/src/recordings/exchangeDiff.ts`, their tests | §25.4, §25.5 | WP0 |
+| G — launch | `extension/src/debug/{provider,rewrite,launchTimer}.ts`, `extension/src/source/resolve.ts`, `sidecar/src/launch.ts`, their tests | §25.6 gRPC gate, §25.7 | WP0 |
+| H — host | `extension/src/ui/{controller,handlers,validate,bodyFiles}.ts`, `extension.ts`, `proxyHost.ts`, `recordings/vscodeDiff.ts`, `sidecar/src/host.ts` | §25.3–§25.6 | P, N |
+| W — panel features | `packages/webview/**` except `protocol.ts` | §25.2–§25.5 panel | U, P |
+| A — agents | `extension/src/agent/**`, bundle smoke test, integration `suite/agent.ts` | §25.8 | H |
+| Lead | REVIEW-17 (independent), PERF-7, device run, README, changelogs, versions | §25.7, §25.10 | all |
+
+Decisions: no new agent tool and no new setting; no new dependency; the plugin needs no new request type (previews live
+inside the project folder, where `ui.openFile` is already allowed).
+
+### v0.17.0 verification so far (2026-12-25, not released)
+On the packaged VSIX, VS Code 1.151.1 with Dart-Code 3.150.0:
+- **Devices 36/36**: a real Android 10 phone 12/12 (first time on one: `adb reverse`, gRPC, hot restart, profile, release),
+  the Android 17 emulator 13/13 and an iOS 27.0 simulator 11/11, incl. the CA trust case. jsonplaceholder.typicode.com reset every
+  connection from this network, so these runs used a copy of the demo app and suite with `https://httpbin.org/anything` in
+  its place; the VSIX was the same. The phone was left as it was (app removed, settings and package list compared).
+- The suite had never run on a real phone: it called `adb reverse` a mistake there and sent gRPC to the emulator's 10.0.2.2.
+  Both fixed in `suite/devices.ts`; no product bug was found.
+- After these runs, PERF-7 #2 was fixed (no `adb` for the desktop and iOS simulators). Repeated with that build: iOS simulator
+  gRPC cases 3/3, macOS launches 6/6. Not repeated on Android, whose launches still ask `adb` as before (unit test).
+- Default suites: Dart 39/39, macOS 3/3 (repeated after the fixes found in Android Studio, below).
+- **Agent suite 13/13** on macOS. The site reset every connection here too (6/13 without it), so a local stand-in answered for
+  jsonplaceholder.typicode.com with the site's own public data, set as the upstream proxy. The demo app and the VSIX were as they
+  are. It took four full runs (12, 11, 10, then 13 of 13), the last three on the build with the fix below:
+  - **Dart-Code sometimes never answers a hot restart.** Seen 4 times in the third run, on 3 cases (in 3 of the 4 the app's requests
+    showed that it had restarted), and it is the likely cause of the first run's failure. Not once in 55 restarts in a row, nor in
+    the last run. Known since 0.16.0 (above); whether Dart-Code or `flutter run` drops the answer isn't known yet
+    (`dart.dapLogFile` was on only in runs where it didn't happen).
+  - Our part, fixed: `hot_restart` gave up after 60 s, the same as MCP clients, so an agent saw only "Request timed out". Now it
+    says what happened after 45 s, for all sessions at once (`launch.ts`, unit test).
+  - The suite now does what that message says: it notes the missing answer and checks the restarted app's own requests. It ends
+    with how many there were (none in the 13/13 run).
+  - Two mistakes of the suite, fixed in `suite/agent.ts`: it expected `connectMs` through an upstream proxy (§13.2 says there is
+    none), and it restarted the app before that run's `GET /todos` had come.
+
+- **Android Studio plugin**: 119/119 tests against Flutter plugin 99 / Dart 512 and against 97 / 510; `verifyPlugin`:
+  Compatible (AI-262.10968). Then by hand in a separate Android Studio 2026.2.2 (own config, plugin from the zip, demo app
+  on macOS): launch, traffic incl. GraphQL / WebSocket / SSE, PDF and image Open, Save…, JWT Decode, upload parts, Issues,
+  Compare, source links, hot restart, Run, Debug, Stop. Four bugs found and fixed, all older than 0.17.0:
+  - The first opening of the traffic view froze the IDE for 4.4 s and 2.3 s (Chromium started on the UI thread). Now in the
+    background; the UI thread was seen busy with it in one 0.3 s sample (`FlutterEmbeddedBrowser.kt`).
+  - Background isolates went unintercepted for a whole session (docs/spikes/background-isolates.md). Now 239 of 240.
+  - Run while Debug ran started a second, unintercepted app (`InterceptLaunchService.canRun`).
+  - The source location looked like a link but wasn't one (also in VS Code).
+
+Open: real Claude Code.
+Not verified: a physical iPhone, Cursor and other editors; Android Studio with an emulator or a phone, and IntelliJ IDEA;
+turning interception on or off while the app runs in Android Studio, then Run (docs/spikes/intellij-run.md).

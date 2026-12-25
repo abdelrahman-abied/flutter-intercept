@@ -17,6 +17,7 @@ import type { AgentAccess } from './agent/types';
 import { CaStore } from './ca';
 import { InterceptDebugConfigurationProvider, InterceptEvent, prepareLaunch, PrepareDeps, readSettings } from './debug/provider';
 import { cleanupLanDefines, removeLanDefines } from './debug/lanPrepare';
+import { FirstRequestTimer } from './debug/launchTimer';
 import { lanDefinesFileIn } from './debug/rewrite';
 import { DebugConfig, debuggerTypeName, HOST_KEY, LAN_KEY, MARKER_KEY, ORIGINAL_PROGRAM_KEY, proxyHostFor, WEB_FLAGS_KEY, WEB_KEY } from './debug/rewrite';
 import { IosDeviceClassifier } from './iosDevices';
@@ -41,13 +42,15 @@ import { createVmWatcher, matchesProxyExchange } from './vm';
 import { checkSourcePath, packageRootsFor, resolveFrames } from './source/resolve';
 import { InterceptController, validateRule, validateRules } from './ui/controller';
 import { analyzeAuth } from './analysis/auth';
+import { analyzeTraffic } from './analysis/issues';
 import { createRecordingService } from './recordings/store';
-import { disposeRecordingDiffs, openRecordingDiff } from './recordings/vscodeDiff';
+import { disposeRecordingDiffs, openRecordingDiff, openTextDiff } from './recordings/vscodeDiff';
 import { createSharedRulesService } from './rules/service';
 import { createMockCollectionsService } from './mocks/service';
 import { collectionParsers } from './mocks/parsers';
 import { toOpenApi, toPostman } from './export';
 import { registerNotifications } from './notify';
+import { saveBytesAs } from './ui/bodyFiles';
 import { clientCertHosts, loadClientCertificates, PASSPHRASE_SECRET_PREFIX, passphraseSecretKey } from './ui/clientCerts';
 import { createVscodeClientCertUi, registerAddClientCertificateCommand } from './ui/clientCertVscode';
 import { createPathDecision } from './rules/createPolicy';
@@ -233,9 +236,17 @@ export function activate(context: vscode.ExtensionContext): FlutterInterceptApi 
   // CONTRACTS §14.7: the PAC (proxy, then DIRECT) for web sessions' Chrome, served on loopback.
   const webPac = new PacServer({ currentPort: () => proxyHost.port, log });
   context.subscriptions.push({ dispose: () => webPac.dispose() });
+  // CONTRACTS §25.7: "first request 2.4 s after launch" in the log; an empty wait list costs nothing per request.
+  const firstRequest = new FirstRequestTimer();
+  proxyHost.on('exchange', (e: Exchange) => {
+    if (e.initiator || e.browserInternal) return;
+    const line = firstRequest.request(e.startedAt);
+    if (line) log(line);
+  });
   const deps: PrepareDeps = {
     proxyHost,
     log,
+    launched: () => (intercepted.size ? firstRequest.ambiguous() : firstRequest.launched()),
     webPac,
     // REVIEW-9: a physical iPhone's proxy value (with the LAN token) goes in a 0600 file, not on the command line.
     lanDefinesDir: context.globalStorageUri.fsPath,
@@ -571,6 +582,8 @@ export function activate(context: vscode.ExtensionContext): FlutterInterceptApi 
     return created;
   }
   const exporters = { openapi: toOpenApi, postman: toPostman };
+  const showSaveDialog = async (defaultPath: string) => (await vscode.window.showSaveDialog({ defaultUri: vscode.Uri.file(defaultPath) }))?.fsPath;
+  const confirmWarning = async (message: string, button: string) => (await vscode.window.showWarningMessage(message, { modal: true }, button)) === button;
   const version = String((context.extension?.packageJSON as { version?: string } | undefined)?.version ?? '');
   const controller = new InterceptController({
     host: proxyHost,
@@ -627,13 +640,22 @@ export function activate(context: vscode.ExtensionContext): FlutterInterceptApi 
     },
     exporters,
     pickOne: (items, placeHolder) => Promise.resolve(vscode.window.showQuickPick(items, { placeHolder })),
-    showSaveDialog: async (defaultPath) => (await vscode.window.showSaveDialog({ defaultUri: vscode.Uri.file(defaultPath) }))?.fsPath,
-    confirmWarning: async (message, button) => (await vscode.window.showWarningMessage(message, { modal: true }, button)) === button,
+    showSaveDialog,
+    confirmWarning,
+    // CONTRACTS §25.3
+    saveBytes: (name, bytes) => saveBytesAs(name, bytes, { showSaveDialog, confirmWarning, projectRoot: () => flutterProjectRoot(), log }),
+    openPreview: async (file, type) => {
+      const uri = vscode.Uri.file(file);
+      if (type !== 'pdf') await vscode.commands.executeCommand('vscode.open', uri);
+      else if (!(await vscode.env.openExternal(uri))) throw new Error('The PDF could not be opened. Save it instead.');
+    },
     version,
     openInNewWindow: (): Promise<void> => editorPanel.openInNewWindow(),
     recordings,
     openDiff: (a, b) => openRecordingDiff(a, b),
+    openTextDiff: (title, left, right) => openTextDiff(title, left, right), // CONTRACTS §25.5
     analyzeAuth: (ex) => analyzeAuth(ex),
+    analyzeTraffic: (ex) => analyzeTraffic(ex), // CONTRACTS §25.4
     collections,
   });
   void shared.ready.then(async () => {

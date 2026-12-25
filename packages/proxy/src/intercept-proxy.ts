@@ -1423,6 +1423,16 @@ export class InterceptProxy extends EventEmitter {
     return this.book.getExchanges();
   }
 
+  /** CONTRACTS §25.6: one exchange as getExchanges() returns it, O(1); undefined when unknown (never seen, evicted, cleared). */
+  getExchange(id: string): Exchange | undefined {
+    return this.book.getExchange(id);
+  }
+
+  /** CONTRACTS §25.6: is this exchange in getExchanges()? O(1), no snapshot. */
+  hasExchange(id: string): boolean {
+    return this.book.hasExchange(id);
+  }
+
   /**
    * Store a read-only exchange that did not go through the proxy (CONTRACTS §11.4): e.g. a native client's
    * request read from the app's HTTP profile. `captured` defaults to 'vm-profile'. It is stored and evicted

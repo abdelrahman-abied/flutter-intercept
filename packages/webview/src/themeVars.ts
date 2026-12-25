@@ -33,7 +33,6 @@ export const THEME_VARS: string[] = [
   '--vscode-dropdown-border',
   '--vscode-dropdown-foreground',
   '--vscode-editor-background',
-  '--vscode-editor-findMatchHighlightBackground',
   '--vscode-editor-font-family',
   '--vscode-editor-font-size',
   '--vscode-editorInfo-foreground',

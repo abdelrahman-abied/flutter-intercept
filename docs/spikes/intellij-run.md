@@ -115,8 +115,11 @@ root libraries: …/.dart_tool/flutter_intercept/entry_lib__main.dart      (emul
 
 - `InterceptFlutterRunner` (`ProgramRunner`, id `FlutterInterceptRunner`): `canRun` = executor in {Run, Debug,
   Android Profiler}, `SdkRunConfig` but not `SdkAttachConfig`, and `FlutterRunner.canRun` on the copy we last launched
-  for that configuration (so the plugin's "app is starting" check still sees the running app). `execute` →
-  `InterceptLaunchService.launch`; any internal error → `FlutterRunner.execute(env)` unchanged.
+  for that configuration (so the plugin's "app is starting" check still sees the running app). When it refuses the copy
+  but would take the original (the app still starts, or runs in the other mode), we still say yes and `launch` only shows
+  a message: said no, the platform would ask `FlutterRunner` next, with the original, which starts a second,
+  unintercepted app. `execute` → `InterceptLaunchService.launch`; any internal error → `FlutterRunner.execute(env)`
+  unchanged.
 - `InterceptLaunchService` (light project service):
   1. EDT, cheap: `describe` → `LaunchRequest` (program = a `-t/--target` the user already passes, else `filePath`;
      project root = nearest `pubspec.yaml`; device + kind from `DeviceService.getSelectedDevice()`; mode from
@@ -232,6 +235,10 @@ again → hot restart", Android Profiler.
 4. Press Run again while the app runs: hot restart (Flutter's behaviour), no second instance. Stop: session ends.
 5. Turn interception off (Tools → Flutter Intercept → Toggle) and Run: `not intercepting main.dart: …`, plain launch.
 6. "Run in Flutter Release Mode" (Flutter menu): `not intercepting main.dart: release build: never intercepted`.
+7. While the app runs in Debug, press Run: a message, no second app.
+
+Not tried: turning interception on or off while the app runs, then Run again in the same mode. From the code, the plugin
+won't recognize the running app (its identity is our copy, or the original) and starts a second one: stop the app first.
 
 ## LAN token in the launch args (REVIEW-9 #7)
 

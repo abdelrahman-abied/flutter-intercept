@@ -1,7 +1,8 @@
+import type { ComponentChildren } from 'preact';
 import { useEffect, useMemo, useReducer, useRef, useState } from 'preact/hooks';
-import { AppContext, useApp } from '../context';
+import { AppContext, useApp, useShown } from '../context';
 import type { ConnectionState, Host } from '../host';
-import type { HostMsg, Status } from '../protocol';
+import type { HostMsg, SessionWarning, Status } from '../protocol';
 import { CertDialog, CertsPanel, CertsStatusItem, LearnedStatusItem } from './Certificates';
 import { agentLine } from '../util';
 import { FALLBACK_LABEL, pendingApprovalText, INSECURE_TITLE, SHARED_FILE } from '../scenarios';
@@ -59,16 +60,17 @@ export function App({ host }: { host: Host }) {
     return () => { off(); if (timer !== undefined) clearTimeout(timer); };
   }, [host]);
 
-  const { filters, view, detailTab, selectedId, splitPct, drafts, editingRuleId, composer, dismissedWarnings, showWaterfall } = state;
+  const { filters, view, detailTab, selectedId, splitPct, drafts, editingRuleId, composer, dismissedWarnings, showWaterfall, hiddenIssues } = state;
   // Debounced: drafts can hold multi-MB bodies and change on every keystroke.
   useEffect(() => {
     const t = setTimeout(() => {
       try { host.setState(toPersisted(state)); } catch { /* state too large etc. — non-critical */ }
     }, PERSIST_MS);
     return () => clearTimeout(t);
-  }, [filters, view, detailTab, selectedId, splitPct, drafts, editingRuleId, composer, dismissedWarnings, showWaterfall]);
+  }, [filters, view, detailTab, selectedId, splitPct, drafts, editingRuleId, composer, dismissedWarnings, showWaterfall, hiddenIssues]);
 
-  const ctx = useMemo(() => ({ state, dispatch, post: host.post }), [state, host]);
+  const shown = useMemo(() => filterExchanges(state.exchanges, state.filters, state.contracts), [state.exchanges, state.filters, state.contracts]);
+  const ctx = useMemo(() => ({ state, dispatch, post: host.post, shown }), [state, host, shown]);
   // CONTRACTS §20.3: the client certificates / learned hosts list, opened from the status line.
   const [certsOpen, setCertsOpen] = useState(false);
 
@@ -80,10 +82,9 @@ export function App({ host }: { host: Host }) {
         <HostErrorBar />
         <NoticeBar />
         <ReplayBar />
-        <SharedRulesBanner />
         <GrpcProblemBanner />
         <SimTrustBanner />
-        <WarningsBar />
+        <AttentionBar />
         <main class="content">
           {state.view === 'traffic' ? <TrafficView />
             : state.view === 'rules' ? <RulesView />
@@ -104,7 +105,7 @@ export function App({ host }: { host: Host }) {
 
 function TrafficView() {
   const { state, dispatch } = useApp();
-  const list = useMemo(() => filterExchanges(state.exchanges, state.filters, state.contracts), [state.exchanges, state.filters, state.contracts]);
+  const list = useShown();
   const selected = state.selectedId ? findExchange(state, state.selectedId) : undefined;
   const composing = !!state.composer?.open;
   const detailRef = useRef<HTMLElement>(null);
@@ -204,8 +205,8 @@ function EmptyState() {
 
 function StatusLine({ certsOpen, onToggleCerts }: { certsOpen: boolean; onToggleCerts: () => void }) {
   const { state } = useApp();
-  const { status, exchanges, filters, connected, contracts } = state;
-  const shown = useMemo(() => filterExchanges(exchanges, filters, contracts).length, [exchanges, filters, contracts]);
+  const { status, exchanges, filters, connected } = state;
+  const shown = useShown().length;
   const paused = pausedCount(exchanges);
   const passthrough = passthroughSummary(status.tlsPassthrough);
   const certs = clientCertSummary(status.clientCertificates);
@@ -215,6 +216,19 @@ function StatusLine({ certsOpen, onToggleCerts }: { certsOpen: boolean; onToggle
     <footer class="statusline" role="status" aria-live="polite">
       <span class={`dot ${status.proxyRunning ? 'running' : 'stopped'}`} aria-hidden="true" />
       <span>{!connected ? 'Connecting…' : status.proxyRunning ? `Proxy :${status.port ?? '?'}` : 'Proxy stopped'}</span>
+      {/* First what opens this computer to others: in a narrow panel the end of the line can be out of view. */}
+      {status.lan && (
+        <span class="lan-open" title={LAN_TITLE}>
+          LAN open for iPhone · {status.lan.host}:{status.lan.port}
+        </span>
+      )}
+      {status.upstreamProxy && (
+        <span class={`upstream-status${fromVsCodeProxy(status) ? ' vscode-proxy' : ''}`} title={upstreamTitle(status)}>
+          {upstreamLabel(status)}
+          {status.upstreamProxyInsecure && <span class="insecure" title={INSECURE_TITLE}> · certificate checks OFF</span>}
+        </span>
+      )}
+      {status.agent && <AgentStatusItem agent={status.agent} />}
       <span>{status.sessions} session{status.sessions === 1 ? '' : 's'}</span>
       <span>Intercept {status.interceptEnabled ? 'on' : 'off'}</span>
       <span>
@@ -227,17 +241,6 @@ function StatusLine({ certsOpen, onToggleCerts }: { certsOpen: boolean; onToggle
           Network: {profileLabel(status.networkProfile)}
         </span>
       )}
-      {status.lan && (
-        <span class="lan-open" title={LAN_TITLE}>
-          LAN open for iPhone · {status.lan.host}:{status.lan.port}
-        </span>
-      )}
-      {status.upstreamProxy && (
-        <span class={`upstream-status${fromVsCodeProxy(status) ? ' vscode-proxy' : ''}`} title={upstreamTitle(status)}>
-          {upstreamLabel(status)}
-          {status.upstreamProxyInsecure && <span class="insecure" title={INSECURE_TITLE}> · certificate checks OFF</span>}
-        </span>
-      )}
       {passthrough && <span class="passthrough-status" title={passthrough.title}>{passthrough.text}</span>}
       {grpc && <span class={`grpc-status-item${grpc.problems ? ' has-problem' : ''}`} title={grpc.title}>{grpc.text}</span>}
       {simTrust && <span class="sim-trust-status" title={simTrust.title}>{simTrust.text}</span>}
@@ -248,7 +251,6 @@ function StatusLine({ certsOpen, onToggleCerts }: { certsOpen: boolean; onToggle
           Replaying {status.replay.recording}
         </span>
       )}
-      {status.agent && <AgentStatusItem agent={status.agent} />}
     </footer>
   );
 }
@@ -292,21 +294,99 @@ const WARNING_TITLE: Record<string, string> = {
     'or a custom connectionFactory in the app. They can\'t be mocked, paused or recorded until they go through the proxy.',
 };
 
-/** CONTRACTS §11: session warnings (background isolates, native clients, web), dismissable per id. */
-function WarningsBar() {
-  const { state, dispatch } = useApp();
-  const list = visibleWarnings(state);
-  if (!list.length) return null;
+/**
+ * CONTRACTS §25.1: what needs the user's attention, on one line. The approval gate (§12.1 / §13.4) comes first and can't
+ * be dismissed; then the session warnings (§11), dismissable per id. "Show all" lists everything in full.
+ */
+function AttentionBar() {
+  const { state } = useApp();
+  const [open, setOpen] = useState(false);
+  const sr = state.status.sharedRules;
+  const approval = !!sr && sr.pendingApproval > 0;
+  const warnings = visibleWarnings(state);
+  const total = warnings.length + (approval ? 1 : 0);
+  if (!total) return null;
+  // One warning needs no expander; an approval always has its explanation behind it.
+  const more = approval || total > 1;
+  const expanded = open && more;
+  const behind = approval && !expanded ? warnings.length : 0;
+  const toggle = more && (
+    <button type="button" class="link attention-toggle" aria-expanded={expanded} onClick={() => setOpen(!open)}>
+      {expanded ? 'Show less' : total > 1 ? `Show all (${total})` : 'Details'} <Icon name="chevronDown" />
+    </button>
+  );
   return (
-    <div class="warnings" role="status" aria-label="Session warnings">
-      {list.map((w) => (
-        <div key={w.id} class={`warning-banner wk-${w.kind}`} title={WARNING_TITLE[w.kind]}>
-          <span class="warning-icon" aria-hidden="true">⚠</span>
-          <span class="warning-text">{w.text}</span>
-          <span class="spacer" />
-          <Button kind="icon" title="Dismiss this warning" onClick={() => dispatch({ type: 'dismissWarning', id: w.id })}><Icon name="close" /></Button>
+    <div class={`attention${expanded ? ' open' : ''}${total === 1 ? ' single' : ''}`}>
+      {approval && (
+        <ApprovalItem sr={sr} full={expanded}>
+          {behind > 0 && (
+            <span class="attention-behind" role="status" title={warnings.map((w) => w.text).join('\n')}>
+              +{behind} warning{behind === 1 ? '' : 's'}
+            </span>
+          )}
+          {toggle}
+        </ApprovalItem>
+      )}
+      {warnings.length > 0 && (expanded || !approval) && (
+        <div class="warnings" role="status" aria-label="Session warnings">
+          {(expanded ? warnings : warnings.slice(0, 1)).map((w, i) => (
+            <WarningItem key={w.id} w={w}>{!approval && i === 0 && toggle}</WarningItem>
+          ))}
         </div>
-      ))}
+      )}
+    </div>
+  );
+}
+
+function WarningItem({ w, children }: { w: SessionWarning; children?: ComponentChildren }) {
+  const { dispatch } = useApp();
+  return (
+    <div class={`warning-banner wk-${w.kind}`} title={[w.text, WARNING_TITLE[w.kind]].filter(Boolean).join('\n\n')}>
+      <span class="warning-icon" aria-hidden="true"><Icon name="warning" /></span>
+      <span class="warning-text">{w.text}</span>
+      <span class="spacer" />
+      {children}
+      <Button kind="icon" title="Dismiss this warning" onClick={() => dispatch({ type: 'dismissWarning', id: w.id })}><Icon name="close" /></Button>
+    </div>
+  );
+}
+
+/**
+ * CONTRACTS §12.1 / §13.4 approval gate: shared rules that map traffic to another host, set request headers or run
+ * scripts — and (REVIEW-7 #1) personal script rules whose file content wasn't approved — are held back until the user
+ * approves that content. Approving asks once more in VS Code, naming the rules. What waits is named without opening
+ * anything (§25.1); the explanation and the whole list are under "Show all" / "Details".
+ */
+function ApprovalItem({ sr, full, children }: { sr: NonNullable<Status['sharedRules']>; full: boolean; children?: ComponentChildren }) {
+  const { post } = useApp();
+  const file = sr.file ?? SHARED_FILE;
+  const n = sr.pendingApproval;
+  const first = sr.pending?.[0];
+  return (
+    <div class="approval-banner" role="alert" aria-label="Rules awaiting approval">
+      <div class="approval-line">
+        <span class="warning-icon" aria-hidden="true"><Icon name="warning" /></span>
+        <span class="approval-text" title={full ? undefined : `${first ? `${first.name} — ${first.reason}\n\n` : ''}${pendingApprovalText(sr)}`}>
+          {full ? pendingApprovalText(sr) : (
+            <>
+              <strong>{n} rule{n === 1 ? ' waits' : 's wait'} for your approval</strong>
+              {/* The file chooses the name, so only the name may be cut short: never why the rule waits. */}
+              {first && <>: <span class="approval-name">{first.name}</span> — {first.reason}{n > 1 && ` (+${n - 1} more)`}</>}
+            </>
+          )}
+        </span>
+        <Button onClick={() => post({ type: 'openSharedRules' })} title={`Open ${file} in the editor`}>Review file</Button>
+        <Button kind="primary" onClick={() => post({ type: 'approveSharedRules' })}
+          title="Run the held-back rules with their current content (VS Code asks to confirm, naming each rule; a later change asks again)">
+          Approve…
+        </Button>
+        {children}
+      </div>
+      {full && sr.pending && sr.pending.length > 0 && (
+        <ul class="approval-list" aria-label="Held-back rules">
+          {sr.pending.map((p, i) => <li key={i}><strong>{p.name}</strong> — {p.reason}</li>)}
+        </ul>
+      )}
     </div>
   );
 }
@@ -327,37 +407,6 @@ export function ReplayBar() {
       <Button kind="primary" title="Stop replaying: requests go to the real server again" onClick={() => post({ type: 'replayRecording' })}>
         <Icon name="stop" /> Stop replay
       </Button>
-    </div>
-  );
-}
-
-/**
- * CONTRACTS §12.1 / §13.4 approval gate: shared rules that map traffic to another host, set request headers or run
- * scripts — and (REVIEW-7 #1) personal script rules whose file content wasn't approved — are held back until the user
- * approves that content. Approving asks once more in VS Code, naming the rules.
- */
-export function SharedRulesBanner() {
-  const { state, post } = useApp();
-  const sr = state.status.sharedRules;
-  if (!sr || sr.pendingApproval <= 0) return null;
-  const file = sr.file ?? SHARED_FILE;
-  return (
-    <div class="approval-banner" role="alert" aria-label="Rules awaiting approval">
-      <div class="approval-line">
-        <span class="warning-icon" aria-hidden="true">⚠</span>
-        <span class="approval-text">{pendingApprovalText(sr)}</span>
-        <span class="spacer" />
-        <Button onClick={() => post({ type: 'openSharedRules' })} title={`Open ${file} in the editor`}>Review file</Button>
-        <Button kind="primary" onClick={() => post({ type: 'approveSharedRules' })}
-          title="Run the held-back rules with their current content (VS Code asks to confirm, naming each rule; a later change asks again)">
-          Approve…
-        </Button>
-      </div>
-      {sr.pending && sr.pending.length > 0 && (
-        <ul class="approval-list" aria-label="Held-back rules">
-          {sr.pending.map((p, i) => <li key={i}><strong>{p.name}</strong> — {p.reason}</li>)}
-        </ul>
-      )}
     </div>
   );
 }

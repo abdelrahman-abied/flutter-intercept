@@ -374,6 +374,7 @@ describe('shared rules', () => {
     await emit({ type: 'snapshot', exchanges: [], rules: [], status: { ...status, sharedRules: { count: 2, problems: [], pendingApproval: 1 } } });
     const banner = $('.approval-banner')!;
     expect(banner.textContent).toContain('1 rule waits for your approval');
+    await click(button('Details', banner)); // CONTRACTS §25.1: the explanation is one click away
     expect(banner.textContent).toContain('.vscode/flutter-intercept.json');
     expect(banner.textContent).toContain('authenticated traffic');
     expect($('.approval-list')).toBeNull();

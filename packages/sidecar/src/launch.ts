@@ -13,9 +13,12 @@ import * as path from 'path';
 import { withSoftTimeout, type ReverseTracker } from '../../extension/src/adb';
 import { isGeneratedEntry, writeEntry } from '../../extension/src/entry/generator';
 import type { LanOpening } from '../../extension/src/proxyHost';
+import { usesGrpc } from '../../extension/src/source/resolve';
 import { newLanDefinesPath, prepareLan, writeLanDefines, type LanDeps } from '../../extension/src/debug/lanPrepare';
+import { LaunchTimer } from '../../extension/src/debug/launchTimer';
 import type { WebPacSource } from '../../extension/src/debug/pacServer';
 import {
+  GRPC_UNUSED_LOG,
   HOST_KEY,
   LAN_KEY,
   MARKER_KEY,
@@ -97,6 +100,7 @@ export async function prepareLaunch(deps: LaunchDeps, p: PrepareLaunchParams): P
 }
 
 async function prepare(deps: LaunchDeps, p: PrepareLaunchParams): Promise<{ result: PrepareLaunchResult; record?: LaunchRecord }> {
+  const timer = new LaunchTimer(); // CONTRACTS §25.7
   if (p.flutterMode === 'release') return { result: skip('release build: never intercepted') };
   if (typeof p.program !== 'string' || !path.isAbsolute(p.program)) return { result: skip('the run configuration has no absolute Dart entry file') };
   const settings = deps.settings();
@@ -109,6 +113,7 @@ async function prepare(deps: LaunchDeps, p: PrepareLaunchParams): Promise<{ resu
     webEnabled: settings.webEnabled,
     captureSource: settings.captureSource,
     grpcEnabled: settings.grpc?.enabled !== false,
+    usesGrpc,
     folder: p.projectRoot,
     workspaceFolders: [...new Set([p.projectRoot, ...deps.workspaceFolders()])],
     settingsToolArgs: [],
@@ -120,12 +125,16 @@ async function prepare(deps: LaunchDeps, p: PrepareLaunchParams): Promise<{ resu
   let result: RewriteResult = rewriteDebugConfig(config, { ...ctxBase, proxyPort: settings.port || 1, caCertPem: '' });
   let lanInfo: { physicalIos: boolean; lan?: LanOpening; problem?: string } = { physicalIos: false };
   if (result.kind === 'rewrite' || (result.kind === 'skip' && result.needsCa)) {
-    const port = await deps.proxy.start();
+    timer.mark();
+    const port = await deps.proxy.start(); // loads the CA itself: it is ready afterwards
+    timer.mark('proxy');
     const caCertPem = await deps.getCaCertPem();
+    timer.mark('ca');
     if (result.kind === 'rewrite' && physicalIosKind) {
       lanInfo = deps.lan
         ? await prepareLan({ ...deps.lan, classify: async () => 'ios-physical' }, p.deviceId ?? 'ios-device', deps.log)
         : { physicalIos: true, problem: 'LAN mode is not available' };
+      timer.mark('lan');
     }
     let webPacUrl: string | undefined;
     if (result.kind === 'skip' && result.needsCa && deps.webPac) {
@@ -135,6 +144,7 @@ async function prepare(deps: LaunchDeps, p: PrepareLaunchParams): Promise<{ resu
         deps.log(`Flutter Web: PAC server unavailable (${(e as Error)?.message ?? e}), using --proxy-server (no DIRECT fallback)`);
       }
       if (!webPacUrl) deps.log('Flutter Web: no PAC URL, using --proxy-server (no DIRECT fallback)');
+      timer.mark('pac');
     }
     const lanDefinesFile = lanInfo.lan && deps.lanDefinesDir ? newLanDefinesPath(deps.lanDefinesDir) : undefined;
     result = rewriteDebugConfig(config, { ...ctxBase, proxyPort: port, caCertPem, physicalIos: lanInfo.physicalIos, lan: lanInfo.lan, lanDefinesFile, webPacUrl });
@@ -155,6 +165,7 @@ async function prepare(deps: LaunchDeps, p: PrepareLaunchParams): Promise<{ resu
   if (result.kind === 'web') {
     const flags = result.flags;
     deps.log(`[prepareLaunch] Flutter Web device=${result.deviceId} program unchanged, browser proxy ${result.proxyHost}:${result.config[MARKER_KEY]}${flags.some((f) => f.includes('--proxy-pac-url=')) ? ' (PAC, DIRECT fallback)' : ''}`);
+    deps.log(timer.summary());
     return {
       result: { kind: 'rewrite', program: p.program, additionalArgs: (result.config.toolArgs as string[]) ?? [], note: 'Flutter Web: the browser is started with the Flutter Intercept proxy' },
       record: { ...base, program: result.config[ORIGINAL_PROGRAM_KEY], port: result.config[MARKER_KEY], host: result.config[HOST_KEY], lan: false, web: true, webFlags: result.config[WEB_FLAGS_KEY] },
@@ -163,16 +174,20 @@ async function prepare(deps: LaunchDeps, p: PrepareLaunchParams): Promise<{ resu
   if (result.kind !== 'rewrite') return { result: skip('unexpected rewrite result') };
   await writeEntry(result.plan);
   if (result.lanDefines) await writeLanDefines(result.lanDefines.path, result.lanDefines.content);
+  timer.mark('entry');
   const port = result.config[MARKER_KEY] as number;
   deps.log(
     `[prepareLaunch] ${p.deviceKind} device=${p.deviceId ?? '(unknown)'} program ${path.basename(result.plan.program)} -> ${path.relative(p.projectRoot, result.plan.entryPath)} ` +
       `(proxy ${result.lan ? 'LAN' : result.proxyHost}:${port}, sha ${result.plan.sha.slice(0, 12)})`,
   );
+  if (result.grpcUnused) deps.log(GRPC_UNUSED_LOG);
   // Physical Android (or an Android device the plugin couldn't classify): localhost:<port> on the device → host.
   const reverseKinds: DeviceKind[] = ['android-device', 'other'];
   if (result.needsAdbReverse && reverseKinds.includes(p.deviceKind)) {
     await withSoftTimeout(deps.reverses.reverse(port, p.deviceId, { physicalOnly: !p.deviceId }), deps.adbBudgetMs ?? 3000);
+    timer.mark('adb');
   }
+  deps.log(timer.summary());
   return {
     result: {
       kind: 'rewrite',

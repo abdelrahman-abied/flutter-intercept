@@ -1,5 +1,61 @@
 # Changelog
 
+## 0.17.0
+
+### A calmer panel
+
+- **More room for your requests.** The tabs and session controls are one row, the filters another, and warnings share one
+  line (**Show all** opens them in full). In a 480 px high panel with an approval and three warnings, the list starts at
+  93 px instead of 237 px and shows 15 requests instead of 9.
+- **Nothing was removed.** Every control of 0.16.0 is still there; the request's buttons are grouped (rules, resend, copy
+  and generate) and their labels are shorter in small panes.
+- Clearer states, focus and colours in dark, light, high contrast and Android Studio themes, and a layout that works next
+  to your code as well as below it.
+
+### See files and tokens
+
+- **Uploaded forms** show each part: fields, images and files. **SVG** images get a preview and their source, **PDF**
+  files a card.
+- **Open** shows an image or PDF in its viewer, and **Save…** writes any body, or one part of an upload, to a file.
+- **Decode** reads a JWT in an `Authorization` header or in JSON: its claims, and whether it had expired when it was sent.
+  Its signature isn't checked.
+
+### Find requests your app could avoid
+
+- **Issues** in the filter row counts duplicate requests and N+1 (one request per item of a list), with what they cost
+  and the line of code that sends them. **Show requests** lists only those; **Hide** the ones that are on purpose.
+
+### Compare two requests
+
+- **Select for compare**, then **Compare with…** (right-click a row), or **Compare with original** on a resent request,
+  opens both in the diff editor. Secrets are hidden; the diff only says whether they differ.
+
+### Faster
+
+- Busy sessions send the panel far fewer messages once 1000 requests are recorded, and the panel filters the list once per
+  change.
+- Apps without a gRPC package start without the gRPC hook.
+- The log says how long a launch took to prepare, step by step, and when the app's first request came.
+- Launches on the desktop and on iOS simulators no longer wait for `adb`.
+- Measured in docs/PERF-7.md.
+
+### Agents
+
+- `list_requests` takes `issue` (`duplicate`, `n+1` or `any`), `get_status` counts them, and `get_request` takes
+  `compareWith` for a diff of two requests.
+
+- Redaction hides more: secrets in URLs inside headers and JSON values, sign-in codes (`?code=…`), `;jsessionid=…`, JSON
+  inside a JSON string, and named fields in XML, HTML and plain text.
+
+### Fixed
+
+- With two traffic views open, one of them could miss an update of the **Auth** tab.
+- When the debugger doesn't answer a `hot_restart`, the agent is told so after 45 s. Before, it saw only its own client's
+  time-out.
+- The file and line next to **Called from** looked like a link but did nothing. A click now opens the code.
+- Background isolates stay intercepted when another debugger resumes one of them first.
+- Saving an export over a symbolic link replaces the link; it no longer writes to the file behind it.
+
 ## 0.16.0
 
 ### Collections that remember

@@ -152,7 +152,7 @@ export function GrpcMessageDetail({ f, n, start, m, fields }: {
         )}
       </div>
       {m?.error && <div class="msg warn grpc-decode-error">Couldn't decode this message: {m.error}</div>}
-      {mode === 'tree' && tree ? <JsonTree value={tree} fields={m?.via === 'schema' && f.dir === 'receive' ? fields : undefined} />
+      {mode === 'tree' && tree ? <JsonTree value={tree} at={start} fields={m?.via === 'schema' && f.dir === 'receive' ? fields : undefined} />
         : mode === 'text' && m?.json ? <pre class="code">{m.json}</pre>
         : mode === 'hex' && hex ? (
           <>

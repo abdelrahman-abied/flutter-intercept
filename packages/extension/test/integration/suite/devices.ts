@@ -4,7 +4,8 @@
  * Each launch is what F5 does: a Dart-Code launch config with only `deviceId` (no program).
  *
  * Per device:
- *  A. launch: entry + proxy host (emulator → 10.0.2.2, no adb reverse; others → localhost) + SHA define;
+ *  A. launch: entry + proxy host (emulator → 10.0.2.2, no adb reverse; Android phone → localhost + adb reverse;
+ *     others → localhost) + SHA define;
  *     the whole demo batch (Dio, http, HTTPS, gzip, plain http) recorded and printed unchanged.
  *  B. rules (mock / block / response breakpoint resumed with an edited body) + hot restart:
  *     the restarted app's batch prints the changed results → interception survives hot restart.
@@ -488,7 +489,9 @@ export async function runDevicesSuite(): Promise<RunOutcome[]> {
       const sources = await checkSources(a.since, failures);
       if (isAndroid) {
         const list = adbReverseList(dev);
-        if (list.includes(`tcp:${api.proxyHost.port}`)) failures.push(`adb reverse exists for an emulator: ${list.trim()}`);
+        const there = list.includes(`tcp:${api.proxyHost.port}`);
+        if (isEmu && there) failures.push(`adb reverse exists for an emulator: ${list.trim()}`);
+        if (!isEmu && !there) failures.push(`no adb reverse for a phone: ${list.trim() || 'none'}`);
       }
       return { output: evidence(text), mode: `host=${c.flutterInterceptProxyHost} port=${c.flutterInterceptPort} exchanges=${recorded.length} ${sources}` };
     });
@@ -745,6 +748,9 @@ export async function runDevicesSuite(): Promise<RunOutcome[]> {
     const grpcPort = Number(process.env.FI_GRPC_PORT) || (await freePortPair());
     const svc = '/demo.orders.v1.OrderService/';
     const defines = [`--dart-define=GRPC_PORT=${grpcPort}`, `--dart-define=GRPC_TLS_PORT=${grpcPort + 1}`, '--dart-define=COVERAGE=false'];
+    // A phone has no 10.0.2.2: the demo uses localhost, and K2's direct calls reach the Mac through adb reverse.
+    const phone = dg.kind === 'android' && !/^emulator-\d+$/.test(dev);
+    if (phone) defines.push('--dart-define=GRPC_HOST=localhost');
     const waitGrpc = async (s: vscode.DebugSession, from: number, state: CaseCtx['state']) => {
       await waitMarker(s, /DEMO_GRPC done/, 'DEMO_GRPC done', 600_000, state, from);
       await sleep(500);
@@ -759,6 +765,7 @@ export async function runDevicesSuite(): Promise<RunOutcome[]> {
       return;
     }
     try {
+      if (phone) for (const p of [grpcPort, grpcPort + 1]) execFileSync(adbPath(), ['-s', dev, 'reverse', `tcp:${p}`, `tcp:${p}`], { timeout: 10_000, killSignal: 'SIGKILL' });
       // ---- K1: intercepted ----
       const k1: { session?: vscode.DebugSession } = {};
       try {
@@ -848,6 +855,7 @@ export async function runDevicesSuite(): Promise<RunOutcome[]> {
       });
     } finally {
       server.stop();
+      if (phone) for (const p of [grpcPort, grpcPort + 1]) adbReverseRemove(dev, p);
     }
   }
 

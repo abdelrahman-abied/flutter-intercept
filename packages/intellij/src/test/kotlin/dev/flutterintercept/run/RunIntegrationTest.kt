@@ -164,6 +164,45 @@ class RunIntegrationTest : BasePlatformTestCase() {
         )
     }
 
+    /** The app we launched still starts, or runs in the other mode: Flutter's runner refuses our copy but not the original. */
+    fun testARunningAppIsNeverStartedASecondTimeUnintercepted() {
+        val original = config()
+        val executor = DefaultRunExecutor.EXECUTOR_ID
+        val delegate = FakeFlutterRunner()
+        assertTrue(service().canRun(executor, original, delegate))
+        val input = service().describe(env(original), emulator) as LaunchInput.Ready
+        val clone = service().patchedEnvironment(env(original), input, LaunchPlan.Rewrite(input.request.program, emptyList(), null)).runProfile
+        assertTrue(service().canRun(executor, original, delegate))
+
+        delegate.refuse = { it === clone }
+        // Ours takes the launch: the next runner in line is Flutter's, which would start the original next to the app.
+        assertTrue(service().canRun(executor, original, delegate))
+        assertTrue(service().canRun(executor, clone as SdkRunConfig, delegate))
+        val shown = CopyOnWriteArrayList<String>()
+        project.messageBus.connect(testRootDisposable).subscribe(
+            com.intellij.notification.Notifications.TOPIC,
+            object : com.intellij.notification.Notifications {
+                override fun notify(notification: com.intellij.notification.Notification) { shown.add(notification.content) }
+            },
+        )
+        service().launch(env(original), delegate)
+        com.intellij.testFramework.PlatformTestUtil.dispatchAllInvocationEventsInIdeEventQueue()
+        assertEquals(emptyList<Any>(), delegate.executed)
+        assertEquals(listOf("main.dart is already starting or running on this device. Stop it before you start it in another mode."), shown.toList())
+
+        // Refused for every configuration (no Dart SDK, …): not ours either.
+        delegate.refuse = { true }
+        assertFalse(service().canRun(executor, original, delegate))
+    }
+
+    private class FakeFlutterRunner : com.intellij.execution.runners.ProgramRunner<com.intellij.execution.configurations.RunnerSettings> {
+        var refuse: (com.intellij.execution.configurations.RunProfile) -> Boolean = { false }
+        val executed = CopyOnWriteArrayList<com.intellij.execution.configurations.RunProfile>()
+        override fun getRunnerId() = "FakeFlutterRunner"
+        override fun canRun(executorId: String, profile: com.intellij.execution.configurations.RunProfile) = !refuse(profile)
+        override fun execute(environment: ExecutionEnvironment) { executed.add(environment.runProfile) }
+    }
+
     fun testSessionWatcherReportsStartAndEnd() {
         val calls = CopyOnWriteArrayList<String>()
         project.replaceService(InterceptSidecar::class.java, recordingSidecar(calls), testRootDisposable)

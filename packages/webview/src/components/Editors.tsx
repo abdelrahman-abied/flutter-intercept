@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { useApp } from '../context';
 import type { Exchange } from '../protocol';
 import {
@@ -6,13 +6,20 @@ import {
   type DraftValidation, type HeaderRow, type RequestDraft, type ResponseDraft,
 } from '../state';
 import { formatJson } from '../json';
-import { base64ByteLength, type JsonCheck } from '../util';
+import { bearerToken } from '../jwt';
+import { previewOf } from '../preview';
+import { base64ByteLength, bodyByteLength, headerValue, type JsonCheck } from '../util';
 import { Button } from './bits';
+import { BodyPreview, FileActions, type BodyFile } from './BodyPreview';
 import { Icon } from './Icon';
+import { DecodeButton, JwtPanel, useJwt } from './Jwt';
 
 // ---------------------------------------------------------------- headers editor
 
-export function HeadersEditor({ rows, onChange, disabled }: { rows: HeaderRow[]; onChange: (rows: HeaderRow[]) => void; disabled?: boolean }) {
+/** `at` = when the paused request was sent: its `Authorization: Bearer` JWT can then be decoded (CONTRACTS §25.2). */
+export function HeadersEditor({ rows, onChange, disabled, at }: {
+  rows: HeaderRow[]; onChange: (rows: HeaderRow[]) => void; disabled?: boolean; at?: number;
+}) {
   const update = (i: number, patch: Partial<HeaderRow>) => onChange(rows.map((r, k) => (k === i ? { ...r, ...patch } : r)));
   return (
     <div class="headers-editor">
@@ -28,9 +35,21 @@ export function HeadersEditor({ rows, onChange, disabled }: { rows: HeaderRow[];
           </Button>
         </div>
       ))}
+      {at !== undefined && rows.map((r, i) => (r.name.trim().toLowerCase() === 'authorization' ? <HeaderToken key={i} value={r.value} at={at} /> : null))}
       <button type="button" class="link" disabled={disabled} onClick={() => onChange([...rows, { name: '', value: '' }])}>
         + Add header
       </button>
+    </div>
+  );
+}
+
+function HeaderToken({ value, at }: { value: string; at: number }) {
+  const jwt = useJwt(bearerToken(value));
+  if (!jwt) return null;
+  return (
+    <div class="he-token">
+      <span class="muted">authorization is a JSON Web Token</span><DecodeButton jwt={jwt} />
+      {jwt.open && <JwtPanel jwt={jwt.jwt} at={at} />}
     </div>
   );
 }
@@ -109,6 +128,28 @@ export function MethodUrlLine({ draft, disabled, mod, onChange }: {
   );
 }
 
+/**
+ * CONTRACTS §25.2 in the editor: what an editable body looks like as sent now (SVG, multipart). Closed at first, so
+ * typing costs nothing. "Open" / "Save…" act on the body the proxy holds: only offered while it is not edited.
+ */
+function DraftPreview({ ex, draft, file }: { ex: Exchange; draft: RequestDraft | ResponseDraft; file: BodyFile }) {
+  const [open, setOpen] = useState(false);
+  const ct = draft.headers.find((h) => h.name.trim().toLowerCase() === 'content-type')?.value;
+  const body = useMemo(() => ({ text: draft.body, encoding: 'utf8' as const }), [draft.body]);
+  const kind = useMemo(() => previewOf(body, ct), [body, ct]);
+  const edited = draft.body !== ((draft.kind === 'request' ? ex.requestBody : ex.responseBody)?.text ?? '');
+  if (!kind) return null;
+  return (
+    <details class="draft-preview" open={open} onToggle={(e) => setOpen((e.target as HTMLDetailsElement).open)}>
+      <summary>Preview{edited && <span class="muted"> (with your edits)</span>}</summary>
+      {open && (
+        <BodyPreview kind={kind} body={body} contentType={ct} headers={undefined}
+          file={kind.kind === 'multipart' && !edited ? file : undefined} id={ex.id} />
+      )}
+    </details>
+  );
+}
+
 function DraftErrors({ validation }: { validation: DraftValidation }) {
   if (!validation.errors.length) return null;
   return (
@@ -124,14 +165,21 @@ export function PauseEditor({ ex }: { ex: Exchange }) {
   const [confirming, setConfirming] = useState(false);
   // Any further change to the body invalidates a previous "send anyway?" prompt.
   useEffect(() => setConfirming(false), [draft?.body]);
+  const side = ex.state === 'paused-request' ? 'request' : 'response';
+  const original = side === 'request' ? ex.requestBody : ex.responseBody;
+  const originalHeaders = side === 'request' ? ex.requestHeaders : ex.responseHeaders;
+  const contentType = headerValue(originalHeaders, 'content-type');
+  const kind = useMemo(() => previewOf(original, contentType), [ex.id, original?.text, original?.encoding, original?.truncated, contentType]);
   if (!draft) return null;
 
   const set = (patch: Partial<RequestDraft> | Partial<ResponseDraft>) => dispatch({ type: 'patchDraft', id: ex.id, patch });
   const validation = validateDraft(draft);
   const edit = computeEdit(ex, draft);
   const busy = !!state.resolving[ex.id];
-  const original = draft.kind === 'request' ? ex.requestBody : ex.responseBody;
   const bodyEditable = isBodyEditable(original);
+  const file: BodyFile = { id: ex.id, side, url: ex.url, at: ex.startedAt };
+  // The read-only PDF card has its own buttons.
+  const fileButtons = !!original && bodyByteLength(original)! > 0 && !(kind?.kind === 'pdf' && !kind.blocked && !bodyEditable);
   const sendsBody = !!edit && 'body' in edit;
   const jsonBad = validation.json && !validation.json.ok ? validation.json : undefined;
   const canSendEdits = !busy && !!edit && validation.errors.length === 0;
@@ -180,9 +228,12 @@ export function PauseEditor({ ex }: { ex: Exchange }) {
       )}
 
       <h4 class={`section-title${mod('headers')}`}>Headers</h4>
-      <HeadersEditor rows={draft.headers} disabled={busy} onChange={(headers) => set({ headers })} />
+      <HeadersEditor rows={draft.headers} disabled={busy} at={ex.startedAt} onChange={(headers) => set({ headers })} />
 
-      <h4 class={`section-title${mod('body')}`}>Body</h4>
+      <div class="pe-body-head">
+        <h4 class={`section-title${mod('body')}`}>Body</h4>
+        {fileButtons && <FileActions file={file} type={kind?.type} truncated={original!.truncated} what={`the ${side} body, without your edits`} />}
+      </div>
       {bodyEditable ? (
         <BodyEditor label={draft.kind === 'request' ? 'Request body' : 'Response body'} value={draft.body}
           json={validation.json} disabled={busy} rows={8} onInput={(body) => set({ body })} />
@@ -193,6 +244,9 @@ export function PauseEditor({ ex }: { ex: Exchange }) {
             : 'Body was truncated at 5 MB — read-only, and forwarded unchanged (other fields can still be edited).'}
         </div>
       )}
+      {bodyEditable
+        ? <DraftPreview key={ex.id} ex={ex} draft={draft} file={file} />
+        : kind && <BodyPreview kind={kind} body={original!} contentType={contentType} headers={originalHeaders} file={file} id={ex.id} />}
 
       <DraftErrors validation={validation} />
 

@@ -309,6 +309,8 @@ describe('bypass warning (CONTRACTS §14.7)', () => {
       { id: 'bypass:s1:api.example.com', kind: 'bypass', sessionId: 's1', text },
       { id: 'isolate:s1:w', kind: 'background-isolate', text: 'Isolate w is not intercepted.' },
     ] } });
+    expect($$('.warning-text').map((x) => x.textContent)).toEqual([text]); // CONTRACTS §25.1: the first one is readable at once
+    await click(button('Show all (2)'));
     const banners = $$('.warning-banner');
     expect(banners.length).toBe(2);
     const b = banners[0];
@@ -316,7 +318,7 @@ describe('bypass warning (CONTRACTS §14.7)', () => {
     expect(b.querySelector('.warning-icon')).not.toBeNull();
     expect(b.querySelector('.warning-text')!.textContent).toBe(text);
     expect(b.getAttribute('title')).toContain('never reached the proxy');
-    await click(b.querySelector('button')!);
+    await click(b.querySelector('button[title="Dismiss this warning"]')!);
     expect($$('.warning-banner').length).toBe(1);
     expect($('.wk-bypass')).toBeNull();
   });

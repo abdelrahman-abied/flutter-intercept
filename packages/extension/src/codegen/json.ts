@@ -112,31 +112,50 @@ export function isJson(text: string): boolean {
  * literals. Throws on invalid JSON.
  */
 export function prettyJson(text: string): string {
+  return prettyJsonStart(text, Infinity).text;
+}
+
+/**
+ * The first `maxChars` characters of `prettyJson(text)` and the length of all of it. REVIEW-17 #3: deep JSON grows a
+ * thousandfold when it is laid out, so what is not shown is only counted.
+ */
+export function prettyJsonStart(text: string, maxChars: number): { text: string; length: number } {
   parseJsonSample(text); // validate
   const tokens: string[] = [];
   const TOKEN = /\s*("(?:[^"\\]|\\.)*"|[{}[\]:,]|[^\s{}[\]:,"]+)/gy;
   let m: RegExpExecArray | null;
   while ((m = TOKEN.exec(text))) tokens.push(m[1]);
   let out = '';
+  let length = 0;
   let depth = 0;
-  const nl = () => '\n' + '  '.repeat(depth);
+  const add = (s: string) => {
+    if (length < maxChars) out += s;
+    length += s.length;
+  };
+  const nl = () => {
+    if (length < maxChars) out += '\n' + '  '.repeat(depth);
+    length += 1 + 2 * depth;
+  };
   for (let i = 0; i < tokens.length; i++) {
     const t = tokens[i];
     if (t === '{' || t === '[') {
       const close = t === '{' ? '}' : ']';
+      add(t);
       if (tokens[i + 1] === close) {
-        out += t + close;
+        add(close);
         i++;
       } else {
         depth++;
-        out += t + nl();
+        nl();
       }
     } else if (t === '}' || t === ']') {
       depth--;
-      out += nl() + t;
-    } else if (t === ',') out += ',' + nl();
-    else if (t === ':') out += ': ';
-    else out += t;
+      nl();
+      add(t);
+    } else if (t === ',') {
+      add(t);
+      nl();
+    } else add(t === ':' ? ': ' : t);
   }
-  return out;
+  return { text: out.length > maxChars ? out.slice(0, maxChars) : out, length };
 }

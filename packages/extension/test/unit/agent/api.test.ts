@@ -175,6 +175,7 @@ describe('read tools', () => {
       sessions: [{ id: 's1', deviceId: 'emulator-5554', program: '/app/lib/main.dart', mode: 'debug' }],
       pausedCount: 1,
       exchangeCount: 2,
+      trafficIssues: { duplicates: 0, nPlusOne: 0 }, // CONTRACTS §25.8
       agentAccess: 'readWrite',
       networkProfile: { kind: 'none', label: 'No throttling' },
       browserInternalHidden: 0,

@@ -44,10 +44,23 @@ export class ExchangeStore {
 
   /** Oldest first. In-flight exchanges are always included. */
   getExchanges(): Exchange[] {
-    return [...this.store.values()].map((ex) => {
-      if (ex.frames && ex.frames.length > this.maxFrames) this.trimFrames(ex);
-      return snapshot(ex);
-    });
+    return [...this.store.values()].map((ex) => this.shown(ex));
+  }
+
+  /** CONTRACTS §25.6: one exchange as getExchanges() returns it, O(1); undefined when unknown (never seen, evicted, cleared). */
+  getExchange(id: string): Exchange | undefined {
+    const ex = this.store.get(id);
+    return ex && this.shown(ex);
+  }
+
+  /** CONTRACTS §25.6: is this exchange in getExchanges()? O(1), no snapshot. */
+  hasExchange(id: string): boolean {
+    return this.store.has(id);
+  }
+
+  private shown(ex: Exchange): Exchange {
+    if (ex.frames && ex.frames.length > this.maxFrames) this.trimFrames(ex);
+    return snapshot(ex);
   }
 
   /**

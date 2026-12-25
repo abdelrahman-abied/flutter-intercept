@@ -89,9 +89,10 @@ export function invocationMessage(tool: ToolName, input: unknown): string {
     case 'get_status':
       return 'Reading Flutter Intercept status';
     case 'list_requests':
+      if (i.issue) return `Looking for ${i.issue === 'duplicate' ? 'duplicate requests' : i.issue === 'n+1' ? 'N+1 requests' : 'duplicate and N+1 requests'}${i.url || i.method ? ` matching ${m}${plain(i.url)}` : ''}`;
       return i.url || i.method || i.status ? `Listing captured requests matching ${m}${plain(i.url)}${i.status ? ` (${i.status})` : ''}` : 'Listing captured requests';
     case 'get_request':
-      return `Reading request ${plain(i.id)}`;
+      return i.compareWith ? `Comparing request ${plain(i.id)} with ${plain(i.compareWith)}` : `Reading request ${plain(i.id)}`;
     case 'wait_for_request': {
       const secs = Math.round(Math.min(Number(i.timeoutMs ?? 30_000) || 30_000, 120_000) / 1000);
       return `Waiting for ${m}${plain(i.url)}${i.status ? ` → ${i.status}` : ''} (up to ${secs} s)`;

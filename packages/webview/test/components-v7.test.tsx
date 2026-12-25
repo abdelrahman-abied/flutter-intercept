@@ -271,6 +271,8 @@ describe('script rules (CONTRACTS §13.4)', () => {
     ] } } });
     const banner = $('.approval-banner')!;
     expect(banner.getAttribute('aria-label')).toBe('Rules awaiting approval');
+    expect(banner.textContent).toMatch(/^.?1 rule waits for your approval: Auth header — its script file changed outside the editor/);
+    await click(button('Details', banner));
     expect(banner.textContent).toMatch(/^.?1 rule waits for your approval/);
     expect(banner.textContent).toMatch(/script rules whose file content you haven't approved/);
     expect($$('.approval-list li').map((l) => l.textContent)).toEqual(['Auth header — its script file changed outside the editor']);

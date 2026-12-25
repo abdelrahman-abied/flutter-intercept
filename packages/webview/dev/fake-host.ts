@@ -65,10 +65,16 @@
  * (fake file names; passphrase "wrong" answers with a problem). ?v14=0 turns it off.
  * §20.7: a request with only `needsClientCertificate` (automatic passthrough off), `Status.autoPassthrough`; the dev
  * bar's "auto passthrough" toggles it (off forgets the learned hosts, like the proxy; ?autoPassthrough=0 starts off).
+ *
+ * v0.17.0 (CONTRACTS §25): an SVG and a PDF response, an upload (multipart/form-data: text, image, PDF), a cut download,
+ * a login whose JSON holds a JWT, a request with an expired one and its resend, a paused SVG response (?pausedSvg=1),
+ * and a duplicate and an N+1 issue. Their ids are fixed (v17_svg, v17_upload, v17_pdf, v17_cut, v17_login, v17_me,
+ * v17_resent, v17_paused), so a screen opens with ?ui={"selectedId":"v17_svg","detailTab":"response"}. `saveBody` answers
+ * `bodySaved`, `openBody` and `compareExchanges` only log. ?v17=0 turns it off.
  */
 import type {
   GrpcEdit, AuthFlowSummary, Body, ContractSummary, CorsInfo, Frame, GraphqlInfo, Exchange, HostMsg, NetworkProfile, RequestEdit, ResponseEdit,
-  Rule, RuleAction, SendDraft, Status, Timings, ViewMsg,
+  Rule, RuleAction, SendDraft, Status, Timings, TrafficIssue, ViewMsg,
 } from '../src/protocol';
 import type { MutateOp, SourceInfo, StackFrame } from '@flutter-intercept/proxy/types';
 import { applyOps } from '@flutter-intercept/proxy/jsonpath';
@@ -98,6 +104,7 @@ const PNG_16PX = 'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAABlklEQVR42g3LQQ
 
 let seq = 0;
 let exchanges: Exchange[] = [];
+let trafficIssues: TrafficIssue[] = [];
 let status: Status = { proxyRunning: true, port: 8899, interceptEnabled: true, sessions: 1 };
 // CONTRACTS §12.1: shared rules from the (fake) committed file run first.
 const FAKE_FILES: Record<string, string> = {
@@ -275,6 +282,7 @@ function onViewMsg(msg: ViewMsg) {
       sendContracts(exchanges);
       send({ type: 'recordings', recordings });
       send({ type: 'authFlows', flows: authFlows });
+      send({ type: 'trafficIssues', issues: trafficIssues });
       break;
     case 'resume': {
       const g = grpcPaused.get(msg.id);
@@ -320,6 +328,7 @@ function onViewMsg(msg: ViewMsg) {
       // In-flight exchanges stay (like the proxy); the host follows 'cleared' with a fresh snapshot.
       exchanges = exchanges.filter((e) => e.state === 'pending' || paused.has(e.id));
       authFlows = [];
+      trafficIssues = [];
       send({ type: 'cleared' });
       send({ type: 'snapshot', exchanges, rules, status });
       sendContracts(exchanges);
@@ -405,6 +414,23 @@ function onViewMsg(msg: ViewMsg) {
     case 'generateModel':
     case 'generateFixture':
       console.info(`[fake-host] would open untitled editors: ${msg.type} for ${msg.id}`);
+      break;
+    // ---------------------------------------------------------------- CONTRACTS §25.9
+    case 'saveBody': {
+      const ex = find(msg.id);
+      const body = msg.side === 'request' ? ex?.requestBody : ex?.responseBody;
+      if (!ex || !body) { send({ type: 'error', message: 'That body is no longer available.' }); break; }
+      const last = new URL(ex.url).pathname.split('/').pop() || 'body';
+      send({ type: 'bodySaved', name: msg.part !== undefined ? `${last}_part${msg.part + 1}` : last });
+      break;
+    }
+    case 'openBody':
+      if (!find(msg.id)) send({ type: 'error', message: 'That body is no longer available.' });
+      else console.info(`[fake-host] would open a copy of the ${msg.side} body of ${msg.id}${msg.part !== undefined ? `, part ${msg.part + 1}` : ''}`);
+      break;
+    case 'compareExchanges':
+      if (!find(msg.a) || !find(msg.b)) send({ type: 'error', message: 'One of the two requests is no longer listed.' });
+      else console.info(`[fake-host] would open vscode.diff: ${find(msg.a)!.url} ↔ ${find(msg.b)!.url}`);
       break;
     // ---------------------------------------------------------------- CONTRACTS §12.7
     case 'shareRule': {
@@ -1712,3 +1738,122 @@ function pausedGrpcCall() {
   });
 }
 if (params.get('grpc') !== '0') setTimeout(pausedGrpcCall, 50);
+
+// ---------------------------------------------------------------- v0.17.0 (CONTRACTS §25)
+
+const LOGO_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -14 120 84" width="200" height="140">
+  <rect x="6" y="10" width="60" height="52" rx="8" fill="none" stroke="#1565c0" stroke-width="5"/>
+  <path d="M22 10V6a14 14 0 0 1 28 0v4" fill="none" stroke="#1565c0" stroke-width="5"/>
+  <circle cx="92" cy="36" r="20" fill="#ffb300"/>
+  <path d="M82 36l7 7 13-14" fill="none" stroke="#111" stroke-width="4"/>
+</svg>
+`;
+
+/** A one-page PDF with a line of text (plain ASCII; viewers rebuild the missing table). */
+const samplePdf = (text: string) => `%PDF-1.4
+1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj
+2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj
+3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 120]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>endobj
+4 0 obj<</Length ${text.length + 32}>>stream
+BT /F1 18 Tf 24 60 Td (${text}) Tj ET
+endstream endobj
+5 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj
+trailer<</Root 1 0 R>>
+%%EOF
+`;
+
+/** A made-up token: the signature is the word "sample". */
+function sampleJwt(claims: Record<string, unknown>): string {
+  const part = (v: unknown) => btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(v)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  return `${part({ alg: 'HS256', typ: 'JWT' })}.${part(claims)}.c2FtcGxl`;
+}
+
+function multipartBody(boundary: string, parts: { head: string; bytes: string }[]): Body {
+  const bin = parts.map((p) => `--${boundary}\r\n${p.head}\r\n\r\n${p.bytes}\r\n`).join('') + `--${boundary}--\r\n`;
+  return { text: btoa(bin), encoding: 'base64' };
+}
+
+function startV17() {
+  if (params.get('v17') === '0') return;
+  const API = 'https://api.shop.example.com/v1';
+  const now = Date.now();
+  const sec = Math.floor(now / 1000);
+  const add = (id: string, agoMs: number, over: Partial<Exchange>): Exchange => {
+    const ex: Exchange = {
+      id, startedAt: now - agoMs, method: 'GET', url: `${API}/`, requestHeaders: { ...UA }, state: 'completed', status: 200, durationMs: 84,
+      responseHeaders: JSON_RES, timings: { requestMs: 1, reused: true, sendMs: 1, waitMs: 70, receiveMs: 12 }, ...over,
+    };
+    record(ex, true);
+    send({ type: 'exchange', exchange: ex });
+    return ex;
+  };
+  const src = (fn: string, path: string, line: number): SourceInfo => fakeSource({ http: 'dio', chain: [[fn, path, line], ['_HomePageState.build', 'ui/home_page.dart', 71]] });
+
+  add('v17_svg', 9000, {
+    url: 'https://cdn.shop.example.com/brand/logo.svg', responseHeaders: { 'content-type': 'image/svg+xml', 'cache-control': 'max-age=86400' },
+    responseBody: { text: LOGO_SVG, encoding: 'utf8' },
+  });
+  add('v17_pdf', 8800, {
+    url: `${API}/invoices/2026-1042`, requestHeaders: { ...UA, ...AUTH },
+    responseHeaders: { 'content-type': 'application/pdf', 'content-disposition': 'attachment; filename="Invoice 2026-1042.pdf"' },
+    responseBody: { text: btoa(samplePdf('Invoice 2026-1042')), encoding: 'base64' },
+  });
+  add('v17_cut', 8600, {
+    url: 'https://cdn.shop.example.com/img/hero.png', responseHeaders: { 'content-type': 'image/png' },
+    responseBody: { text: PNG_16PX, encoding: 'base64', truncated: true },
+  });
+  const boundary = 'dio-boundary-1764';
+  add('v17_upload', 8400, {
+    method: 'POST', url: `${API}/reviews`, status: 201, source: src('ReviewsApi.post', 'data/reviews_api.dart', 58),
+    requestHeaders: { ...UA, ...AUTH, 'content-type': `multipart/form-data; boundary=${boundary}` },
+    requestBody: multipartBody(boundary, [
+      { head: 'content-disposition: form-data; name="review"\r\ncontent-type: application/json; charset=utf-8', bytes: '{"stars": 5, "text": "Fits well, quick delivery"}' },
+      { head: 'content-disposition: form-data; name="photo"; filename="on the desk.png"\r\ncontent-type: image/png', bytes: atob(PNG_16PX) },
+      { head: 'content-disposition: form-data; name="receipt"; filename="receipt.pdf"\r\ncontent-type: application/pdf', bytes: samplePdf('Receipt 77') },
+      { head: 'content-disposition: form-data; name="video"; filename=""\r\ncontent-type: application/octet-stream', bytes: '' },
+    ]),
+    responseBody: json({ id: 'r_310', state: 'published' }),
+  });
+  const claims = { iss: 'https://auth.shop.example.com', sub: '42', name: 'Ada Lovelace', scope: 'shop:read shop:write' };
+  add('v17_login', 8000, {
+    method: 'POST', url: `${API}/auth/login`, requestHeaders: { ...UA, 'content-type': 'application/json' }, requestBody: json({ user: 'ada', password: 'sample' }),
+    responseBody: json({ accessToken: sampleJwt({ ...claims, iat: sec - 8, exp: sec + 3592 }), refreshToken: 'opaque-sample', user: { id: 42, name: 'Ada Lovelace' } }),
+  });
+  const expired = { ...UA, authorization: `Bearer ${sampleJwt({ ...claims, iat: sec - 3800, nbf: sec - 3800, exp: sec - 200 })}` };
+  add('v17_me', 7000, { url: `${API}/me`, requestHeaders: expired, status: 401, responseBody: json({ error: 'token_expired' }), source: src('AuthService.me', 'auth/auth_service.dart', 62) });
+  add('v17_resent', 5000, { url: `${API}/me`, requestHeaders: { ...UA, ...AUTH }, responseBody: json({ id: 42, name: 'Ada Lovelace' }), initiator: 'editor', resentFrom: 'v17_me' });
+
+  // Three identical requests at once, and one request per product of a list.
+  const settings = [0, 1, 2].map((i) => add(`v17_dup${i}`, 4600 - i * 40, {
+    url: `${API}/settings`, durationMs: 210 + i * 15, responseBody: json({ theme: 'dark', currency: 'EUR' }), source: src('SettingsApi.load', 'data/settings_api.dart', 14),
+  }));
+  const stock = Array.from({ length: 12 }, (_, i) => add(`v17_n${i}`, 4000 - i * 55, {
+    url: `${API}/products/${200 + i}/stock`, durationMs: 95 + i * 4, responseBody: json({ productId: 200 + i, left: i * 3 }), source: src('StockApi.byProduct', 'data/stock_api.dart', 27),
+  }));
+  const issue = (id: string, kind: TrafficIssue['kind'], route: string, list: Exchange[]): TrafficIssue => {
+    const frame = list[0].source!.frames[list[0].source!.appFrame!];
+    return {
+      id, kind, method: 'GET', host: 'api.shop.example.com', route, count: list.length, ids: list.map((e) => e.id),
+      windowMs: list[list.length - 1].startedAt - list[0].startedAt,
+      extraMs: list.slice(1).reduce((n, e) => n + e.durationMs!, 0), extraBytes: list.slice(1).reduce((n, e) => n + e.responseBody!.text.length, 0),
+      source: { exchangeId: list[0].id, frame: list[0].source!.appFrame!, fn: frame.fn, location: `${frame.uri}:${frame.line}:${frame.column}` },
+    };
+  };
+  trafficIssues = [
+    issue('iss_stock', 'n+1', '/v1/products/{id}/stock', stock),
+    issue('iss_settings', 'duplicate', '/v1/settings', settings),
+  ];
+  send({ type: 'trafficIssues', issues: trafficIssues });
+
+  if (params.get('pausedSvg') === '1') {
+    const ex = add('v17_paused', 100, {
+      url: 'https://cdn.shop.example.com/brand/badge.svg', state: 'pending', durationMs: undefined,
+      responseHeaders: { 'content-type': 'image/svg+xml' }, responseBody: { text: LOGO_SVG, encoding: 'utf8' },
+    });
+    pause(ex, 'response', {}, (edit) => {
+      const body = edit && 'body' in edit && edit.body !== undefined ? { responseBody: { text: edit.body, encoding: 'utf8' as const } } : {};
+      update(find(ex.id)!, { ...body, state: 'completed', durationMs: Date.now() - ex.startedAt, pausedAt: undefined, pauseDeadline: undefined });
+    });
+  }
+}
+setTimeout(startV17, 0);

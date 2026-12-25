@@ -1,9 +1,10 @@
 // Exchange actions shared by the detail pane and the traffic list's context menu.
 import { useApp } from '../context';
+import { clipName } from '../collections';
 import { contentClassOf } from '../filter';
 import type { Exchange, Rule, RuleAction, SnippetFormat } from '../protocol';
 import type { MutateOp } from '@flutter-intercept/proxy/types';
-import { canResend, describeMutateOp, grpcUnsendable, resendRequest, SNIPPET_LABEL, snippetFormatsFor, unsendableBody } from '../state';
+import { canResend, describeMutateOp, findExchange, grpcUnsendable, resendRequest, SNIPPET_LABEL, snippetFormatsFor, unsendableBody } from '../state';
 import { corsRuleFor, isNative, NATIVE_READ_ONLY, routeGlob } from '../coverage';
 import { newId, splitUrl } from '../util';
 import { isTunnel, TUNNEL_NO_ACTION } from '../connection';
@@ -39,6 +40,8 @@ export interface ExchangeActions {
   addCorsRule: (credentials: boolean) => void;
   /** CONTRACTS §12.3 preset: the next `count` requests to `url` get 401 token_expired, then pass through. */
   expireToken: (url: string, count: number) => void;
+  /** CONTRACTS §25.5: diff a resent request with the one it came from; absent when that one is no longer listed. */
+  compareWithOriginal?: () => void;
 }
 
 const WS_NO_MOCK = 'Mock rules don\'t apply to WebSocket upgrades — block it or add a fault instead';
@@ -96,6 +99,11 @@ export function generateFixtureDisabled(ex: Exchange): string | undefined {
 export function routeLabel(ex: Pick<Exchange, 'method' | 'url'>): string {
   return `${ex.method} ${splitUrl(ex.url).path.split('?')[0] || '/'}`;
 }
+
+/** The same for a menu or a chip: "GET /v1/me", clipped. */
+export const shortRouteLabel = (ex: Pick<Exchange, 'method' | 'url'>): string => clipName(routeLabel(ex), 48);
+
+const COMPARE_OFF = 'This connection was passed through without decryption: there is no request to compare';
 
 export function useExchangeActions(ex: Exchange): ExchangeActions {
   const { state, dispatch, post } = useApp();
@@ -191,6 +199,24 @@ export function useExchangeActions(ex: Exchange): ExchangeActions {
     const why = off.rules ?? (k === 'script' ? off.script : undefined);
     return { label: TEMPLATE_LABEL[k], onSelect: () => newRule(k), ...(why ? { disabled: true, title: why } : { title: TEMPLATE_TITLE[k] }) };
   });
+  // CONTRACTS §25.5: the older one is the left side of the diff.
+  const compare = (a: string, b: string) => post({ type: 'compareExchanges', a, b });
+  const original = ex.resentFrom && !isTunnel(ex) ? findExchange(state, ex.resentFrom) : undefined;
+  const compareWithOriginal = original && (() => compare(original.id, ex.id));
+  const picked = state.compareId ? findExchange(state, state.compareId) : undefined;
+  const compareOff = isTunnel(ex) ? COMPARE_OFF : undefined;
+  const compareItems: MenuItem[] = [
+    ...(picked && picked.id !== ex.id ? [{
+      label: `Compare with “${shortRouteLabel(picked)}”`, disabled: !!compareOff, title: compareOff ?? 'Open both in the editor\'s diff (secrets are redacted)',
+      onSelect: () => { compare(picked.id, ex.id); dispatch({ type: 'selectForCompare' }); },
+    }] : []),
+    ...(picked?.id !== ex.id ? [{
+      label: 'Select for compare', disabled: !!compareOff, title: compareOff ?? 'Then choose “Compare with …” in the menu of another request',
+      onSelect: () => dispatch({ type: 'selectForCompare', id: ex.id }),
+    }] : []),
+    ...(picked ? [{ label: 'Cancel compare', title: `Forget ${shortRouteLabel(picked)}`, onSelect: () => dispatch({ type: 'selectForCompare' }) }] : []),
+    ...(compareWithOriginal ? [{ label: 'Compare with original', title: 'Open this request and the one it was resent from in the editor\'s diff', onSelect: compareWithOriginal }] : []),
+  ];
   const menuItems: MenuItem[] = [
     ...copyItems,
     { label: 'Resend', onSelect: resend, disabled: !!resendDisabled, title: resendDisabled, separatorBefore: true },
@@ -200,12 +226,14 @@ export function useExchangeActions(ex: Exchange): ExchangeActions {
     { label: 'Block this', onSelect: () => createRule('block'), disabled: !!off.block, title: off.block },
     { label: 'Break on this', onSelect: () => createRule('breakpoint'), disabled: !!off.breakpoint, title: off.breakpoint },
     ...ruleItems,
+    { ...compareItems[0], separatorBefore: true },
+    ...compareItems.slice(1),
     { ...generateItems[0], separatorBefore: true },
     generateItems[1],
   ];
   return {
     copy, resend, editAndResend, openSource, createRule, mutateField, pickModel, openViolation, generateModel, generateFixture,
-    copyItems, generateItems, menuItems, resendDisabled, off, addCorsRule, expireToken, newRule, ruleItems,
+    copyItems, generateItems, menuItems, resendDisabled, off, addCorsRule, expireToken, newRule, ruleItems, compareWithOriginal,
   };
 }
 

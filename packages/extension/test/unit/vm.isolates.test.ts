@@ -298,6 +298,39 @@ describe('background-isolate installer (CONTRACTS §13.3)', () => {
     expect(logs.some((l) => /closing the isolate-install connection/.test(l))).toBe(true);
   });
 
+  // Android Studio / IntelliJ: the IDE's debugger calls `resume`, which DDS obeys without waiting for our approval.
+  it('an isolate another client resumed first (code 106): keeps the connection, later isolates are still intercepted', async () => {
+    const { t } = dds({ names: { 'isolates/5': 'demo_worker' }, mainPaused: true });
+    let mainPaused = true;
+    const getIsolate = t.handlers.get('getIsolate')!;
+    t.on('getIsolate', async (p) => (p.isolateId === 'isolates/1' && !mainPaused ? { type: 'Isolate', id: 'isolates/1', name: 'main', pauseEvent: { kind: 'Resume' } } : getIsolate(p)));
+    t.on('readyToResume', (p) => {
+      if (p.isolateId !== 'isolates/1') return { type: 'Success' };
+      mainPaused = false; // resumed by the IDE meanwhile
+      return Object.assign(new Error('Isolate must be paused'), { code: 106 });
+    });
+    const { inst, logs } = installer();
+    expect(await inst.start(t)).toBe(true);
+    await inst.status('isolates/1');
+    await settle();
+    expect(t.closed).toBe(false);
+    expect(inst.active).toBe(true);
+    t.emit({ kind: 'pause-start', isolateId: 'isolates/5', name: 'demo_worker' });
+    expect(await inst.status('isolates/5')).toBe('installed');
+    expect(logs.some((l) => /closing the isolate-install connection/.test(l))).toBe(false);
+  });
+
+  it('code 106 but the isolate is still paused at start: closes the connection, so nothing stays paused', async () => {
+    const { t } = dds({ mainPaused: true });
+    t.on('readyToResume', () => Object.assign(new Error('Isolate must be paused'), { code: 106 }));
+    const { inst, logs } = installer();
+    await inst.start(t);
+    await inst.status('isolates/1');
+    await settle();
+    expect(t.closed).toBe(true);
+    expect(logs.some((l) => /still paused.*closing the isolate-install connection/.test(l))).toBe(true);
+  });
+
   it('a Collected sentinel from readyToResume (isolate gone) is fine', async () => {
     const { t } = dds({ names: { 'isolates/5': 'w' } });
     t.on('readyToResume', () => ({ type: 'Sentinel', kind: 'Collected' }));

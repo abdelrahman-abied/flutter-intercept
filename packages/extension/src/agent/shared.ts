@@ -30,6 +30,12 @@ export const MAX_FRAME_RESULT_CHARS = 200_000;
 export const GRPC_MESSAGES_PER_DIR = 20;
 export const MAX_GRPC_MESSAGES_JSON = 64 * 1024;
 
+/** CONTRACTS §25.8: get_request `compareWith` — the whole diff in bytes. */
+export const MAX_COMPARE_BYTES = 16 * 1024;
+/** CONTRACTS §25.8: list_requests `issue` — issues in one answer, and request ids per issue. */
+export const MAX_ISSUES = 50;
+export const MAX_ISSUE_IDS = 20;
+
 export type Frame = NonNullable<Exchange['frames']>[number];
 
 /** True when `path` selects something BELOW a sensitive key (a redacted field), e.g. `$.session.id`. */
@@ -74,6 +80,9 @@ export interface AgentApiDeps {
     readonly running: boolean;
     readonly port: number | undefined;
     getExchanges(): Exchange[];
+    /** CONTRACTS §25.6: one exchange / is it recorded, O(1). Optional: older builds search getExchanges(). */
+    getExchange?(id: string): Exchange | undefined;
+    hasExchange?(id: string): boolean;
     getRules(): Rule[];
     resume(id: string, edit?: RequestEdit | ResponseEdit | GrpcEdit): void;
     abort(id: string): void;
@@ -245,14 +254,14 @@ export function statusMatches(e: Exchange, s: StatusFilter): boolean {
  * an agent recover the redacted value through `matchedRuleId`. Returns the parameter name, or undefined.
  */
 export function sensitiveQueryProbe(pattern: string): string | undefined {
-  for (const m of pattern.matchAll(/(?:^|[?&*])([^?&=*#/]+)=([^&#]*)/g)) {
+  for (const m of pattern.matchAll(/(?:^|[?&*;])([^?&=*#/;]+)=([^&#;]*)/g)) {
     let key = m[1];
     try {
       key = decodeURIComponent(key.replace(/\+/g, ' '));
     } catch {
       // keep raw
     }
-    if (isSensitiveField(key) && m[2] !== '' && !m[2].startsWith('*')) return key;
+    if ((isSensitiveField(key) || /^code$/i.test(key)) && m[2] !== '' && !m[2].startsWith('*')) return key;
   }
   return undefined;
 }

@@ -19,6 +19,7 @@ import { LearnedBanner } from './Certificates';
 import { expireTokenError, expireTokenLabel } from '../scenarios';
 import { PauseEditor } from './Editors';
 import { Icon } from './Icon';
+import type { BodyFile } from './BodyPreview';
 import { BodyView, HeadersTable, type TreeFieldActions } from './Viewers';
 import { ADDED_PHASES, hasTimings, PHASE_LABEL, PHASE_TITLE, phaseClass, phaseRows } from '../timing';
 import { scriptErrorLine } from '../scripts';
@@ -30,6 +31,21 @@ const PAUSE_TEXT = {
   'paused-request': 'Paused before the request reaches the server. Edit it and resume, or abort.',
   'paused-response': 'Paused before the app receives the response. Edit it and resume, or abort.',
 } as const;
+
+/** A label that a narrow pane shortens to `short`; `rest` stays in the accessible name (CONTRACTS §25.1). */
+function Label({ short, rest }: { short: string; rest: string }) {
+  return <span class="label">{short}<span class="opt">{rest}</span></span>;
+}
+
+/** The URL with its origin muted: what differs between requests is the path. */
+function UrlText({ url }: { url: string }) {
+  const at = /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*/i.exec(url)?.[0].length ?? 0;
+  return (
+    <span class="url" title={url}>
+      <span class="u-origin">{url.slice(0, at)}</span><span class="u-path">{url.slice(at)}</span>
+    </span>
+  );
+}
 
 export function DetailPane({ ex, paneRef }: { ex: Exchange; paneRef?: Ref<HTMLElement> }) {
   const { state, dispatch, post } = useApp();
@@ -76,7 +92,7 @@ export function DetailPane({ ex, paneRef }: { ex: Exchange; paneRef?: Ref<HTMLEl
         <div class="detail-title">
           <span class="method">{ex.method}</span>
           <StatusText ex={ex} />
-          <span class="url" title={ex.url}>{ex.url}</span>
+          <UrlText url={ex.url} />
           <StateBadge ex={ex} gaveUp={gaveUp} />
           <CoverageBadges ex={ex} />
           {ex.clientCertificate && (
@@ -87,42 +103,7 @@ export function DetailPane({ ex, paneRef }: { ex: Exchange; paneRef?: Ref<HTMLEl
             <Icon name="close" />
           </Button>
         </div>
-        <div class="detail-actions">
-          <Button onClick={() => create('mock')} disabled={!!actions.off.mock}
-            title={actions.off.mock ?? (grpc
-              ? 'Create a gRPC mock from this call (its response messages and status become the mock)'
-              : 'Create a mock rule from this exchange (the response becomes the mock)')}>Mock this</Button>
-          <Button onClick={() => create('block')} disabled={!!actions.off.block}
-            title={actions.off.block ?? 'Create a rule that blocks requests like this one'}>Block this</Button>
-          <Button onClick={() => create('breakpoint')} disabled={!!actions.off.breakpoint}
-            title={actions.off.breakpoint ?? (grpc
-              ? 'Create a breakpoint rule for this method: each message pauses, and the end of the call (status and trailers)'
-              : 'Create a breakpoint rule that pauses requests like this one')}>Break on this</Button>
-          <MenuButton label="More rules" title={actions.off.rules ?? 'Rewrite, script or map remote rule for this route (opens in the rule editor)'}
-            items={actions.ruleItems} disabled={!!actions.off.rules}>
-            More rules… <Icon name="chevronDown" />
-          </MenuButton>
-          <Button onClick={() => setExpiring(!expiring)} pressed={expiring} disabled={!!actions.off.expire}
-            title={actions.off.expire ?? 'Make the next request(s) like this one get 401 token_expired — test how the app refreshes its token'}>
-            Expire token…
-          </Button>
-          <span class="sep" aria-hidden="true" />
-          <MenuButton label="Copy request as" title={actions.off.copy ?? (grpc ? 'Copy this call as a grpcurl command' : 'Copy this request as code (cURL, Dart http, Dio)')} items={actions.copyItems}
-            disabled={!!actions.off.copy}>
-            <Icon name="copy" /> Copy as… <Icon name="chevronDown" />
-          </MenuButton>
-          <Button onClick={actions.resend} disabled={!!actions.resendDisabled}
-            title={actions.resendDisabled ?? 'Send this request again through the proxy, unchanged'}>
-            Resend
-          </Button>
-          <Button onClick={actions.editAndResend} disabled={!!actions.off.edit}
-            title={actions.off.edit ?? 'Edit method, URL, headers or body, then send it through the proxy'}>
-            <Icon name="edit" /> Edit and resend
-          </Button>
-          <MenuButton label="Generate" title={tunnel || grpc ? actions.off.generate : 'Generate a Dart model or a test fixture from this exchange'}
-            items={actions.generateItems} disabled={tunnel || grpc}>
-            Generate… <Icon name="chevronDown" />
-          </MenuButton>
+        <div class="detail-meta">
           <span class="detail-facts">
             {formatTime(ex.startedAt)}
             {ex.durationMs !== undefined && ` · ${formatDuration(ex.durationMs)}`}
@@ -167,13 +148,59 @@ export function DetailPane({ ex, paneRef }: { ex: Exchange; paneRef?: Ref<HTMLEl
               </>
             )}
           </span>
+          {actions.compareWithOriginal && (
+            <button type="button" class="link" onClick={actions.compareWithOriginal}
+              title="Open this request and the one it was resent from side by side in the editor (secrets are redacted)">
+              Compare with original
+            </button>
+          )}
+          {ex.source && <SourceSection ex={ex} onOpen={actions.openSource} />}
+        </div>
+        <div class="detail-actions">
+          <span class="act-group">
+            <Button onClick={() => create('mock')} disabled={!!actions.off.mock}
+              title={actions.off.mock ?? (grpc
+                ? 'Create a gRPC mock from this call (its response messages and status become the mock)'
+                : 'Create a mock rule from this exchange (the response becomes the mock)')}><Label short="Mock" rest=" this" /></Button>
+            <Button onClick={() => create('block')} disabled={!!actions.off.block}
+              title={actions.off.block ?? 'Create a rule that blocks requests like this one'}><Label short="Block" rest=" this" /></Button>
+            <Button onClick={() => create('breakpoint')} disabled={!!actions.off.breakpoint}
+              title={actions.off.breakpoint ?? (grpc
+                ? 'Create a breakpoint rule for this method: each message pauses, and the end of the call (status and trailers)'
+                : 'Create a breakpoint rule that pauses requests like this one')}><Label short="Break" rest=" on this" /></Button>
+            <MenuButton label="More rules" title={actions.off.rules ?? 'Rewrite, script or map remote rule for this route (opens in the rule editor)'}
+              items={actions.ruleItems} disabled={!!actions.off.rules}>
+              <Label short="More" rest=" rules…" /> <Icon name="chevronDown" />
+            </MenuButton>
+          </span>
+          <span class="act-group">
+            <Button onClick={actions.resend} disabled={!!actions.resendDisabled}
+              title={actions.resendDisabled ?? 'Send this request again through the proxy, unchanged'}>
+              Resend
+            </Button>
+            <Button onClick={actions.editAndResend} disabled={!!actions.off.edit}
+              title={actions.off.edit ?? 'Edit method, URL, headers or body, then send it through the proxy'}>
+              <Icon name="edit" /> <Label short="Edit" rest=" and resend" />
+            </Button>
+          </span>
+          <Button onClick={() => setExpiring(!expiring)} pressed={expiring} disabled={!!actions.off.expire}
+            title={actions.off.expire ?? 'Make the next request(s) like this one get 401 token_expired — test how the app refreshes its token'}>
+            <Label short="Expire" rest=" token…" />
+          </Button>
+          <MenuButton label="Copy request as" title={actions.off.copy ?? (grpc ? 'Copy this call as a grpcurl command' : 'Copy this request as code (cURL, Dart http, Dio)')} items={actions.copyItems}
+            disabled={!!actions.off.copy}>
+            <Icon name="copy" /> <Label short="Copy" rest=" as…" /> <Icon name="chevronDown" />
+          </MenuButton>
+          <MenuButton label="Generate" title={tunnel || grpc ? actions.off.generate : 'Generate a Dart model or a test fixture from this exchange'}
+            items={actions.generateItems} disabled={tunnel || grpc}>
+            <Label short="Generate" rest="…" /> <Icon name="chevronDown" />
+          </MenuButton>
         </div>
         {expiring && !actions.off.expire && (
           <ExpireTokenForm key={ex.id} url={ex.url} onCancel={() => setExpiring(false)}
             onSubmit={(url, count) => { setExpiring(false); actions.expireToken(url, count); }} />
         )}
         {grpc && <GrpcStatusSection ex={ex} />}
-        {ex.source && <SourceSection ex={ex} onOpen={actions.openSource} />}
         {isNative(ex) && (
           <div class="msg info native-note" role="note">
             <span class="badge mini native-badge">native</span> {NATIVE_READ_ONLY}
@@ -427,13 +454,15 @@ export function ScriptLog({ ex }: { ex: Exchange }) {
   );
 }
 
+const bodyFile = (ex: Exchange, side: BodyFile['side']): BodyFile => ({ id: ex.id, side, url: ex.url, at: ex.startedAt });
+
 function RequestTab({ ex }: { ex: Exchange }) {
   if (ex.state === 'paused-request') return grpcPaused(ex) ? <GrpcPauseEditor ex={ex} /> : <PauseEditor key={ex.id + ex.state} ex={ex} />;
   if (isGrpc(ex)) {
     return (
       <>
         <h4 class="section-title">Headers <span class="muted">(metadata)</span></h4>
-        <HeadersTable headers={ex.requestHeaders} />
+        <HeadersTable headers={ex.requestHeaders} at={ex.startedAt} />
         <GrpcMessagesHint ex={ex} dir="send" />
         {isGrpcWeb(ex) && <GrpcWebBody ex={ex} dir="send" />}
       </>
@@ -442,9 +471,9 @@ function RequestTab({ ex }: { ex: Exchange }) {
   return (
     <>
       <h4 class="section-title">Headers</h4>
-      <HeadersTable headers={ex.requestHeaders} />
+      <HeadersTable headers={ex.requestHeaders} at={ex.startedAt} />
       <h4 class="section-title">Body</h4>
-      <BodyView body={ex.requestBody} headers={ex.requestHeaders} />
+      <BodyView body={ex.requestBody} headers={ex.requestHeaders} file={bodyFile(ex, 'request')} />
     </>
   );
 }
@@ -481,7 +510,7 @@ function ResponseTab({ ex, actions }: { ex: Exchange; actions: ExchangeActions }
       <h4 class="section-title">Headers</h4>
       <HeadersTable headers={ex.responseHeaders} />
       <h4 class="section-title">Body</h4>
-      <BodyView body={ex.responseBody} headers={ex.responseHeaders} fields={fields} />
+      <BodyView body={ex.responseBody} headers={ex.responseHeaders} fields={fields} file={bodyFile(ex, 'response')} />
       <TrailersSection trailers={ex.responseTrailers} />
     </>
   );
@@ -542,7 +571,7 @@ function GrpcWebBody({ ex, dir }: { ex: Exchange; dir: 'send' | 'receive' }) {
         {trailer ? ' + the trailer frame (status and trailers, shown above)' : ''}
         {ex.grpc?.web === 'text' ? ' — sent as base64 text (grpc-web-text)' : ''}. Each message is in the Messages tab.
       </div>
-      {body && <BodyView body={body} headers={headers} />}
+      {body && <BodyView body={body} headers={headers} file={bodyFile(ex, dir === 'send' ? 'request' : 'response')} />}
     </details>
   );
 }
@@ -672,13 +701,15 @@ export function SourceSection({ ex, onOpen }: { ex: Exchange; onOpen: (frame?: n
   const src = ex.source!;
   const app = src.appFrame !== undefined ? src.frames[src.appFrame] : undefined;
   return (
-    <div class="source" aria-label="Request source">
+    <div class={`source${expanded ? ' expanded' : ''}`} aria-label="Request source">
       <div class="source-line">
         <span class="muted">Called from</span>
         {app ? (
           <>
             <code class="source-fn" title={fullFrameLocation(app)}>{app.fn || '<anonymous>'}</code>
-            <span class="source-loc" title={fullFrameLocation(app)}>{shortFrameLocation(app)}</span>
+            <button type="button" class="link source-loc" title={`Open ${fullFrameLocation(app)} in the editor`} onClick={() => onOpen(src.appFrame)}>
+              {shortFrameLocation(app)}
+            </button>
             <Button onClick={() => onOpen(src.appFrame)} title={`Open ${fullFrameLocation(app)} in the editor`}>Open source</Button>
           </>
         ) : (

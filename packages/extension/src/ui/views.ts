@@ -3,6 +3,7 @@
  * controller.ts). Pure: no vscode.
  */
 import type { Exchange, Rule, RuleAction } from '@flutter-intercept/proxy';
+import { redactUrl } from '../agent/redact';
 import { fixtureApiFor, FINAL_STATES } from '../agent/samples';
 import { toGrpcurl, type GrpcurlOptions } from '../codegen/grpcurl';
 import { toSnippet } from '../codegen/snippets';
@@ -61,6 +62,22 @@ export function sharedRulesStatus(s: SharedRulesState | undefined): Status['shar
   if (!s) return undefined;
   if (!s.file && !s.rules.length && !s.problems.length && !s.pendingApproval.length) return undefined;
   return { ...(s.file ? { file: s.file } : {}), count: s.rules.length, problems: s.problems.slice(0, 50), pendingApproval: s.pendingApproval.length };
+}
+
+const MAX_LABEL_PATH = 100;
+
+/**
+ * CONTRACTS §25.5: an exchange in a title, e.g. `GET /v1/me`: editors show titles and document names to other tools, so
+ * no host or query, and secrets in the path are redacted.
+ */
+export function exchangeLabel(e: Exchange): string {
+  const method = /^[A-Za-z-]{1,20}$/.test(e.method) ? e.method.toUpperCase() : 'HTTP';
+  const path = redactUrl(String(e.url))
+    .replace(/^[a-z][a-z0-9+.-]*:\/\/[^/?#]*/i, '')
+    .split(/[?#]/, 1)[0]
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g, '');
+  return `${method} ${path.length > MAX_LABEL_PATH ? `${path.slice(0, MAX_LABEL_PATH)}…` : path || '/'}`;
 }
 
 /** Deep JSON equality, object key order ignored (`used` is display-only and ignored). */

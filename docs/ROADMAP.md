@@ -278,6 +278,16 @@ a person approving each session — the security cost is higher than the benefit
 **Test harness (0.16.0, part 1):** the devices suite fails fast when the app can't build or the simulator stops answering,
 instead of waiting 10 minutes per case.
 
+### 0.17.0 — See more, find waste, compare; a calmer panel (planned 2026-12-25, CONTRACTS §25)
+
+| Item | Notes |
+|---|---|
+| **Body preview** | SVG, uploaded files (multipart), decoded JWT; PDF and other files with Open / Save. PDF pages inside the panel: later. |
+| **Duplicate requests and N+1** | Found in recorded traffic, with the source line that caused them. |
+| **Compare two requests** | In the editor's own diff, redacted. |
+| **Panel design** | One attention bar, one row of actions, room for the path; every control kept (inventory test). |
+| **Speed** | Fewer panel messages with a full store, O(1) lookups, gRPC hook only when the app uses gRPC, F5 time measured (PERF-7). |
+
 ## 5. Spikes and decisions before building
 - Dio's async stack depth for request → source (0.3).
 - `http_profile` over the VM service vs OS proxy for native clients (0.5).

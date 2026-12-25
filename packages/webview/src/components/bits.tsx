@@ -165,14 +165,23 @@ export interface MenuItem { label: string; onSelect: () => void; disabled?: bool
 
 /**
  * Keyboard-accessible menu (role=menu): focuses the first enabled item, ↑/↓/Home/End move, Enter/Space
- * activate, Escape/Tab close. A pointer-down outside closes it. `at` positions it (context menu) through
- * CSSOM, which the strict style-src CSP allows.
+ * activate, Escape/Tab close. A pointer-down outside closes it. `at` (context menu) or `anchor` (the button it
+ * belongs to) positions it through CSSOM, which the strict style-src CSP allows. It is a popover: in the browser's top
+ * layer no pane clips it and no container moves it (REVIEW-17 #7, 11e).
  */
-export function MenuList({ items, onClose, label, at }: {
+export function MenuList({ items, onClose, label, at, anchor }: {
   items: MenuItem[]; onClose: (restoreFocus: boolean) => void; label: string; at?: { x: number; y: number };
+  anchor?: { current: HTMLElement | null };
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const enabled = () => Array.from(ref.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not([disabled])') ?? []);
+  // Runs before the focus moves in: what isn't placed yet could be scrolled to.
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    try { el.showPopover?.(); } catch { /* shown in place */ }
+    placeMenu(el, at ?? anchor?.current?.getBoundingClientRect());
+  }, [at?.x, at?.y]);
   useLayoutEffect(() => {
     // With nothing to choose (every item disabled) the menu itself takes focus, so Escape still closes it.
     (enabled()[0] ?? ref.current)?.focus();
@@ -180,14 +189,18 @@ export function MenuList({ items, onClose, label, at }: {
     document.addEventListener('pointerdown', onDown, true);
     return () => document.removeEventListener('pointerdown', onDown, true);
   }, []);
-  // Keep a context menu inside the viewport.
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el || !at || typeof window === 'undefined') return;
-    const r = el.getBoundingClientRect();
-    if (r.right > window.innerWidth) el.style.left = `${Math.max(0, window.innerWidth - r.width - 4)}px`;
-    if (r.bottom > window.innerHeight) el.style.top = `${Math.max(0, window.innerHeight - r.height - 4)}px`;
-  }, [at?.x, at?.y]);
+  // The menu doesn't move with its button: it closes when the button moves.
+  useEffect(() => {
+    if (!anchor) return;
+    const onResize = () => onClose(true);
+    const onScroll = (e: Event) => { if (e.target instanceof Node && anchor.current && e.target.contains(anchor.current)) onClose(false); };
+    window.addEventListener('resize', onResize);
+    document.addEventListener('scroll', onScroll, true);
+    return () => {
+      window.removeEventListener('resize', onResize);
+      document.removeEventListener('scroll', onScroll, true);
+    };
+  }, []);
   const onKeyDown = (e: KeyboardEvent) => {
     const list = enabled();
     const i = list.indexOf(document.activeElement as HTMLButtonElement);
@@ -207,8 +220,7 @@ export function MenuList({ items, onClose, label, at }: {
     list[next]?.focus();
   };
   return (
-    <div ref={ref} class={`menu${at ? ' context' : ''}`} role="menu" aria-label={label} tabIndex={-1} onKeyDown={onKeyDown}
-      style={at ? { left: `${at.x}px`, top: `${at.y}px` } : undefined}>
+    <div ref={ref} class={`menu${at ? ' context' : ''}`} role="menu" popover="manual" aria-label={label} tabIndex={-1} onKeyDown={onKeyDown}>
       {items.map((it) => (
         <Fragment key={it.label}>
           {it.separatorBefore && <div class="menu-sep" role="separator" />}
@@ -220,6 +232,25 @@ export function MenuList({ items, onClose, label, at }: {
       ))}
     </div>
   );
+}
+
+/** Gap to the edges of the panel, and between a button and its menu. */
+const MENU_GAP = 4;
+
+/** Next to a point or below a button; to the other side where there is no room, and never larger than the panel. */
+function placeMenu(el: HTMLElement, to: { x: number; y: number; right?: number; bottom?: number } | undefined): void {
+  if (!to) return;
+  const [w, h] = [window.innerWidth, window.innerHeight];
+  el.style.maxHeight = `${h - 2 * MENU_GAP}px`;
+  el.style.maxWidth = `${w - 2 * MENU_GAP}px`;
+  const m = el.getBoundingClientRect();
+  const below = to.bottom === undefined ? to.y : to.bottom + 2;
+  const above = to.y - m.height - 2;
+  const x = to.x + m.width <= w - MENU_GAP ? to.x : (to.right ?? w - MENU_GAP) - m.width;
+  const lowest = h - MENU_GAP - m.height;
+  const y = below <= lowest ? below : to.bottom !== undefined && above >= MENU_GAP ? Math.min(above, lowest) : lowest;
+  el.style.left = `${Math.max(MENU_GAP, Math.min(x, w - MENU_GAP - m.width))}px`;
+  el.style.top = `${Math.max(MENU_GAP, y)}px`;
 }
 
 /** A button that opens a MenuList below it. `buttonLabel` names the button when its content is only a mark ("▾"). */
@@ -238,7 +269,7 @@ export function MenuButton({ label, title, items, children, class: cls, disabled
         {children}
       </button>
       {open && !disabled && (
-        <MenuList label={label} items={items} onClose={(restore) => { setOpen(false); if (restore) btn.current?.focus(); }} />
+        <MenuList label={label} items={items} anchor={btn} onClose={(restore) => { setOpen(false); if (restore) btn.current?.focus(); }} />
       )}
     </span>
   );

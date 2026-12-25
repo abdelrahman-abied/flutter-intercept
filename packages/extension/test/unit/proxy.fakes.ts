@@ -8,12 +8,16 @@ import type { InterceptProxyHostOptions, ProxyLike } from '../../src/proxyHost';
 /** A full ProxyLike: `overrides` (any subset, own `on` / `emit` included) win over the defaults. */
 export function fakeProxy(opts: InterceptProxyOptions, overrides: object = {}): ProxyLike {
   const ee = new EventEmitter();
+  const out = Object.create(null) as Record<string, unknown>;
   const base = {
     port: opts.port ?? 0,
     start: async () => undefined,
     stop: async () => undefined,
     setRules: () => undefined,
     getExchanges: () => [],
+    // CONTRACTS §25.6: as the proxy, one of `getExchanges` (also of an override)
+    getExchange: (id: string) => (out as unknown as ProxyLike).getExchanges().find((e) => e.id === id),
+    hasExchange: (id: string) => (out as unknown as ProxyLike).getExchanges().some((e) => e.id === id),
     clear: () => undefined,
     resume: () => undefined,
     abort: () => undefined,
@@ -48,7 +52,6 @@ export function fakeProxy(opts: InterceptProxyOptions, overrides: object = {}): 
     forgetLearnedPassthrough: () => undefined,
   };
   // Keep getters (e.g. `get port()`, `get lan()`) of the overrides live.
-  const out = Object.create(null) as Record<string, unknown>;
   Object.defineProperties(out, Object.getOwnPropertyDescriptors(base));
   Object.defineProperties(out, Object.getOwnPropertyDescriptors(overrides));
   return out as unknown as ProxyLike;

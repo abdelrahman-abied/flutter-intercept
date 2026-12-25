@@ -33,13 +33,19 @@ export interface LauncherVscode {
   commands: { executeCommand<T>(cmd: string, ...args: unknown[]): Thenable<T> };
 }
 
+/**
+ * Under the 60 s after which MCP clients give up on a call by default (the SDK's DEFAULT_REQUEST_TIMEOUT_MSEC): with the
+ * same limit the agent got the client's "Request timed out" and never our explanation.
+ */
+export const HOT_RESTART_TIMEOUT_MS = 45_000;
+
 export interface LauncherDeps {
   vscode?: LauncherVscode;
   /** Max wait for VS Code to report the session started (not the app build). Default 120 s. */
   startTimeoutMs?: number;
   /** Max wait for a stopped session to terminate. Default 15 s. */
   stopTimeoutMs?: number;
-  /** How long `hotRestart` waits for Dart-Code to answer (default 60 000 ms). */
+  /** How long `hotRestart` waits for Dart-Code to answer (default HOT_RESTART_TIMEOUT_MS). */
   hotRestartTimeoutMs?: number;
   fs?: FsLike;
   log?: (msg: string) => void;
@@ -238,17 +244,13 @@ export function createAppLauncher(deps: LauncherDeps = {}): AgentAppLauncher {
     async hotRestart(sessionId) {
       const list = targets(sessionId);
       if (!list.length) throw new AgentToolError('No running intercepted session to hot restart (launch_app first).', 'state');
-      const errors: string[] = [];
-      let restarted = 0;
-      for (const s of list) {
-        const info = sessionInfo(s);
-        if (info.mode !== 'debug') {
-          errors.push(`${s.id}: hot restart needs a debug-mode Flutter session (this one is ${info.mode})`);
-          continue;
-        }
-        try {
+      // All at once: one session whose debugger doesn't answer must not use up the time of the others.
+      const results = await Promise.all(
+        list.map(async (s): Promise<string | undefined> => {
+          const info = sessionInfo(s);
+          if (info.mode !== 'debug') return `${s.id}: hot restart needs a debug-mode Flutter session (this one is ${info.mode})`;
           // Dart-Code can fail to answer a hot restart (seen on macOS while the network dropped): never wait forever.
-          const limit = deps.hotRestartTimeoutMs ?? 60_000;
+          const limit = deps.hotRestartTimeoutMs ?? HOT_RESTART_TIMEOUT_MS;
           let timer: ReturnType<typeof setTimeout> | undefined;
           try {
             await Promise.race([
@@ -260,14 +262,16 @@ export function createAppLauncher(deps: LauncherDeps = {}): AgentAppLauncher {
                 );
               }),
             ]);
+            return undefined;
+          } catch (e) {
+            return `${s.id}: ${(e as Error)?.message ?? String(e)}`;
           } finally {
             if (timer) clearTimeout(timer);
           }
-          restarted++;
-        } catch (e) {
-          errors.push(`${s.id}: ${(e as Error)?.message ?? String(e)}`);
-        }
-      }
+        }),
+      );
+      const errors = results.filter((x) => x !== undefined);
+      const restarted = results.length - errors.length;
       if (!restarted && errors.length) throw new AgentToolError(`Hot restart failed: ${errors.join('; ')}`, 'state');
       return errors.length ? { restarted, errors } : { restarted };
     },

@@ -63,7 +63,7 @@ export interface ProxyHost {
  */
 export type ProxyLike = Pick<
   InterceptProxy,
-  | 'start' | 'stop' | 'port' | 'setRules' | 'getExchanges' | 'clear' | 'resume' | 'abort' | 'on'
+  | 'start' | 'stop' | 'port' | 'setRules' | 'getExchanges' | 'getExchange' | 'hasExchange' | 'clear' | 'resume' | 'abort' | 'on'
   | 'openLan' | 'closeLan' | 'lan' | 'lanPeer'
   | 'send' | 'setNetworkProfile' | 'setAppPackages' | 'record' | 'update' | 'setWebSessionActive'
   | 'setReplay' | 'resetSequences' | 'setUpstreamProxy' | 'upstreamProxy'
@@ -1403,6 +1403,16 @@ export class InterceptProxyHost extends EventEmitter implements ProxyHost {
 
   getExchanges(): Exchange[] {
     return this.proxy?.getExchanges() ?? [];
+  }
+
+  /** CONTRACTS §25.6: one exchange as getExchanges() returns it, O(1); undefined when it is gone. */
+  getExchange(id: string): Exchange | undefined {
+    return this.proxy?.getExchange(id);
+  }
+
+  /** CONTRACTS §25.6: is it in getExchanges()? O(1), no snapshot. */
+  hasExchange(id: string): boolean {
+    return this.proxy?.hasExchange(id) ?? false;
   }
 
   clear(): void {

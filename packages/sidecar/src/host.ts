@@ -25,10 +25,12 @@ import { DEFAULT_MCP_PORT, generateToken, startMcpServer, type RunningMcpServer 
 import { toolDescriptions, toolSchemas } from '../../extension/src/agent/schema';
 import { AgentToolError, type AgentAccess, type AppLauncher } from '../../extension/src/agent/types';
 import { analyzeAuth } from '../../extension/src/analysis/auth';
+import { analyzeTraffic } from '../../extension/src/analysis/issues';
 import { CaStore, type CaGenerator } from '../../extension/src/ca';
 import { createCodegenService } from '../../extension/src/codegen/service';
 import type { GeneratedFile } from '../../extension/src/codegen/types';
 import { cleanupLanDefines, removeLanDefines } from '../../extension/src/debug/lanPrepare';
+import { FirstRequestTimer } from '../../extension/src/debug/launchTimer';
 import { PacServer } from '../../extension/src/debug/pacServer';
 import { createWebServerNotice } from '../../extension/src/debug/webServerNotice';
 import { toOpenApi, toPostman } from '../../extension/src/export';
@@ -43,6 +45,7 @@ import { diffText } from '../../extension/src/recordings/diff';
 import { createRecordingService } from '../../extension/src/recordings/store';
 import { takeScreenshot } from '../../extension/src/screenshot';
 import { checkSourcePath, packageRootsFor, resolveFrames } from '../../extension/src/source/resolve';
+import { saveBytesAs } from '../../extension/src/ui/bodyFiles';
 import { loadClientCertificates } from '../../extension/src/ui/clientCerts';
 import { createClientCertUi } from '../../extension/src/ui/clientCertUi';
 import { InterceptController, validateRule, validateRules } from '../../extension/src/ui/controller';
@@ -236,6 +239,8 @@ export class SidecarHost {
   private readonly secrets = new Set<string>();
   private readonly disposers: (() => unknown)[] = [];
   private readonly launches = new Map<string, LaunchRecord>();
+  /** CONTRACTS §25.7: launches whose first request is not logged yet. */
+  private readonly firstRequest = new FirstRequestTimer();
   private readonly sessions = new Map<string, SessionInfo>();
   private readonly webSessions = new Set<string>();
   private revealed = false;
@@ -534,6 +539,7 @@ export class SidecarHost {
 
     const exporters = { openapi: toOpenApi, postman: toPostman };
     const shared = this.shared;
+    const confirmWarning = async (message: string, button: string) => (await this.ask<string | null>('ui.confirm', { message, buttons: [button], modal: true })) === button;
     const sharedDeps = {
       state: () => shared.state(),
       save: (rules: Rule[]) => shared.save(rules),
@@ -593,13 +599,27 @@ export class SidecarHost {
         const v = await this.ask<string | null>('ui.save', { defaultPath, filters });
         return typeof v === 'string' && path.isAbsolute(v) ? v : undefined;
       },
-      confirmWarning: async (message, button) => (await this.ask<string | null>('ui.confirm', { message, buttons: [button], modal: true })) === button,
+      confirmWarning,
+      // CONTRACTS §25.3
+      saveBytes: (name, bytes) =>
+        saveBytesAs(name, bytes, {
+          showSaveDialog: async (defaultPath) => {
+            const v = await this.ask<string | null>('ui.save', { defaultPath });
+            return typeof v === 'string' && path.isAbsolute(v) ? v : undefined;
+          },
+          confirmWarning,
+          projectRoot: () => this.projectRoot(),
+          log,
+        }),
+      openPreview: (file) => this.openFile(file), // inside the project, so the plugin's guard holds; it opens a PDF in the system's viewer
       version: this.o.version,
       recordings,
       openDiff: async (a, b) => {
         await this.ask('ui.diff', { title: `Recordings: ${a.name} ↔ ${b.name}`, left: { name: `${a.name}.txt`, content: diffText(a) }, right: { name: `${b.name}.txt`, content: diffText(b) } });
       },
+      openTextDiff: (title, left, right) => this.ask('ui.diff', { title, left, right }), // CONTRACTS §25.5
       analyzeAuth: (ex) => analyzeAuth(ex),
+      analyzeTraffic: (ex) => analyzeTraffic(ex), // CONTRACTS §25.4
       collections: this.collections,
       clientCertUi: createClientCertUi(
         createSidecarClientCertPlatform({
@@ -688,6 +708,12 @@ export class SidecarHost {
     });
     this.disposers.push(() => this.notifications.dispose());
     this.proxyHost.on('exchange', (e: Exchange) => this.notifications.onExchange(e));
+    // CONTRACTS §25.7: "first request 2.4 s after launch" in the log; an empty wait list costs nothing per request.
+    this.proxyHost.on('exchange', (e: Exchange) => {
+      if (e.initiator || e.browserInternal) return;
+      const line = this.firstRequest.request(e.startedAt);
+      if (line) log(line);
+    });
 
     // Status events for the plugin's status bar widget.
     this.proxyHost.on('state', () => this.emitStatus());
@@ -1104,6 +1130,8 @@ export class SidecarHost {
       { ...p, projectRoot: root },
     );
     if (record) {
+      if (this.sessions.size) this.firstRequest.ambiguous();
+      else this.firstRequest.launched(record.launchId);
       this.launches.set(record.launchId, record);
       while (this.launches.size > MAX_LAUNCHES) this.launches.delete(this.launches.keys().next().value as string);
     }

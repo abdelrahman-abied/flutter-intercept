@@ -8,23 +8,43 @@ import {
 } from '../util';
 import { decodeJsonString, parseJsonLossless, validateJson, type JsonNode } from '../json';
 import { childPath, everyItemPath, parsePath } from '../jsonpath';
+import { bearerToken } from '../jwt';
+import { previewOf } from '../preview';
 import { MenuList, type MenuItem } from './bits';
+import { BodyPreview, FileActions, PreviewSwitch, type BodyFile } from './BodyPreview';
+import { DecodeButton, JwtPanel, useJwt } from './Jwt';
 import { Icon } from './Icon';
 
-export function HeadersTable({ headers }: { headers: Headers | undefined }) {
+/** `at` = when the request was sent: an `Authorization: Bearer` JWT can then be decoded (CONTRACTS §25.2). */
+export function HeadersTable({ headers, at }: { headers: Headers | undefined; at?: number }) {
   const rows = headersToRows(headers);
   if (!rows.length) return <div class="muted pad">No headers</div>;
   return (
     <table class="kv">
       <tbody>
-        {rows.map((r, i) => (
-          <tr key={i}>
-            <th scope="row">{printable(r.name)}</th>
-            <td>{printable(r.value)}</td>
-          </tr>
-        ))}
+        {rows.map((r, i) => (at !== undefined && r.name.toLowerCase() === 'authorization'
+          ? <AuthorizationRow key={i} name={r.name} value={r.value} at={at} />
+          : (
+            <tr key={i}>
+              <th scope="row">{printable(r.name)}</th>
+              <td>{printable(r.value)}</td>
+            </tr>
+          )))}
       </tbody>
     </table>
+  );
+}
+
+function AuthorizationRow({ name, value, at }: { name: string; value: string; at: number }) {
+  const jwt = useJwt(bearerToken(String(value)));
+  return (
+    <>
+      <tr>
+        <th scope="row">{printable(name)}</th>
+        <td>{printable(value)}{jwt && <DecodeButton jwt={jwt} />}</td>
+      </tr>
+      {jwt?.open && <tr class="jwt-row"><td colSpan={2}><JwtPanel jwt={jwt.jwt} at={at} /></td></tr>}
+    </>
   );
 }
 
@@ -43,8 +63,6 @@ export async function copyText(text: string): Promise<void> {
   }
 }
 
-const IMAGE_PREVIEW = /^image\/(png|jpe?g|gif|webp|bmp|x-icon|vnd\.microsoft\.icon|avif)$/;
-
 /**
  * Field actions on a response body's JSON tree (CONTRACTS §10.5): a context menu on every field / element
  * ("Make null / Remove / Change value… in next responses") and marks on fields the model check flagged.
@@ -58,9 +76,14 @@ export interface TreeFieldActions {
   marks?: Map<string, { severity: 'error' | 'warning'; message: string }>;
 }
 
-export function BodyView({ body, headers, fields }: { body: Body | undefined; headers: Headers | undefined; fields?: TreeFieldActions }) {
+/** `file` = whose body it is: adds "Open" / "Save…" and token decoding (CONTRACTS §25.2 / §25.3). */
+export function BodyView({ body, headers, fields, file }: {
+  body: Body | undefined; headers: Headers | undefined; fields?: TreeFieldActions; file?: BodyFile;
+}) {
   const ct = headerValue(headers, 'content-type');
   const ce = headerValue(headers, 'content-encoding');
+  const preview = useMemo(() => previewOf(body, ct), [file?.id, body?.text, body?.encoding, body?.truncated, ct]);
+  const [source, setSource] = useState(false);
   if (!body || (body.encoding === 'utf8' && body.text === '')) return <div class="muted pad">No body</div>;
 
   const size = bodyByteLength(body)!;
@@ -73,22 +96,48 @@ export function BodyView({ body, headers, fields }: { body: Body | undefined; he
     </>
   );
 
-  if (body.encoding === 'base64') {
-    const mime = (ct ?? '').split(';')[0].trim().toLowerCase();
+  const text = body.encoding === 'utf8';
+  const shown = preview && !preview.blocked && !(text && source) ? preview : undefined;
+  const view = preview && <BodyPreview kind={preview} body={body} contentType={ct} headers={headers} file={file} id={file?.id ?? ''} />;
+  // The PDF card has its own buttons.
+  const files = file && size > 0 && shown?.kind !== 'pdf'
+    ? <FileActions file={file} type={preview?.type} truncated={body.truncated} what={`${file.side} body`} /> : null;
+  const views = text && preview && !preview.blocked ? <PreviewSwitch source={source} onChange={setSource} label="Body view" /> : null;
+
+  if (text && !shown) {
     return (
-      <div class="body-view">
-        <div class="body-meta">{meta}</div>
-        <div class="binary">binary ({size.toLocaleString()} bytes)</div>
-        {IMAGE_PREVIEW.test(mime) && !body.truncated && (
-          <img class="preview" alt="Image preview" src={`data:${mime};base64,${body.text}`} />
-        )}
-      </div>
+      <TextBody text={body.text} declaredJson={isJsonContentType(ct)} meta={meta} fields={fields} at={file?.at}
+        views={views} files={files} note={preview?.blocked && view} />
     );
   }
-  return <TextBody text={body.text} declaredJson={isJsonContentType(ct)} meta={meta} fields={fields} />;
+  return (
+    <div class="body-view">
+      <div class="body-meta">
+        {meta}
+        <span class="spacer" />
+        {views}
+        {text && <CopyBody text={body.text} />}
+        {files}
+      </div>
+      {!text && shown?.kind !== 'pdf' && shown?.kind !== 'multipart' && <div class="binary">binary ({size.toLocaleString()} bytes)</div>}
+      {view}
+    </div>
+  );
 }
 
-function TextBody({ text, declaredJson, meta, fields }: { text: string; declaredJson: boolean; meta: ComponentChildren; fields?: TreeFieldActions }) {
+function CopyBody({ text }: { text: string }) {
+  return (
+    <button type="button" class="btn btn-icon" title="Copy body" aria-label="Copy body" onClick={() => copyText(text)}>
+      <Icon name="copy" />
+    </button>
+  );
+}
+
+function TextBody({ text, declaredJson, meta, fields, at, views, files, note }: {
+  text: string; declaredJson: boolean; meta: ComponentChildren; fields?: TreeFieldActions; at?: number;
+  /** The Preview / Source switch, "Open" / "Save…", and why there is no preview. */
+  views?: ComponentChildren; files?: ComponentChildren; note?: ComponentChildren;
+}) {
   const looksJson = declaredJson || /^\s*[[{]/.test(text);
   // Lossless parse: the tree shows each number/string exactly as sent (no 2^53 rounding).
   const parsed = useMemo(() => (looksJson ? parseJsonLossless(text) : undefined), [text, looksJson]);
@@ -102,20 +151,21 @@ function TextBody({ text, declaredJson, meta, fields }: { text: string; declared
       <div class="body-meta">
         {meta}
         <span class="spacer" />
+        {views}
         {tree && (
           <div class="seg small" role="group" aria-label="Body view">
             <button type="button" class="seg-btn" aria-pressed={mode === 'tree'} onClick={() => setMode('tree')}>Tree</button>
             <button type="button" class="seg-btn" aria-pressed={mode === 'raw'} onClick={() => setMode('raw')}>Raw</button>
           </div>
         )}
-        <button type="button" class="btn btn-icon" title="Copy body" aria-label="Copy body" onClick={() => copyText(text)}>
-          <Icon name="copy" />
-        </button>
+        <CopyBody text={text} />
+        {files}
       </div>
+      {note}
       {invalid && (
         <div class="msg error">Declared as JSON but invalid at line {invalid.line}, column {invalid.column}: {invalid.message}</div>
       )}
-      {showTree ? <JsonTree value={tree!} fields={fields} /> : <pre class="code">{text}</pre>}
+      {showTree ? <JsonTree value={tree!} fields={fields} at={at} /> : <pre class="code">{text}</pre>}
     </div>
   );
 }
@@ -150,6 +200,7 @@ export function nodeAt(root: JsonNode, path: string): JsonNode | undefined {
 
 interface TreeCtx {
   fields?: TreeFieldActions;
+  at?: number;
   editing?: { path: string; initial: string };
   closeEditor: () => void;
 }
@@ -157,7 +208,8 @@ const TreeContext = createContext<TreeCtx>({ closeEditor: () => {} });
 
 const ROW_SEL = '.j-row[data-path]';
 
-export function JsonTree({ value, fields }: { value: JsonNode; fields?: TreeFieldActions }) {
+/** `at` = when the request was sent: string values that are a whole JWT can then be decoded (CONTRACTS §25.2). */
+export function JsonTree({ value, fields, at }: { value: JsonNode; fields?: TreeFieldActions; at?: number }) {
   const [openDepth, setOpenDepth] = useState(2);
   const [gen, setGen] = useState(0);
   const [menu, setMenu] = useState<{ path: string; node: JsonNode; row: HTMLElement; at: { x: number; y: number } } | undefined>();
@@ -166,7 +218,7 @@ export function JsonTree({ value, fields }: { value: JsonNode; fields?: TreeFiel
   const set = (d: number) => { setOpenDepth(d); setGen(gen + 1); };
   const expandable = value.t === 'obj' || value.t === 'arr';
 
-  const ctx = useMemo<TreeCtx>(() => ({ fields, editing, closeEditor: () => setEditing(undefined) }), [fields, editing]);
+  const ctx = useMemo<TreeCtx>(() => ({ fields, at, editing, closeEditor: () => setEditing(undefined) }), [fields, at, editing]);
   /** Rows only carry their path; the node is looked up when the menu opens (no per-row listeners). */
   const openMenu = (row: HTMLElement, at?: { x: number; y: number }) => {
     const path = row.dataset.path!;
@@ -295,6 +347,8 @@ function JsonNodeView({ k, node, depth, openDepth, last, path }: {
   const [open, setOpen] = useState(depth < openDepth);
   const [limit, setLimit] = useState(PAGE);
   const { props, mark, t } = useRowProps(path);
+  // A token has no escapes, so its raw text is the value.
+  const jwt = useJwt(t.at !== undefined && node.t === 'str' ? node.raw.slice(1, -1) : undefined);
   const comma = last ? null : <span class="j-punc">,</span>;
   const editor = t.editing?.path === path && t.fields
     ? <ValueEditor path={path} initial={t.editing.initial} onCancel={t.closeEditor}
@@ -304,7 +358,11 @@ function JsonNodeView({ k, node, depth, openDepth, last, path }: {
   if (node.t !== 'obj' && node.t !== 'arr') {
     return (
       <>
-        <div class={`j-row${markClass(mark)}`} {...props}><span class="j-tw-space" /><JsonKey k={k} /><Scalar node={node} />{comma}</div>
+        <div class={`j-row${markClass(mark)}${jwt ? ' j-token' : ''}`} {...props}>
+          <span class="j-tw-space" /><JsonKey k={k} />
+          {jwt ? <><span class="j-token-text"><Scalar node={node} />{comma}</span><DecodeButton jwt={jwt} /></> : <><Scalar node={node} />{comma}</>}
+        </div>
+        {jwt?.open && <JwtPanel jwt={jwt.jwt} at={t.at!} />}
         {editor}
       </>
     );

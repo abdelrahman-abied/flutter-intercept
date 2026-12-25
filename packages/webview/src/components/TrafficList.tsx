@@ -125,11 +125,10 @@ export function TrafficList({ list, onOpen }: { list: Exchange[]; onOpen: () => 
       <div class="list-head cols" aria-hidden="true">
         <span class="c-method">Method</span>
         <span class="c-status">Status</span>
+        <span class="c-main"><span class="c-path">Path</span><span class="c-state">State</span></span>
         <span class="c-host">Host</span>
-        <span class="c-path">Path</span>
         <span class="c-dur">Time</span>
         <span class="c-size">Size</span>
-        <span class="c-state">State</span>
         {wf && <span class="c-wf">Waterfall{range && <span class="wf-span"> · {formatDuration(range.end - range.start)}</span>}</span>}
       </div>
       <div
@@ -182,6 +181,7 @@ function Row({ ex, selected, gaveUp, agentRule, contract, range, now, onSelect, 
   const { host, path: urlPath } = splitUrl(ex.url);
   const grpc = isGrpc(ex);
   const path = grpc ? grpcPath(ex) : urlPath;
+  const query = path.indexOf('?');
   const size = bodyByteLength(ex.responseBody);
   const cs = contractStatus(contract);
   return (
@@ -196,10 +196,21 @@ function Row({ ex, selected, gaveUp, agentRule, contract, range, now, onSelect, 
     >
       <span class="c-method">{ex.method}</span>
       <span class="c-status"><StatusText ex={ex} /></span>
-      <span class="c-host" title={host}>{host}</span>
-      <span class="c-path" title={isTunnel(ex) ? (ex.grpcTunnel ? kindTitle(ex) : tunnelTitle(ex)) : app ? `${ex.url}\nCalled from ${app.fn} (${shortFrameLocation(app)})` : ex.url}>
-        <CoverageBadges ex={ex} mini />{path}
+      <span class="c-main">
+        <span class="c-path" title={isTunnel(ex) ? (ex.grpcTunnel ? kindTitle(ex) : tunnelTitle(ex)) : app ? `${ex.url}\nCalled from ${app.fn} (${shortFrameLocation(app)})` : ex.url}>
+          <CoverageBadges ex={ex} mini />{query < 0 ? path : <>{path.slice(0, query)}<span class="p-query">{path.slice(query)}</span></>}
+        </span>
+        <span class="c-state">
+          <StateBadge ex={ex} gaveUp={gaveUp} />
+          {agentRule && <AgentBadge title={`Matched agent rule “${ruleDisplayName(agentRule)}”`} />}
+          {sentBy && <span class="badge mini sent-badge" title={sentBy}>{ex.resentFrom ? 'resent' : 'sent'}</span>}
+          {ex.simulated && <span class="badge mini sim-badge" title={`Simulated: ${ex.simulated}`}>sim</span>}
+          {(cs === 'error' || cs === 'warning') && (
+            <span class={`badge mini contract-badge cb-${cs}`} title={contractBadgeTitle(contract!)}>model</span>
+          )}
+        </span>
       </span>
+      <span class="c-host" title={host}>{host}</span>
       <span class="c-dur">{isPaused(ex) ? <PauseTimer ex={ex} /> : formatDuration(ex.durationMs)}</span>
       {isTunnel(ex)
         ? <span class="c-size tunnel-bytes" title={tunnelBytesText(ex)}>{tunnelBytesShort(ex)}</span>
@@ -208,15 +219,6 @@ function Row({ ex, selected, gaveUp, agentRule, contract, range, now, onSelect, 
         : hasFrames(ex)
         ? <span class="c-size" title={`${frameTotal(ex)} ${ex.kind === 'sse' ? 'events' : 'messages'}`}>{frameTotal(ex)} msg</span>
         : <span class="c-size">{formatBytes(size)}{ex.responseBody?.truncated ? '+' : ''}</span>}
-      <span class="c-state">
-        <StateBadge ex={ex} gaveUp={gaveUp} />
-        {agentRule && <AgentBadge title={`Matched agent rule “${ruleDisplayName(agentRule)}”`} />}
-        {sentBy && <span class="badge mini sent-badge" title={sentBy}>{ex.resentFrom ? 'resent' : 'sent'}</span>}
-        {ex.simulated && <span class="badge mini sim-badge" title={`Simulated: ${ex.simulated}`}>sim</span>}
-        {(cs === 'error' || cs === 'warning') && (
-          <span class={`badge mini contract-badge cb-${cs}`} title={contractBadgeTitle(contract!)}>model</span>
-        )}
-      </span>
       {range && <span class="c-wf" title={timingTooltip(ex)}><WaterfallBar ex={ex} range={range} now={now} /></span>}
     </div>
   );

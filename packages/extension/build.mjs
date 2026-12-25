@@ -75,8 +75,10 @@ const jsYamlLoaderOnlyPlugin = {
  * docs/PERF-3.md §6). 0.16.0 (CONTRACTS §22–§24: store, resources, snapshots, agent tools, Record → Mock, drift,
  * sign-in, body examples, dynamic values, Swagger 2.0 / Insomnia / Bruno, the proxy's rule index and handler action):
  * 3 000 000 while the release was built, then 2 990 000 (2 965 016 measured + 20 KB, docs/PERF-4.md §3.4; all of the
- * +286 543 bytes is first-party code, no new dependency). Raise it again only on purpose. */
-const MAX_EXTENSION_BYTES = 2_990_000;
+ * +286 543 bytes is first-party code, no new dependency). 0.17.0 (CONTRACTS §25: body files, multipart, traffic issues,
+ * comparing, launch times, agent inputs): 3 060 000 while the release was built, then 3 035 000 (3 015 182 measured +
+ * 20 KB, docs/PERF-7.md). Raise it again only on purpose. */
+const MAX_EXTENSION_BYTES = 3_035_000;
 function assertBudget(metafile, outfile) {
   const out = Object.entries(metafile.outputs).find(([k]) => k.endsWith(outfile));
   const bytes = out ? out[1].bytes : 0;

@@ -179,6 +179,7 @@ describe('InterceptController', () => {
     await c.handle({ type: 'abort', id: 'b' }, reply);
     expect(host.resumed).toEqual([['a', { body: 'x' }], ['abort', 'b']]);
     host.emit('removed', ['z']);
+    await vi.waitFor(() => expect(got).toEqual([{ type: 'removed', ids: ['z'] }])); // CONTRACTS §25.6: with the next flush
     c.setSessions(2);
     expect(got.map((m) => m.type)).toEqual(['removed', 'status']);
   });

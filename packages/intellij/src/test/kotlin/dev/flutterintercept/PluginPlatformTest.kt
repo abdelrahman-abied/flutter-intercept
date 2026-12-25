@@ -155,7 +155,8 @@ class PluginPlatformTest : BasePlatformTestCase() {
         )
         assertNotNull(renamed.ensureInstalled(project, 1))
         val guard = dev.flutterintercept.toolwindow.NavigationGuard({ null }, {}, {})
-        val r = renamed.open(project, guard, testRootDisposable)
+        var r: dev.flutterintercept.toolwindow.FlutterEmbeddedBrowser.Result? = null
+        renamed.open(project, guard, testRootDisposable) { r = it }
         assertTrue(r is dev.flutterintercept.toolwindow.FlutterEmbeddedBrowser.Result.Unavailable)
     }
 
