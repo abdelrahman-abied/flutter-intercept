@@ -582,16 +582,17 @@ On the packaged VSIX, VS Code 1.151.1 with Dart-Code 3.150.0:
   - Two mistakes of the suite, fixed in `suite/agent.ts`: it expected `connectMs` through an upstream proxy (§13.2 says there is
     none), and it restarted the app before that run's `GET /todos` had come.
 
-- **Android Studio plugin**: 119/119 tests against Flutter plugin 99 / Dart 512 and against 97 / 510; `verifyPlugin`:
+- **Android Studio plugin**: 120/120 tests against Flutter plugin 99 / Dart 512 and against 97 / 510; `verifyPlugin`:
   Compatible (AI-262.10968). Then by hand in a separate Android Studio 2026.2.2 (own config, plugin from the zip, demo app
   on macOS): launch, traffic incl. GraphQL / WebSocket / SSE, PDF and image Open, Save…, JWT Decode, upload parts, Issues,
-  Compare, source links, hot restart, Run, Debug, Stop. Four bugs found and fixed, all older than 0.17.0:
+  Compare, source links, hot restart, Run, Debug, Stop. Five bugs found and fixed, all older than 0.17.0:
   - The first opening of the traffic view froze the IDE for 4.4 s and 2.3 s (Chromium started on the UI thread). Now in the
     background; the UI thread was seen busy with it in one 0.3 s sample (`FlutterEmbeddedBrowser.kt`).
   - Background isolates went unintercepted for a whole session (docs/spikes/background-isolates.md). Now 239 of 240.
   - Run while Debug ran started a second, unintercepted app (`InterceptLaunchService.canRun`).
+  - Turning interception on or off while the app ran, then Run / Debug, started a second app next to it (seen in both
+    directions). Now the running app is replaced; with nothing changed it stays a hot restart (`launchCopy`).
   - The source location looked like a link but wasn't one (also in VS Code).
 
 Open: real Claude Code.
-Not verified: a physical iPhone, Cursor and other editors; Android Studio with an emulator or a phone, and IntelliJ IDEA;
-turning interception on or off while the app runs in Android Studio, then Run (docs/spikes/intellij-run.md).
+Not verified: a physical iPhone, Cursor and other editors; Android Studio with an emulator or a phone, and IntelliJ IDEA.

@@ -195,12 +195,49 @@ class RunIntegrationTest : BasePlatformTestCase() {
         assertFalse(service().canRun(executor, original, delegate))
     }
 
+    /**
+     * The Flutter runner recognizes a running app by configuration identity, then compares the commands (same → hot
+     * restart, other → stops it and starts the new one). With and without interception must therefore be one identity.
+     */
+    fun testTurningInterceptionOnOrOffKeepsTheIdentityOfTheRunningApp() {
+        val original = config()
+        val saved = original.fields.additionalArgs
+        val delegate = FakeFlutterRunner()
+        val input = service().describe(env(original), emulator) as LaunchInput.Ready
+        val entry = app.resolve(".dart_tool/flutter_intercept/entry_lib__main.dart").toString()
+        val on = LaunchPlan.Rewrite(entry, input.request.additionalArgs + "--dart-define=FLUTTER_INTERCEPT_PROXY=10.0.2.2:8899", null)
+        val off = LaunchPlan.Skip("Flutter Intercept is off")
+
+        service().applyAndRun(env(original), delegate, input, off)
+        val plain = delegate.executed.last() as SdkRunConfig
+        // Exactly what is saved, but a copy: the user's configuration itself is never handed out or changed.
+        assertNotSame(original, plain)
+        assertEquals(saved, plain.fields.additionalArgs)
+        assertEquals(original.fields.filePath, plain.fields.filePath)
+        assertEquals(original.name, plain.name)
+        assertNull(delegate.environments.last().getUserData(InterceptLaunchService.PREPARED))
+
+        service().applyAndRun(env(original), delegate, input, on)
+        assertSame(plain, delegate.executed.last())
+        assertTrue(plain.fields.additionalArgs!!.contains("FLUTTER_INTERCEPT_PROXY"))
+        assertNotNull(delegate.environments.last().getUserData(InterceptLaunchService.PREPARED))
+
+        // Off again, from a rerun of our copy (the tool window's Rerun): nothing of ours is left in the arguments.
+        service().applyAndRun(delegate.environments.last(), delegate, input, off)
+        assertSame(plain, delegate.executed.last())
+        assertEquals(saved, plain.fields.additionalArgs)
+        assertNull(delegate.environments.last().getUserData(InterceptLaunchService.PREPARED))
+        assertEquals(saved, original.fields.additionalArgs)
+        assertEquals(3, delegate.executed.size)
+    }
+
     private class FakeFlutterRunner : com.intellij.execution.runners.ProgramRunner<com.intellij.execution.configurations.RunnerSettings> {
         var refuse: (com.intellij.execution.configurations.RunProfile) -> Boolean = { false }
         val executed = CopyOnWriteArrayList<com.intellij.execution.configurations.RunProfile>()
+        val environments = CopyOnWriteArrayList<ExecutionEnvironment>()
         override fun getRunnerId() = "FakeFlutterRunner"
         override fun canRun(executorId: String, profile: com.intellij.execution.configurations.RunProfile) = !refuse(profile)
-        override fun execute(environment: ExecutionEnvironment) { executed.add(environment.runProfile) }
+        override fun execute(environment: ExecutionEnvironment) { executed.add(environment.runProfile); environments.add(environment) }
     }
 
     fun testSessionWatcherReportsStartAndEnd() {

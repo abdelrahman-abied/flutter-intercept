@@ -18,6 +18,8 @@
     without a warning.
   - Pressing **Run** while the same app ran in **Debug** (or the other way round), or while it was still starting,
     started a second app whose traffic was not intercepted. Now a message asks you to stop the first one.
+  - Turning interception on or off while the app ran, then pressing **Run** or **Debug** again, started a second app next to
+    the first. Now the new one replaces it.
   - The file and line next to **Called from** open the code when you click them.
 
 ## 0.16.1 (preview)

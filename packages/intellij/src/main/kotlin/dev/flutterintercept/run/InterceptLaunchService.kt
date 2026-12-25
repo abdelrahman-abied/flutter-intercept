@@ -234,38 +234,52 @@ class InterceptLaunchService(private val project: Project) : Disposable {
         if (!Files.isRegularFile(program)) error("the generated entry does not exist: $program")
         val args = RunArgs.patchedArgs(rewrite.additionalArgs, program, Path.of(input.request.program), input.appDir)
         val clone = patchedClone(input.original, args)
-        val patched = ExecutionEnvironmentBuilder(env)
-            .runProfile(clone)
-            .executionId(env.executionId)
-            .apply { env.dataContext?.let { dataContext(it) } }
-            .build(env.callback) // public `build(Callback)`: keeps a caller's callback (`setCallback` is internal API)
+        val patched = environmentFor(env, clone)
         patched.putUserData(PREPARED, PreparedLaunch(input.request.launchId, input.request.deviceId, input.original.name))
         return patched
     }
 
+    /** [env] with [config] as its profile: same settings, executor, target and runner. */
+    private fun environmentFor(env: ExecutionEnvironment, config: SdkRunConfig): ExecutionEnvironment =
+        ExecutionEnvironmentBuilder(env)
+            .runProfile(config)
+            .executionId(env.executionId)
+            .apply { env.dataContext?.let { dataContext(it) } }
+            .build(env.callback) // public `build(Callback)`: keeps a caller's callback (`setCallback` is internal API)
+
     /** Our copy of [original] with [args] as its additional args. [original] itself is only read. */
-    fun patchedClone(original: SdkRunConfig, args: List<String>): SdkRunConfig {
+    fun patchedClone(original: SdkRunConfig, args: List<String>): SdkRunConfig = launchCopy(original, RunArgs.join(args))
+
+    /**
+     * The one copy we launch for [original], intercepted or not. The Flutter plugin recognizes its running app by
+     * configuration identity, then compares the commands: the same → hot restart, another → it stops the app and starts
+     * the new command. With two identities, turning interception on or off started a second app next to the first.
+     */
+    private fun launchCopy(original: SdkRunConfig, additionalArgs: String?): SdkRunConfig {
         val clone = synchronized(clones) {
             clones.getOrPut(original) {
                 (original.clone() as SdkRunConfig).also { it.putUserData(ORIGINAL, WeakReference(original)) }
             }
         }
         clone.name = original.name
-        clone.fields = copyFields(original.fields).also { it.additionalArgs = RunArgs.join(args) }
+        clone.fields = copyFields(original.fields).also { it.additionalArgs = additionalArgs }
         return clone
     }
 
-    /** EDT: the user's configuration exactly as saved (never our copy), with the reason logged once per change. */
+    /** EDT: what the user's configuration says, exactly as saved, with the reason logged once per change. */
     fun runUnchanged(env: ExecutionEnvironment, delegate: ProgramRunner<*>, reason: String) {
         if (project.isDisposed) return
         val original = originalOf(env)
         val name = original?.name ?: env.runProfile.name
         if (lastReason.put(name, reason) != reason) LOG.info("Flutter Intercept: not intercepting $name: $reason")
         else LOG.debug("Flutter Intercept: not intercepting $name: $reason")
-        val target = if (original != null && original !== env.runProfile) {
-            ExecutionEnvironmentBuilder(env).runProfile(original).executionId(env.executionId)
-                .apply { env.dataContext?.let { dataContext(it) } }.build(env.callback)
-        } else env
+        val target = if (original == null) env else try {
+            environmentFor(env, launchCopy(original, original.fields.additionalArgs))
+        } catch (e: Throwable) {
+            if (e is ProcessCanceledException) throw e
+            LOG.warn("Flutter Intercept: could not copy $name (${e.javaClass.simpleName}); launching the configuration itself")
+            if (original === env.runProfile) env else environmentFor(env, original)
+        }
         target.putUserData(PREPARED, null)
         try {
             delegate.execute(target)

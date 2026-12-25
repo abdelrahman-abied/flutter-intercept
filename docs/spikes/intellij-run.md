@@ -135,7 +135,10 @@ root libraries: …/.dart_tool/flutter_intercept/entry_lib__main.dart      (emul
      new `ExecutionEnvironment` via `ExecutionEnvironmentBuilder(env).runProfile(copy)` (same settings, executor,
      target, user data, **runner = ours**, so the toolbar's Rerun prepares again), then `FlutterRunner.execute`. If
      that throws, the configuration runs unchanged; if that throws too, the platform's error reporting.
-  4. Unchanged path: the user's configuration (also when a rerun hands us our old copy), our launch marker cleared.
+  4. Unchanged path: the same copy with the user's own fields, exactly as saved (until 0.17.0: the configuration itself);
+     our launch marker cleared. One identity for both paths matters: the plugin finds the running app by configuration
+     identity and then compares the commands (same → hot restart, other → it stops the app and starts the new command).
+     With two identities, turning interception on or off and pressing Run started a second app next to the first.
   - One log line per decision in idea.log: `Flutter Intercept: <config> on <device> (<kind>, <mode>) runs <entry>`
     or `Flutter Intercept: not intercepting <config>: <reason>` (repeated identical reasons go to debug level). The
     args, the VM service URI and the LAN token are never logged.
@@ -235,10 +238,9 @@ again → hot restart", Android Profiler.
 4. Press Run again while the app runs: hot restart (Flutter's behaviour), no second instance. Stop: session ends.
 5. Turn interception off (Tools → Flutter Intercept → Toggle) and Run: `not intercepting main.dart: …`, plain launch.
 6. "Run in Flutter Release Mode" (Flutter menu): `not intercepting main.dart: release build: never intercepted`.
-7. While the app runs in Debug, press Run: a message, no second app.
-
-Not tried: turning interception on or off while the app runs, then Run again in the same mode. From the code, the plugin
-won't recognize the running app (its identity is our copy, or the original) and starts a second one: stop the app first.
+7. While the app runs in Debug, press Run (⌃R): a message, no second app. The same with interception off.
+8. Turn interception off while the app runs and press the same button: the app is replaced by one without interception.
+   Turn it on and press again: replaced by an intercepted one. Never two apps. Pressed without a change: hot restart.
 
 ## LAN token in the launch args (REVIEW-9 #7)
 
