@@ -19,7 +19,6 @@ import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.fileChooser.FileChooser
 import com.intellij.openapi.fileChooser.FileChooserFactory
 import com.intellij.openapi.fileChooser.FileSaverDescriptor
-import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.fileEditor.OpenFileDescriptor
 import com.intellij.openapi.fileTypes.FileTypeManager
 import com.intellij.openapi.fileTypes.PlainTextFileType
@@ -148,7 +147,7 @@ object UiRequestHandler {
             val f = el as? JsonObject ?: continue
             val name = fileNameFor(f.optString("name") ?: "untitled", f.optString("language"))
             val vf = LightVirtualFile(name, fileType(name), f.optString("content") ?: "")
-            FileEditorManager.getInstance(project).openEditor(OpenFileDescriptor(project, vf), true)
+            OpenFileDescriptor(project, vf).navigate(true)
         }
         return null
     }
