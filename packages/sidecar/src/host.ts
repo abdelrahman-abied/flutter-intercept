@@ -681,10 +681,12 @@ export class SidecarHost {
       isOurProxy: (_host, port) => port === this.proxyHost.port || port === this.proxyHost.lan?.port,
       onFlutterError: (id, data) => this.appErrors.flutterError(id, data),
       onStructuredErrors: (id, on) => this.appErrors.structured(id, on),
+      onStopped: (id, why) => this.appErrors.stopped(id, why),
       appErrors: () => this.settings.appErrors,
       ...(this.o.webSocket !== undefined ? { webSocket: this.o.webSocket } : {}),
     });
     this.disposers.push(() => this.vm.dispose());
+    this.appErrors.onDidChangeEnabled(() => this.vm.appErrorsChanged());
 
     // AI agents (CONTRACTS §8): the AgentApi behind the MCP server (no Copilot tools outside VS Code).
     this.agentApi = createAgentApi({

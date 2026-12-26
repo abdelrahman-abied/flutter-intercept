@@ -67,6 +67,14 @@ describe('the value the error names', () => {
     expect(link(err(NULL_STRING, NAME), all)).toEqual([{ exchangeId: 'bad', confidence: 'likely', evidence: [{ kind: 'value', path: 'name', expected: 'String', actual: 'Null' }] }]);
   });
 
+  it('a request from a field of a State (`final page = load();`) is one of that class', () => {
+    const e: LinkInput = { at: T, message: 'Null check operator used on a null value', frames: parseDartStack(`#0      _PageState.build (package:app/page.dart:30:${LINES['page.dart:30'].indexOf('!') + 1})`), appFrame: 0 };
+    const at = (fn: string): Partial<Exchange> => ({ source: { frames: [{ fn, uri: 'package:app/page.dart', line: 5, column: 5 }], appFrame: 0 } });
+    const all = (fn: string) => [ex('a', '/a', -300, -200, { error: null }, at(fn))];
+    for (const fn of ['_PageState.initState', 'new _PageState']) expect(brief(link(e, all(fn))), fn).toEqual(['possible a']);
+    for (const fn of ['new _OtherState', '_PageState', 'main']) expect(brief(link(e, all(fn))), fn).toEqual([]);
+  });
+
   it('names a missing key, only in an object like the one the code reads', () => {
     const { name: _n, ...noName } = user();
     const e = err(NULL_STRING, NAME);

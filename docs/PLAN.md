@@ -649,5 +649,26 @@ Decisions: one new dependency (`pdfjs-dist`, loaded on request only); one new se
 - `scripts/e2e/run_device.sh` with entry template v7 on that phone: 30 of 30. jsonplaceholder.typicode.com reset connections from this
   network again, so a local stand-in answered for it. Without the proxy the app was only checked against other servers.
   The phone was left as it was (app removed, packages and settings compared).
+- **VS Code** 1.151.1 with Dart-Code 3.150.0, the packaged VSIX: Dart 39/39, macOS 3/3, **agent suite 13/13** with the new
+  `list_app_errors` (no secret in any of 258 tool outputs; the stand-in answered for jsonplaceholder.typicode.com). The macOS suite first
+  failed 2 of 3: its own check of the entry's fingerprint didn't know the second generated file (§26.5). Fixed in `suite/flutter.ts`.
+- **Android Studio** Rabbit 2 2026.2.2 (own configuration, embedded Chromium 137), the demo on macOS with Run: 8/8. A request with
+  the app error it caused, the list of errors, its line opened in the editor, PDF pages, a WebSocket message held, changed and sent,
+  a resilience check to its end (10 tests, 5 app errors); nothing of ours in the IDE's error log. With *Debug*: see the next point.
+- **Found on the emulator and fixed: the resilience check said "OK" of a screen that had just failed**, when the app ran under the
+  debugger. An IDE stops the app at every uncaught error by default, and the app tells of the error only after Continue, when the 3 s of
+  the test were over. Now time stands still while the app is stopped, the panel says so, and the error's cause is looked for at the time
+  of the stop (§26.2, §26.9). An independent review of the fix found seven more cases (a framework error dated back to the stop,
+  logpoints that kept a check from ending, a late stop, a clock set back, two errors in a row, the setting turned on in a running
+  session, a stop told after an isolate's end); all fixed, but the second of two errors in a row may stay "possibly related". Checked:
+  4000 random runs without a violation, 3000 runs without stops the same as before the fix, and undoing any of five fixes fails a test.
+  In Android Studio with *Debug* (the app stopped three times for one error, 8 s each): "App error" with its request, 5/5 steps.
+  In VS Code on an Android 17 emulator with the final package: an error held for 40 s and one that stopped the app three times for 15 s
+  each both end as "App error" with a likely cause; a breakpoint held for 8 s stays "OK"; launch, isolates, rules with hot restart and
+  stop pass. With the packages before the review also: an app proxy of its own, profile mode, no request sources, gRPC on, mocked and
+  off, and stopping the session while the app is held. Interception off, release mode and the bypass warnings passed only against a
+  reachable server, because this network resets connections to jsonplaceholder.typicode.com.
+- Unit tests after the fix: 5,876 passed (extension 3690, webview 1124, proxy 830, CLI 144, sidecar 88), plugin 131, verifier
+  Compatible. Two speed tests of the webview failed now and then on a busy computer; they compare or allow more now (10/10 full runs).
 - Found there and fixed: with two badges the path of a request was squeezed out of the list at medium widths; in VS Code's dark themes
   an empty round button looked like the chosen one (VS Code doesn't set `color-scheme` for its panels).

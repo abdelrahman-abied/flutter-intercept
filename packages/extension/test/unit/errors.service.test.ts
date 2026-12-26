@@ -100,6 +100,75 @@ describe('app errors', () => {
     expect(all.map((e) => e.at)).toEqual(all.map((e) => e.at).sort((a, b) => a - b));
   });
 
+  it('an app the debugger stopped at the error: its cause is looked for at the time of the stop', () => {
+    // `throw HttpException('… 503')`: that status is a fact for 3 s after the answer; the error is printed after Continue.
+    const status = (over: { stop?: 'exception' | 'other'; wait?: number; early?: boolean; before?: number }) => {
+      const { service, print, clock, exchanges } = started();
+      exchanges.push(user('a', 1000, 1100, 'x', { status: 503 }));
+      clock.to(1110);
+      for (let i = 0; i < 2 && over.before !== undefined; i++) {
+        service.stopped('s', 'exception');
+        clock.tick(8000);
+        service.stopped('s', undefined);
+        clock.tick(over.before);
+      }
+      if (over.stop) service.stopped('s', over.stop);
+      clock.to(61_110);
+      if (over.early) print(thrown('Exception: status code 503')); // the console can be faster than the VM service
+      service.stopped('s', undefined);
+      clock.to(61_110 + (over.wait ?? 60));
+      if (!over.early) print(thrown('Exception: status code 503'));
+      clock.tick(5000);
+      const [first] = service.errors();
+      expect(first.at).toBe(61_110 + (over.early ? 0 : over.wait ?? 60)); // when it was read, as ever
+      print(thrown('Exception: status code 503', 5)); // another one later is not that error
+      clock.tick(5000);
+      expect(links(service.errors()[1])).toEqual([]);
+      return links(first);
+    };
+    expect(status({ stop: 'exception' })).toEqual(['likely a']);
+    expect(status({ stop: 'exception', early: true })).toEqual(['likely a']);
+    expect(status({ stop: 'exception', before: 20 })).toEqual(['likely a']); // three stops for one error, as in a real app
+    expect(status({ stop: 'exception', before: 600 })).toEqual([]); // that is another error
+    expect(status({ stop: 'exception', wait: 600 })).toEqual([]);
+    expect(status({ stop: 'other' })).toEqual([]);
+    expect(status({})).toEqual([]);
+  });
+
+  it('a framework error after a stop is looked at in its own time first, and leaves the stop to the uncaught one', () => {
+    const { service, print, clock, exchanges } = started();
+    const wrong = { status: 503 };
+    exchanges.push(user('a', 1000, 1100, 'x', wrong));
+    clock.to(1110);
+    service.stopped('s', 'exception');
+    exchanges.push(user('b', 1110, 61_000, 'x', wrong)); // answered while the app stood still
+    clock.to(61_110);
+    service.stopped('s', undefined);
+    clock.tick(10);
+    service.flutterError('s', event('Exception: status code 503'));
+    print(thrown('Exception: status code 503'));
+    clock.tick(5000);
+    expect(service.errors().map((e) => [e.source, ...links(e)])).toEqual([['flutter', 'likely b'], ['unhandled', 'likely a']]);
+  });
+
+  it('two uncaught errors, each with its own stop', () => {
+    const { service, print, clock, exchanges } = started();
+    exchanges.push(user('a', 1000, 1100, 'x', { status: 503 }));
+    clock.to(1110);
+    service.stopped('s', 'exception');
+    clock.tick(8000);
+    service.stopped('s', undefined);
+    exchanges.push(user('b', clock.t, clock.t + 5, 'x', { status: 404 }));
+    clock.tick(10);
+    service.stopped('s', 'exception'); // the second is there before the first was read
+    print(thrown('Exception: status code 503'));
+    clock.tick(8000);
+    service.stopped('s', undefined);
+    print(thrown('Exception: status code 404', 9));
+    clock.tick(5000);
+    expect(service.errors().map(links)).toEqual([['likely a'], ['likely b']]);
+  });
+
   it('is a new error after a hot restart, as far as the requests tell', () => {
     const { service, print, clock, exchanges } = started();
     exchanges.push(user('a', 1000, 1001, 'x', { run: 'r1' }), user('b', 5000, 5001, 'x', { run: 'r2' }));

@@ -72,6 +72,47 @@ describe('the resilience check in the host (§26.9)', () => {
     expect(s.host.rules).toEqual([mine]);
   });
 
+  it('an app the debugger stops at the error: the panel says so, and the result waits for Continue', async () => {
+    const s = await running();
+    await s.start({ cases: ['empty'] });
+    s.call('bad');
+    await vi.advanceTimersByTimeAsync(30);
+    s.errors.stopped('s', 'exception');
+    await vi.advanceTimersByTimeAsync(300);
+    expect(runOf(s.got)).toMatchObject({ state: 'running', appStopped: true });
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(runOf(s.got)!.endpoints[0].cases.empty).toEqual({ state: 'testing', exchangeId: 'bad' });
+    s.errors.stopped('s', undefined);
+    expect(runOf(s.got)!.appStopped).toBeUndefined();
+    s.errors.console('s', thrown('Null check operator used on a null value'));
+    await vi.advanceTimersByTimeAsync(7000);
+    expect(runOf(s.got)).toMatchObject({ state: 'done', endpoints: [{ cases: { empty: { state: 'error', exchangeId: 'bad' } } }] });
+  });
+
+  // Two screens fail one after the other: the first stops the app, the bad answer comes meanwhile, and the error of the second is
+  // there before the console has told of the first.
+  it('a build error right after Continue is not dated back to the stop: it is the bad answer\'s', async () => {
+    const s = await running();
+    s.host.push(ex('old', { url: 'https://api.example.com/v1/me', startedAt: Date.now(), durationMs: 5, responseBody: text('{"name":null}') }));
+    await vi.advanceTimersByTimeAsync(5000);
+    await s.start({ cases: ['empty'] });
+    s.errors.stopped('s', 'exception');
+    await vi.advanceTimersByTimeAsync(20);
+    const rule = s.host.checkRule!;
+    s.host.push(ex('bad', { url: 'https://api.example.com/v1/me', startedAt: Date.now(), durationMs: 5, matchedRuleId: rule.id, simulated: 'Mutated: $', responseBody: text('{"name":null}') }));
+    await vi.advanceTimersByTimeAsync(60_000);
+    s.errors.stopped('s', undefined);
+    await vi.advanceTimersByTimeAsync(10);
+    s.errors.flutterError('s', {
+      description: 'Exception caught by widgets library',
+      properties: [{ type: 'ErrorSummary', description: "type 'Null' is not a subtype of type 'String'" }, { type: 'DiagnosticsStackTrace', name: 'stack', properties: [] }],
+      renderedErrorText: "type 'Null' is not a subtype of type 'String'\n#0      new User.fromJson (package:app/user.dart:4:20)\n",
+    });
+    s.errors.console('s', thrown('Null check operator used on a null value', 9));
+    await vi.advanceTimersByTimeAsync(9000);
+    expect(runOf(s.got)).toMatchObject({ state: 'done', endpoints: [{ cases: { empty: { state: 'error', exchangeId: 'bad' } } }] });
+  });
+
   it('a panel that attaches later sees the running check', async () => {
     const s = await running();
     await s.start();

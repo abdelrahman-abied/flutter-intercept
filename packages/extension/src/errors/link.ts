@@ -145,7 +145,11 @@ function functionOf(f: StackFrame): string {
   return fn;
 }
 
-const classOf = (fn: string): string | undefined => (fn.includes('.') ? fn.slice(0, fn.indexOf('.')) : undefined);
+/** `fn` = functionOf(f). `new _PageState` (a field `final page = load();`) names no member, only the class. */
+function classOf(f: StackFrame, fn: string): string | undefined {
+  if (fn.includes('.')) return fn.slice(0, fn.indexOf('.'));
+  return f.fn.startsWith('new ') ? fn : undefined;
+}
 
 function addCall(c: Candidate, appFrames: readonly StackFrame[], isApp: (f: StackFrame) => boolean): void {
   const src = c.e.source;
@@ -159,7 +163,7 @@ function addCall(c: Candidate, appFrames: readonly StackFrame[], isApp: (f: Stac
     const fn = functionOf(f);
     // Everything an app does is called from main(): sharing it says nothing, unless main() itself made the request.
     if (fn !== 'main' || f === own) fns.add(`${f.uri} ${fn}`);
-    const cls = classOf(fn);
+    const cls = classOf(f, fn);
     if (cls) classes.set(`${f.uri} ${cls}`, cls);
   }
   let caller: string | undefined;
@@ -172,7 +176,7 @@ function addCall(c: Candidate, appFrames: readonly StackFrame[], isApp: (f: Stac
       return;
     }
     if (fns.has(`${f.uri} ${fn}`)) caller ??= fn;
-    cls ??= classes.get(`${f.uri} ${classOf(fn) ?? ''}`);
+    cls ??= classes.get(`${f.uri} ${classOf(f, fn) ?? ''}`);
   }
   if (caller) {
     c.call = 2;

@@ -570,9 +570,10 @@ export function activate(context: vscode.ExtensionContext): FlutterInterceptApi 
     // CONTRACTS §26.2
     onFlutterError: (id, data) => appErrors.flutterError(id, data),
     onStructuredErrors: (id, on) => appErrors.structured(id, on),
+    onStopped: (id, why) => appErrors.stopped(id, why),
     appErrors: () => appErrors.enabled,
   });
-  context.subscriptions.push(vm);
+  context.subscriptions.push(vm, appErrors.onDidChangeEnabled(() => vm.appErrorsChanged()));
   const contractCheckEnabled = () => vscode.workspace.getConfiguration('flutterIntercept').get<boolean>('contractCheck', true);
 
   /** Opens a workspace file a rule refers to, creating it only if missing (REVIEW-6 #5/#7 guards). */

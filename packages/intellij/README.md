@@ -118,7 +118,8 @@ Step-by-step walkthroughs: [No test server](../extension/README.md#mock-your-app
   reason. A click on the line of code opens it in the editor. It can be turned off in **Settings → Tools → Flutter Intercept**.
   [Step by step](../extension/README.md#find-the-response-that-broke-the-app).
 - **Resilience check** gives the app bad answers on purpose, one at a time, and shows which ones end in an app error. Use the
-  app meanwhile: a test runs the next time the app asks for that endpoint.
+  app meanwhile: a test runs the next time the app asks for that endpoint. With **Debug** the IDE may stop the app at an error:
+  the check waits until you press **Resume Program**.
   [Step by step](../extension/README.md#check-how-the-app-takes-bad-answers).
 - **WebSocket messages**: send one to the app or the server, or hold, change and drop them.
   [Step by step](../extension/README.md#send-pause-and-edit-websocket-messages).

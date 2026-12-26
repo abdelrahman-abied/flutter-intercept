@@ -136,6 +136,22 @@ describe('the setting flutterIntercept.appErrors', () => {
     expect(errors.errors().map((e) => e.message)).toEqual(['boom', 'from the text']);
   });
 
+  it('says while the debugger has an app stopped; with two, until both run', () => {
+    const { errors } = make();
+    const seen: boolean[] = [];
+    errors.onDidChangeAppStopped(() => seen.push(errors.appStopped));
+    errors.stopped('unknown', 'exception'); // not a session of ours
+    errors.sessionStarted('a');
+    errors.sessionStarted('b');
+    errors.stopped('a', 'other');
+    errors.stopped('a', 'exception');
+    errors.stopped('b', 'exception');
+    errors.stopped('a', undefined);
+    expect(seen).toEqual([true]);
+    errors.sessionEnded('b'); // ended while it was stopped
+    expect(seen).toEqual([true, false]);
+  });
+
   it('after dispose nothing starts again', () => {
     const { errors, set } = make();
     errors.dispose();

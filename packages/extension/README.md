@@ -1010,7 +1010,8 @@ You'll go from a red screen to the answer that caused it.
 
 **Tip:** "possibly related" means the evidence is weak, and an error without a request has nothing to do with your traffic as
 far as we can tell. Errors your app catches itself aren't listed. **Hide** the ones you know. With several apps running, an
-error can point to a request of the other one.
+error can point to a request of the other one. When you debug, the IDE may stop the app at the error first: it's listed
+once you press **Continue**.
 
 ### Check how the app takes bad answers
 
@@ -1028,7 +1029,9 @@ You'll find out which screens can't handle an error before your users do.
 
 ![Resilience check: endpoints and bad answers in a table, three of them ended in an app error](media/screenshots/resilience-check-dark.png)
 
-**Tip:** a bar says that the app is getting bad answers on purpose, and **Stop** ends it at once. Only GET requests with a JSON
+**Tip:** when you debug, the IDE may stop the app at an error. The check then waits until you press **Continue**.
+
+A bar says that the app is getting bad answers on purpose, and **Stop** ends it at once. Only GET requests with a JSON
 answer are offered, and nothing that reaches your server is changed. The check never touches your rules. If two apps run, the
 first one that asks for the endpoint gets the bad answer.
 

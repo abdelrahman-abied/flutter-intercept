@@ -636,6 +636,19 @@ describe('resilience check (§26.9)', () => {
     expect($('.fault-bar')).toBeNull();
   });
 
+  it('an app the debugger has stopped: the bar and the results say what to do, and it goes away', async () => {
+    await show(traffic(), { more: [{ type: 'faultRun', run: RUN() }] });
+    await click(button('Show results'));
+    const region = $('.fault-stopped-now')!; // there before it says something, or a screen reader is silent
+    expect([region.getAttribute('role'), text(region)]).toEqual(['status', '']);
+    await emit({ type: 'faultRun', run: RUN({ appStopped: true }) });
+    expect(text(region)).toContain('The debugger has stopped the app, and the check waits. Press Continue (Resume) in the IDE.');
+    expect(text($('.check-panel .msg.warn'))).toContain('Press Continue (Resume)');
+    await emit({ type: 'faultRun', run: RUN() });
+    expect(text(region)).toBe('');
+    expect($('.check-panel .msg.warn')).toBeNull();
+  });
+
   it('the table says each result with an icon and a word; a cell opens its error or its request', async () => {
     await show(traffic(), { more: [errors(), { type: 'faultRun', run: RUN() }] });
     await click(button(/^Resilience check/));

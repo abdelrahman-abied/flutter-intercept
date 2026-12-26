@@ -17,6 +17,8 @@ export interface AppErrorService {
   sessionEnded(id: string): void;
   /** Whether the VM service's `Extension` stream of this session is being read. */
   structured(id: string, on: boolean): void;
+  /** The debugger has stopped the app (`exception`: at an error), or it runs again (undefined). */
+  stopped(id: string, why: 'exception' | 'other' | undefined): void;
   console(id: string, text: string, stream?: 'stdout' | 'stderr'): void;
   /** `extensionData` of a `Flutter.Error` event. */
   flutterError(id: string, data: unknown): void;
@@ -57,6 +59,8 @@ const LINK_AGAIN_MS = 2000;
 const REST = 9;
 /** The framework prints its errors as text only when it doesn't send them as events; this long an event may still come. */
 const TEXT_HOLD_MS = 1000;
+/** An app that was stopped at an uncaught error prints it this soon after Continue. */
+const AFTER_STOP_MS = 500;
 
 interface Session {
   id: string;
@@ -65,6 +69,15 @@ interface Session {
   /** An event has come: this app sends its framework errors as data. */
   events: boolean;
   held: Set<unknown>;
+  /** The debugger's stops at an error that hasn't been printed yet: the first, the last, and when the app went on. */
+  stop?: { first: number; last: number; to?: number };
+}
+
+interface Occurred {
+  /** When it was read. */
+  at: number;
+  /** When it happened, if the debugger stopped the app there: the answers before that time explain it. */
+  thrownAt?: number;
 }
 
 interface Entry {
@@ -73,9 +86,9 @@ interface Entry {
   session: Session;
   run?: string;
   /** The next look at the exchanges, for the occurrence at `at`. */
-  link?: { at: number; due: number; second: boolean };
+  link?: Occurred & { due: number; second: boolean };
   /** An occurrence after that one. */
-  again?: number;
+  again?: Occurred;
   linkedAt: number;
   /** Both looks of one occurrence are over; one of them found an answer that the text quotes. */
   settled?: true;
@@ -158,7 +171,17 @@ export function createAppErrorService(deps: AppErrorDeps): AppErrorService {
     if (!job) return;
     let found: ErrorLink[] = [];
     try {
-      found = linkError({ ...e.error, at: job.at }, deps.exchanges(), deps);
+      const look = (at: number) => linkError({ ...e.error, at }, deps.exchanges(), deps);
+      if (job.thrownAt === undefined) found = look(job.at);
+      else {
+        // An uncaught error after a stop is the one the app was stopped at; one of the framework may be, or came right after it.
+        const [first, second] = e.error.source === 'unhandled' ? [job.thrownAt, job.at] : [job.at, job.thrownAt];
+        found = look(first);
+        if (!found.some(isLikely)) {
+          const other = look(second);
+          if (!found.length || other.some(isLikely)) found = other;
+        }
+      }
     } catch (err) {
       deps.log?.(`App errors: could not look for the response behind an error: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -169,8 +192,8 @@ export function createAppErrorService(deps: AppErrorDeps): AppErrorService {
       e.error = { ...e.error, links };
       changed();
     }
-    if (!job.second && !found.some((l) => l.confidence === 'likely')) {
-      e.link = { at: job.at, due: Math.max(job.at + LINK_AGAIN_MS, e.linkedAt), second: true };
+    if (!job.second && !found.some(isLikely)) {
+      e.link = { ...job, due: Math.max(job.at + LINK_AGAIN_MS, e.linkedAt), second: true };
     } else {
       e.link = undefined;
       e.settled = true;
@@ -179,13 +202,26 @@ export function createAppErrorService(deps: AppErrorDeps): AppErrorService {
   };
 
   /** An error that comes again and again is looked at once every 2 s. */
-  const nextLink = (e: Entry, at: number): void => {
+  const nextLink = (e: Entry, o: Occurred): void => {
     if (e.link) {
-      e.again = at;
+      e.again = o;
       return;
     }
     e.again = undefined;
-    e.link = { at, due: Math.max(at + LINK_MS, e.linkedAt + LINK_AGAIN_MS), second: false };
+    e.link = { ...o, due: Math.max(o.at + LINK_MS, e.linkedAt + LINK_AGAIN_MS), second: false };
+  };
+
+  /** The first uncaught error after a stop at an error is that one. */
+  const occurrence = (s: Session, { at, source }: CapturedError): Occurred => {
+    const { stop } = s;
+    if (!stop || at < stop.first) return { at };
+    if (stop.to !== undefined && at > stop.to + AFTER_STOP_MS) {
+      s.stop = undefined;
+      return { at };
+    }
+    // Stopped again already: that is the next error's.
+    if (source === 'unhandled') s.stop = stop.to === undefined && stop.last > stop.first ? { first: stop.last, last: stop.last } : undefined;
+    return { at, thrownAt: stop.first };
   };
 
   // ---- recording
@@ -246,11 +282,11 @@ export function createAppErrorService(deps: AppErrorDeps): AppErrorService {
       const { error } = same;
       same.error = { ...error, at: Math.min(error.at, c.at), lastAt: Math.max(error.lastAt, c.at), count: error.count + 1 };
       same.run ??= inRun;
-      nextLink(same, c.at);
+      nextLink(same, occurrence(session, c));
     } else {
       const error: AppError = { ...seen, id: `err-${ids.next++}`, lastAt: c.at, count: 1, links: [] };
       const entry: Entry = { error, key, session, linkedAt: -Infinity, ...(inRun !== undefined ? { run: inRun } : {}) };
-      nextLink(entry, c.at);
+      nextLink(entry, occurrence(session, c));
       entries.push(entry);
       if (entries.length > MAX_ERRORS) {
         // The one that has been quiet the longest, not the one that began first.
@@ -307,6 +343,17 @@ export function createAppErrorService(deps: AppErrorDeps): AppErrorService {
       s.reading = on;
       if (!on) s.events = false;
     },
+    stopped(id, why) {
+      const s = sessions.get(id);
+      if (!s) return;
+      const { stop } = s;
+      const at = now();
+      if (why === 'exception') {
+        // One uncaught async error stops the app several times, a few ms after each Continue: it was thrown at the first.
+        const same = stop && (stop.to === undefined || at - stop.to <= AFTER_STOP_MS);
+        s.stop = { first: same ? stop.first : at, last: at };
+      } else if (stop && stop.to === undefined) stop.to = at;
+    },
     console(id, text, stream) {
       if (typeof text === 'string' && text) sessions.get(id)?.console.feed(text, stream);
     },
@@ -355,6 +402,8 @@ export function createAppErrorService(deps: AppErrorDeps): AppErrorService {
     },
   };
 }
+
+const isLikely = (l: ErrorLink): boolean => l.confidence === 'likely';
 
 /**
  * A newer look at one occurrence knows more (sources, later answers), so it replaces what was only `possible`; the `likely` ones of

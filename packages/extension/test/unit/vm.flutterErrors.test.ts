@@ -123,6 +123,7 @@ describe('the feed of structured errors', () => {
     expect(FakeWs.all[0].sent).toEqual([
       { method: 'streamListen', params: { streamId: 'Isolate' } },
       { method: 'streamListen', params: { streamId: 'Extension' } },
+      { method: 'streamListen', params: { streamId: 'Debug' } },
       { method: 'getVM', params: {} },
       { method: STRUCTURED_ERRORS_RPC, params: { isolateId: 'isolates/1' } },
     ]);
@@ -302,6 +303,58 @@ describe('the session watcher', () => {
     }
   });
 
+  it('the debugger stops the app at an error, at a breakpoint, by hand; it runs again', async () => {
+    const stops: [string, string | undefined][] = [];
+    const h = host({ onStopped: (id, why) => stops.push([id, why]) });
+    await h.start();
+    const debug = (kind: string, id: string | undefined = 'isolates/1') => h.feeds()[0].notify('Debug', { type: 'Event', kind, isolate: { id, name: 'main' } });
+    const seen = () => stops.splice(0).map(([id, why]) => `${id} ${why}`);
+    for (const kind of ['PauseStart', 'PauseExit', 'PausePostRequest', 'BreakpointAdded', 'Inspect', 'Resume']) debug(kind); // every isolate starts and ends so
+    expect(seen()).toEqual([]);
+    debug('PauseException');
+    debug('PauseException');
+    debug('Resume');
+    expect(seen()).toEqual(['s1 exception', 's1 undefined']);
+    debug('PauseBreakpoint');
+    debug('PauseException', 'isolates/2'); // two at once: the error is told
+    debug('Resume', 'isolates/2');
+    debug('Resume');
+    expect(seen()).toEqual(['s1 other', 's1 exception', 's1 other', 's1 undefined']);
+    debug('PauseInterrupted');
+    h.feeds()[0].notify('Isolate', { kind: 'IsolateExit', isolate: { id: 'isolates/1' } }); // a hot restart ends it
+    expect(seen()).toEqual(['s1 other', 's1 undefined']);
+    debug('PauseException'); // told after its end (a page that was loaded again): nothing would take it back
+    expect(seen()).toEqual([]);
+    debug('PauseException', 'isolates/3');
+    h.w.detach('s1');
+    expect(seen()).toEqual(['s1 exception', 's1 undefined']);
+    h.w.dispose();
+  });
+
+  it('a lost connection says "runs"; the next one asks', async () => {
+    const stops: (string | undefined)[] = [];
+    const h = host({ onStopped: (_, why) => stops.push(why) });
+    await h.start();
+    h.feeds()[0].notify('Debug', { kind: 'PauseException', isolate: { id: 'isolates/1' } });
+    expect(FakeWs.all[0].sent.some((m) => m.method === 'getIsolate')).toBe(false);
+    FakeWs.answers.getIsolate = { type: 'Isolate', pauseEvent: { kind: 'PauseException' } };
+    h.feeds()[0].close();
+    expect(stops).toEqual(['exception', undefined]);
+    await run(RECONNECT_MS[0] + 20);
+    expect(stops).toEqual(['exception', undefined, 'exception']);
+    h.w.dispose();
+  });
+
+  it('an app without a Debug stream still tells its errors', async () => {
+    FakeWs.answers.streamListen = (p: Record<string, unknown>) => (p.streamId === 'Debug' ? rpcError('no such stream', 100) : { type: 'Success' });
+    const h = host();
+    await h.start();
+    h.feeds()[0].error(1);
+    expect(h.on).toEqual([['s1', true]]);
+    expect(h.errors).toHaveLength(1);
+    h.w.dispose();
+  });
+
   it('none without a listener, or with the setting off or unreadable', async () => {
     const throws = () => {
       throw new Error('no settings');
@@ -317,6 +370,23 @@ describe('the session watcher', () => {
     const h = host({ appErrors: () => true });
     await h.start();
     expect(h.feeds()).toHaveLength(1);
+    h.w.dispose();
+  });
+
+  it('app errors turned on while the app runs: connected then, once', async () => {
+    let on = false;
+    const h = host({ appErrors: () => on });
+    await h.start();
+    h.w.sessionStarted('not ours', dap);
+    h.w.appErrorsChanged();
+    await run();
+    expect(h.feeds()).toHaveLength(0);
+    on = true;
+    h.w.appErrorsChanged();
+    h.w.appErrorsChanged();
+    await run();
+    expect(h.feeds()).toHaveLength(1);
+    expect(h.on).toEqual([['s1', true]]);
     h.w.dispose();
   });
 

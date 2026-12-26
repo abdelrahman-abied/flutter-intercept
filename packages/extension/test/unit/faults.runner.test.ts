@@ -5,7 +5,7 @@ import type { Exchange, Rule } from '@flutter-intercept/proxy';
 import { matches } from '@flutter-intercept/proxy/rules';
 import type { AppError, ErrorLink } from '../../src/errors/types';
 import { createFaultRunner, FAULT_CASES, isCheckRuleId, report, type FaultCase, type FaultRunner, type FaultRunnerDeps } from '../../src/faults';
-import { ANSWER_LIMIT_MS, CALL_WAIT_MS, LINK_WAIT_MS, PROBLEMS, RESEND_MS, RESTART_LIMIT_MS, WATCH_MS } from '../../src/faults/runner';
+import { AFTER_STOP_MS, BY_HAND_MS, ANSWER_LIMIT_MS, CALL_WAIT_MS, LINK_WAIT_MS, PROBLEMS, RESEND_MS, RESTART_LIMIT_MS, SAY_STOPPED_MS, WATCH_MS } from '../../src/faults/runner';
 
 const T0 = Date.UTC(2026, 2, 1);
 const USERS = 'https://api.example.com/users/1';
@@ -20,6 +20,7 @@ class Fake {
   used = new Map<string, number>();
   list: Exchange[] = [];
   errs: AppError[] = [];
+  stopped = false;
   logs: string[] = [];
   released: string[] = [];
   restarts = 0;
@@ -38,6 +39,7 @@ class Fake {
         this.rule = r;
       },
       errors: () => this.errs,
+      appStopped: () => this.stopped,
       log: (m) => void this.logs.push(m),
       release: (id) => void this.released.push(id),
       ...(withRestart
@@ -81,6 +83,12 @@ class Fake {
     this.errs.push(e);
     this.runner.onAppErrors();
     return e;
+  }
+
+  /** The debugger stops the app / Continue. */
+  debugger(stopped: boolean): void {
+    this.stopped = stopped;
+    this.runner.onAppStopped();
   }
 
   keys(...urls: string[]): string[] {
@@ -240,6 +248,181 @@ describe('one bad answer', () => {
     f.call(USERS);
     await tick(WATCH_MS);
     expect(f.states()['error-500']).toBe('ok');
+  });
+});
+
+describe('the debugger stops the app', () => {
+  it('at the error the bad answer caused: no "ok" before Continue, and then the error', async () => {
+    f.start([USERS], ['null-fields', 'unauthorized']);
+    const e = f.call(USERS);
+    await tick(40);
+    f.debugger(true);
+    await tick(SAY_STOPPED_MS);
+    expect(f.runner.run()!.appStopped).toBe(true);
+    await tick(10 * 60_000);
+    expect(f.states()).toEqual({ 'null-fields': 'testing', unauthorized: 'waiting' });
+    f.debugger(false);
+    expect(f.runner.run()).not.toHaveProperty('appStopped');
+    await tick(60);
+    const err = f.error([likely(e.id)]);
+    expect(f.runner.run()!.endpoints[0].cases['null-fields']).toEqual({ state: 'error', exchangeId: e.id, errorId: err.id });
+    await tick(WATCH_MS);
+    expect(f.states().unauthorized).toBe('testing');
+  });
+
+  it('an error without a link counts as well, also when the stop came just before the 3 s were over', async () => {
+    f.start([USERS], ['error-500']);
+    f.call(USERS);
+    await tick(WATCH_MS - 5);
+    f.debugger(true);
+    await tick(20_000);
+    f.debugger(false);
+    await tick(AFTER_STOP_MS - 100);
+    expect(f.states()['error-500']).toBe('testing');
+    f.error();
+    await tick(LINK_WAIT_MS + 100);
+    expect(f.states()['error-500']).toBe('error');
+  });
+
+  it('elsewhere, a breakpoint: what is left of the 3 s runs after Continue', async () => {
+    f.start([USERS], ['error-500']);
+    f.call(USERS);
+    await tick(500);
+    f.debugger(true);
+    f.debugger(true); // told twice
+    await tick(60_000);
+    f.debugger(false);
+    await tick(WATCH_MS - 500 - 1);
+    expect(f.states()['error-500']).toBe('testing');
+    await tick(1);
+    expect(f.states()['error-500']).toBe('ok');
+    f.error(); // too late for it
+    expect(f.states()['error-500']).toBe('ok');
+  });
+
+  it('again and again: each stop counts', async () => {
+    f.start([USERS], ['error-500']);
+    f.call(USERS);
+    for (let i = 0; i < 5; i++) {
+      await tick(200);
+      f.debugger(true);
+      await tick(5000);
+      f.debugger(false);
+    }
+    expect(f.states()['error-500']).toBe('testing');
+    await tick(WATCH_MS - 1000);
+    expect(f.states()['error-500']).toBe('ok');
+  });
+
+  // A conditional breakpoint or a logpoint: the debugger stops the app for a moment each time.
+  it.each([16, 100, 500, 900, 1100])('a logpoint hit every %i ms: the check goes on, and the panel hears nothing of it', async (every) => {
+    f.start([USERS], ['error-500']);
+    f.call(USERS);
+    let told = 0;
+    const sub = f.runner.onDidChange(() => told++);
+    let took = 0;
+    while (f.runner.run()!.state === 'running' && took < 60_000) {
+      f.debugger(true);
+      await tick(2);
+      f.debugger(false);
+      await tick(every - 2);
+      took += every;
+    }
+    sub.dispose();
+    expect(f.states()['error-500']).toBe('ok');
+    expect(took).toBeLessThan(WATCH_MS + 1500);
+    expect(told).toBeLessThanOrEqual(3); // the result and the end
+  });
+
+  it('a stop once the 3 s are over opens them again for nothing', async () => {
+    for (const stop of [false, true]) {
+      f.start([USERS], ['error-500']);
+      f.call(USERS);
+      await tick(WATCH_MS - 100);
+      const early = f.error(); // may still get a link: waited for
+      await tick(500);
+      if (stop) {
+        f.debugger(true);
+        await tick(5000);
+        f.debugger(false);
+      }
+      early.links = [likely('another')];
+      f.error(); // after the time: not this answer's
+      await tick(LINK_WAIT_MS * 2);
+      expect(f.states()['error-500'], `stop ${stop}`).toBe('ok');
+      f.errs = [];
+    }
+  });
+
+  it('the clock is set back before a stop: no longer wait than there was', async () => {
+    f.start([USERS], ['error-500']);
+    f.call(USERS);
+    await tick(100);
+    vi.setSystemTime(Date.now() - 3_600_000);
+    f.debugger(true);
+    await tick(BY_HAND_MS);
+    f.debugger(false);
+    await tick(WATCH_MS);
+    expect(f.states()['error-500']).toBe('ok');
+  });
+
+  it('offline: the half second for the second request stands still too', async () => {
+    f.start([USERS], ['offline']);
+    f.call(USERS);
+    await tick(100);
+    f.debugger(true);
+    await tick(10_000);
+    expect(f.rule).toBeDefined();
+    f.debugger(false);
+    await tick(RESEND_MS - 100);
+    expect(f.rule).toBeUndefined();
+    await tick(WATCH_MS);
+    expect(f.states().offline).toBe('ok');
+  });
+
+  it('before the app has called: "not called" waits as well, and a check can start in a stop', async () => {
+    withRestart();
+    f.stopped = true;
+    f.start([USERS], ['error-500'], true);
+    await tick(SAY_STOPPED_MS);
+    expect(f.runner.run()!.appStopped).toBe(true);
+    f.restarted!();
+    await tick(CALL_WAIT_MS * 3);
+    expect(f.states()['error-500']).toBe('testing');
+    f.debugger(false);
+    await tick(CALL_WAIT_MS - 1);
+    expect(f.states()['error-500']).toBe('testing');
+    await tick(1);
+    expect(f.states()['error-500']).toBe('not-called');
+  });
+
+  it('an answer that ends in a stop, and one that never ends', async () => {
+    f.start([USERS], ['empty']);
+    const e = f.call(USERS, { state: 'pending' });
+    await tick(100);
+    f.debugger(true);
+    await tick(ANSWER_LIMIT_MS * 2);
+    expect(f.runner.run()!.endpoints[0].cases.empty).toEqual({ state: 'testing', exchangeId: e.id });
+    f.end(e, { state: 'completed', status: 200, simulated: 'Mutated: $ → {}' });
+    await tick(30_000);
+    f.debugger(false);
+    await tick(WATCH_MS - 1);
+    expect(f.states().empty).toBe('testing');
+    await tick(1);
+    expect(f.states().empty).toBe('ok');
+  });
+
+  it.each(['stop', 'sessionEnded', 'dispose'] as const)('%s in a stop leaves nothing behind', async (end) => {
+    f.start([USERS, ITEMS], ['error-500']);
+    f.call(USERS);
+    f.debugger(true);
+    f.runner[end]();
+    expect(f.runner.run()).toMatchObject({ state: 'stopped' });
+    expect(f.runner.run()).not.toHaveProperty('appStopped');
+    f.debugger(false);
+    await tick(60_000);
+    expect(f.rule).toBeUndefined();
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
 
@@ -707,7 +890,7 @@ describe('however it ends, nothing is left', () => {
 
   // Every dep, throwing from any of its calls on, at any point of a run.
   type Dep = keyof FaultRunnerDeps;
-  const throwing: Dep[] = ['exchanges', 'setCheckRule', 'restartApp', 'errors', 'now', 'setTimeout', 'clearTimeout', 'log', 'release'];
+  const throwing: Dep[] = ['exchanges', 'setCheckRule', 'restartApp', 'errors', 'now', 'setTimeout', 'clearTimeout', 'log', 'release', 'appStopped'];
   for (const dep of throwing) {
     it(`${dep} throws`, async () => {
       for (const restart of [false, true]) {
@@ -731,6 +914,7 @@ describe('however it ends, nothing is left', () => {
             clearTimeout: (t: never) => clearTimeout(t),
             log: () => undefined,
             release: () => undefined,
+            appStopped: () => f.stopped,
           };
           const wrapped = {
             ...real,
@@ -759,6 +943,11 @@ describe('however it ends, nothing is left', () => {
             f.call(ITEMS);
             if (i % 3 === 0) f.error(i % 2 ? [likely(e.id)] : []);
             if (e.state === 'pending') f.end(e, { state: 'error' });
+            if (i % 4 === 1) {
+              f.debugger(true);
+              await tick(100);
+              f.debugger(false);
+            }
             await tick(i % 5 ? WATCH_MS + 10 : CALL_WAIT_MS + 10);
           }
           if (f.runner.run()?.state === 'running') f.runner.stop();

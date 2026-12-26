@@ -455,6 +455,7 @@ export class InterceptController {
           this.check?.onAppErrors();
         }),
         appErrors.onDidChangeEnabled(() => this.check?.settingsChanged()),
+        appErrors.onDidChangeAppStopped(() => this.check?.onAppStopped()),
       );
     }
     deps.host.on('exchange', (e) => this.onExchange(e));

@@ -50,6 +50,9 @@ export function faultProgress(run: FaultRun): { done: number; total: number; err
   return { done: all.filter(isOver).length, total: all.length, errors: all.filter((r) => r.state === 'error').length };
 }
 
+/** `FaultRun.appStopped`: the bar and the results say what to do. */
+export const APP_STOPPED = 'The debugger has stopped the app, and the check waits. Press Continue (Resume) in the IDE.';
+
 /** What is tested right now: "GET /v1/orders · timeout". */
 export function faultCurrent(run: FaultRun): string | undefined {
   for (const e of run.endpoints) for (const c of FAULT_CASES) if (e.cases[c]?.state === 'testing') return `${e.method} ${e.route} · ${CASE_NAMES[c]}`;

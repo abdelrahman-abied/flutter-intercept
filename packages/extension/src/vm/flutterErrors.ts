@@ -7,8 +7,12 @@
  * watcher's transport or the background-isolate setting is. `onSubscribed(true)` means that these errors really come to
  * us: we listen AND the app posts them (`ext.flutter.inspector.structuredErrors` is on; it is off in no-debug and profile
  * runs, and a tool can switch it). Anything that fails, or a lost connection, is `false`: the host then reads the console.
+ *
+ * The same connection says when the debugger has stopped the app (`Debug` stream): at an uncaught error, by default, and the app
+ * tells of that error only after Continue. Without that stream (`onStopped` is never called) everything else works.
  */
-import type { VmTransport, VmTransportEvent } from './transport';
+import { stopKind, type VmTransport, type VmTransportEvent } from './transport';
+import type { AppStop } from './types';
 
 export interface FlutterErrorFeedDeps {
   /** Opens our own WebSocket to the session's VM service, subscribed to nothing. */
@@ -16,6 +20,8 @@ export interface FlutterErrorFeedDeps {
   /** `extensionData` of a `Flutter.Error` event, as the app sent it. */
   onError(data: unknown): void;
   onSubscribed(on: boolean): void;
+  /** The debugger has stopped an isolate of the app; undefined = all of them run. */
+  onStopped?(why: AppStop | undefined): void;
   log(msg: string): void;
   setTimeout?(fn: () => void, ms: number): unknown;
   clearTimeout?(handle: unknown): void;
@@ -49,11 +55,33 @@ export function createFlutterErrorFeed(deps: FlutterErrorFeedDeps): FlutterError
   let tooLargeLogged = false;
   /** VM time of the last error passed on: DDS sends its history again to a new connection. */
   let lastAt = -Infinity;
+  /** Isolates the debugger has stopped. */
+  const stops = new Map<string, AppStop>();
+  /** Isolates that are gone: in a browser the stop of one can be told after its end, and would never be taken back. */
+  const gone = new Set<string>();
+  let stoppedWhy: AppStop | undefined;
 
   function set(value: boolean): void {
     if (on === value) return;
     on = value;
     deps.onSubscribed(value);
+  }
+
+  function tellStops(): void {
+    const all = [...stops.values()];
+    const why = all.includes('exception') ? 'exception' : all[0];
+    if (why === stoppedWhy) return;
+    stoppedWhy = why;
+    deps.onStopped?.(why);
+  }
+
+  /** Stopped before this connection was there. */
+  async function askStop(t: VmTransport, isolateId: string): Promise<void> {
+    const i = (await t.call('getIsolate', { isolateId }).catch(() => undefined)) as { pauseEvent?: { kind?: unknown } } | undefined;
+    const why = stopKind(i?.pauseEvent?.kind);
+    if (!why || t !== transport) return;
+    stops.set(isolateId, why);
+    tellStops();
   }
 
   /** Whether this isolate posts structured errors. No answer (no Flutter, profile mode, gone) changes nothing. */
@@ -82,9 +110,20 @@ export function createFlutterErrorFeed(deps: FlutterErrorFeedDeps): FlutterError
     } else if (e.kind === 'extension-added') {
       // Registered by every main isolate as it starts (launch, hot restart).
       if (e.rpc === STRUCTURED_ERRORS_RPC) void ask(t, e.isolateId);
+    } else if (e.kind === 'stopped') {
+      if (stops.size < MAX_ISOLATES && !gone.has(e.isolateId)) stops.set(e.isolateId, e.why);
+      tellStops();
+    } else if (e.kind === 'resumed' || e.kind === 'isolate-exit') {
+      if (e.kind === 'isolate-exit') {
+        gone.add(e.isolateId);
+        if (gone.size > MAX_ISOLATES) gone.delete(gone.values().next().value as string);
+      }
+      if (stops.delete(e.isolateId)) tellStops();
     } else if (e.kind === 'closed') {
       transport = undefined;
       set(false);
+      stops.clear();
+      tellStops();
       again();
     }
   }
@@ -124,6 +163,7 @@ export function createFlutterErrorFeed(deps: FlutterErrorFeedDeps): FlutterError
         });
       }
       listening = true;
+      await t.call('streamListen', { streamId: 'Debug' }).catch(() => undefined);
     } catch (e) {
       if (stopped || t !== transport) return; // closed meanwhile: handled there
       deps.log(`Flutter errors come from the console only (${errText(e)})`);
@@ -135,7 +175,9 @@ export function createFlutterErrorFeed(deps: FlutterErrorFeedDeps): FlutterError
     // An app that is already running; one that starts later announces the extension.
     const vm = (await t.call('getVM').catch(() => undefined)) as { isolates?: { id?: unknown; isSystemIsolate?: unknown }[] } | undefined;
     for (const i of (Array.isArray(vm?.isolates) ? vm!.isolates : []).slice(0, MAX_ISOLATES)) {
-      if (typeof i?.id === 'string' && i.isSystemIsolate !== true) void ask(t, i.id);
+      if (typeof i?.id !== 'string' || i.isSystemIsolate === true) continue;
+      void ask(t, i.id);
+      if (retries > 0) void askStop(t, i.id);
     }
   }
 
@@ -153,6 +195,8 @@ export function createFlutterErrorFeed(deps: FlutterErrorFeedDeps): FlutterError
       const t = transport;
       transport = undefined;
       set(false);
+      stops.clear();
+      tellStops();
       t?.close();
     },
   };

@@ -71,6 +71,9 @@ export interface AppErrorsDeps {
 
 export interface AppErrors extends Omit<AppErrorService, 'dispose' | 'quoting'> {
   readonly enabled: boolean;
+  /** The debugger has stopped a running app: what it does next, its error too, comes after Continue. */
+  readonly appStopped: boolean;
+  onDidChangeAppStopped(l: () => void): { dispose(): void };
   /** CONTRACTS §26.12: what both hosts give the agent API; with the setting off agents get nothing. */
   readonly forAgents: AgentAppErrorDeps;
   settingChanged(): void;
@@ -95,6 +98,8 @@ export function createAppErrors(deps: AppErrorsDeps): AppErrors {
   const sourceLine = createSourceLines(deps);
   const listeners = new Set<() => void>();
   const enabledListeners = new Set<() => void>();
+  const stoppedListeners = new Set<() => void>();
+  const stoppedSessions = new Set<string>();
   const occurrenceListeners = new Set<(e: AppErrorOccurrence | undefined) => void>();
   /** Running sessions, and whether their VM service is read: for a service that is turned on in the middle of one. */
   const sessions = new Map<string, boolean>();
@@ -110,6 +115,12 @@ export function createAppErrors(deps: AppErrorsDeps): AppErrors {
         deps.log?.(`App errors: a listener failed: ${e instanceof Error ? e.message : String(e)}`);
       }
     }
+  };
+  const setStopped = (id: string, on: boolean) => {
+    const before = stoppedSessions.size > 0;
+    if (on) stoppedSessions.add(id);
+    else stoppedSessions.delete(id);
+    if (stoppedSessions.size > 0 !== before) fire(stoppedListeners);
   };
   /** Kept when the setting is turned off and on: a result of an earlier check must not open another error. */
   const ids = { next: 1 };
@@ -135,6 +146,13 @@ export function createAppErrors(deps: AppErrorsDeps): AppErrors {
   return {
     get enabled() {
       return service !== undefined;
+    },
+    get appStopped() {
+      return stoppedSessions.size > 0;
+    },
+    onDidChangeAppStopped(l) {
+      stoppedListeners.add(l);
+      return { dispose: () => void stoppedListeners.delete(l) };
     },
     forAgents: {
       appErrors: {
@@ -166,10 +184,15 @@ export function createAppErrors(deps: AppErrorsDeps): AppErrors {
     sessionEnded(id) {
       sessions.delete(id);
       service?.sessionEnded(id);
+      setStopped(id, false);
     },
     structured(id, on) {
       if (sessions.has(id)) sessions.set(id, on);
       service?.structured(id, on);
+    },
+    stopped(id, why) {
+      service?.stopped(id, why);
+      setStopped(id, why !== undefined && sessions.has(id));
     },
     console: (id, text, stream) => service?.console(id, text, stream),
     flutterError: (id, data) => service?.flutterError(id, data),
@@ -193,6 +216,8 @@ export function createAppErrors(deps: AppErrorsDeps): AppErrors {
       sessions.clear();
       listeners.clear();
       enabledListeners.clear();
+      stoppedListeners.clear();
+      stoppedSessions.clear();
       occurrenceListeners.clear();
     },
   };

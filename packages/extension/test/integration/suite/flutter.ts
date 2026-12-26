@@ -79,8 +79,10 @@ export async function runFlutterSuite(): Promise<RunOutcome[]> {
       if (conf.program !== entry) out.failures.push(`(a) final program ${conf.program} != ${entry}`);
       if (conf.flutterInterceptOriginalProgram !== original) out.failures.push(`original ${conf.flutterInterceptOriginalProgram}`);
       if (conf.debuggerType !== 2) out.failures.push(`debuggerType ${conf.debuggerType} is not Flutter (2)`);
-      // CONTRACTS §1: exactly one entry-hash define, matching the entry file actually launched.
-      const sha = crypto.createHash('sha1').update(fs.readFileSync(entry)).digest('hex').slice(0, 12);
+      // CONTRACTS §1: exactly one entry-hash define, matching the files actually launched: the entry and the two it imports (§26.5).
+      const hash = crypto.createHash('sha1').update(fs.readFileSync(entry));
+      for (const f of ['screen_none.dart', 'screen_flutter.dart']) hash.update('\0').update(fs.readFileSync(path.join(path.dirname(entry), f)));
+      const sha = hash.digest('hex').slice(0, 12);
       const defines = ((conf.toolArgs ?? []) as string[]).filter((a) => a.includes('FLUTTER_INTERCEPT_ENTRY_SHA'));
       if (defines.length !== 1 || defines[0] !== `--dart-define=FLUTTER_INTERCEPT_ENTRY_SHA=${sha}`) out.failures.push(`sha define ${JSON.stringify(defines)} != ${sha}`);
       // CONTRACTS §2: macOS desktop -> localhost.

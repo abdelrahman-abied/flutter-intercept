@@ -3,7 +3,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { useApp } from '../context';
 import { FAULT_CASES, type FaultCase, type FaultEndpoint, type FaultRun } from '../protocol';
-import { CASE_TITLE, caseLabel, cellView, faultCurrent, faultProgress, faultReport } from '../faults';
+import { APP_STOPPED, CASE_TITLE, caseLabel, cellView, faultCurrent, faultProgress, faultReport } from '../faults';
 import { clipName } from '../collections';
 import { exchangeById } from '../state';
 import { Button } from './bits';
@@ -33,6 +33,7 @@ function RunningBar({ run }: { run: FaultRun }) {
       <span class="replay-text">
         <strong role="status">Resilience check: the app is getting bad answers on purpose</strong>
         <span class="fault-progress"> · {done} of {total} done{now && <> · now <span dir="auto" title={now}>{clipName(now, 90)}</span></>}</span>
+        <span class="fault-stopped-now" role="status">{run.appStopped && <strong> · {APP_STOPPED}</strong>}</span>
       </span>
       <Button onClick={() => dispatch({ type: 'openPanel', panel: { kind: 'check' } })} title="Show the results so far">Show results</Button>
       <Button kind="primary" onClick={() => post({ type: 'stopFaultRun' })} title="Stop the check: the app gets the real answers again">
@@ -181,6 +182,7 @@ function CheckResults({ run, onAgain }: { run: FaultRun; onAgain: () => void }) 
         {' · '}{errors ? <strong class="check-errors">{plural(errors, 'app error')}</strong> : 'no app error'}
         {run.restart && <span class="muted"> · with a hot restart before each</span>}
       </p>
+      {run.appStopped && <div class="msg warn" role="note">{APP_STOPPED}</div>}
       {run.problem && <div class="msg warn" role="note" dir="auto">{run.problem}</div>}
       <div class="check-scroll" tabIndex={0} role="group" aria-label="Results">
         <table class="check-table">

@@ -194,6 +194,7 @@ export function createSessionWatcher(deps: VmWatcherDeps): VmWatcher & SessionFe
       connect: () => connectWsTransport(uri, ws, { timeoutMs: PROBE_TIMEOUT_MS, streams: [] }),
       onError: (data) => guarded(() => deps.onFlutterError?.(sessionId, data)),
       onSubscribed: (on) => guarded(() => deps.onStructuredErrors?.(sessionId, on)),
+      onStopped: (why) => guarded(() => deps.onStopped?.(sessionId, why)),
       log: (m) => deps.log(`vm[${sessionId.slice(0, 8)}]: ${cleanText(m, 300)}`),
       setTimeout: deps.setTimeout,
       clearTimeout: deps.clearTimeout,
@@ -261,6 +262,9 @@ export function createSessionWatcher(deps: VmWatcherDeps): VmWatcher & SessionFe
       await maybeStart(info.sessionId);
     },
     detach,
+    appErrorsChanged(): void {
+      for (const id of [...entries.keys()]) maybeStartErrors(id);
+    },
     dispose(): void {
       disposed = true;
       for (const id of [...entries.keys()]) detach(id);

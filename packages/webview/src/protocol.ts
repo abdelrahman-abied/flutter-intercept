@@ -466,6 +466,8 @@ export interface FaultRun {
   restart: boolean;
   startedAt: number;
   endpoints: FaultEndpoint[];
+  /** The debugger has stopped the app: the check waits until it runs again. */
+  appStopped?: true;
   /** Why it stopped by itself, e.g. the restart failed. One readable sentence. */
   problem?: string;
 }

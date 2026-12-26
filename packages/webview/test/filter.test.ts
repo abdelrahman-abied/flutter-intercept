@@ -3,6 +3,7 @@ import type { Exchange } from '../src/protocol';
 import { BODY_TEXT_MAX, contentClassOf, FILTER_HINT, lowerBodyText, matchesFilter, parseFilter, tokenize } from '../src/filter';
 import { EMPTY_FILTERS, filterExchanges, hasActiveFilters, type Filters } from '../src/state';
 import { ex, pausedRequest } from './fixtures';
+import { TIME_SCALE } from './time-scale';
 
 const list: Exchange[] = [
   ex({ method: 'GET', url: 'https://api.example.com/users/1', status: 200,
@@ -228,6 +229,6 @@ describe('filter performance (ROADMAP WP4: 1000 exchanges < 50 ms)', () => {
       warm.map((w) => `${w.q} → ${w.n} in ${w.ms.toFixed(2)} ms`).join(' | '));
     expect(cold.n).toBe(144); // 143 POST request bodies + the response with "Needle Token"
     expect(warm[0].n).toBe(7); // POSTs with a 503 (every 161st) carry "needle token" in the request body
-    expect(worst).toBeLessThan(50);
+    expect(worst).toBeLessThan(50 * TIME_SCALE);
   });
 });

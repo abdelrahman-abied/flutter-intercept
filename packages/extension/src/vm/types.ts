@@ -5,6 +5,9 @@
  */
 import type { Exchange } from '@flutter-intercept/proxy';
 
+/** CONTRACTS §26.2: the debugger has stopped the app: at an error (by default at every uncaught one), or for another reason. */
+export type AppStop = 'exception' | 'other';
+
 export interface VmSessionInfo {
   sessionId: string;   // vscode.DebugSession.id
   vmServiceUri?: string; // never logged with its auth token path segment
@@ -34,6 +37,11 @@ export interface VmHostDeps {
    * when the connection is lost, when the app stops posting them, and at the end of the session.
    */
   onStructuredErrors?(sessionId: string, on: boolean): void;
+  /**
+   * CONTRACTS §26.2: the debugger has stopped the app, or it runs again (undefined; also when the connection is lost and at the
+   * end of the session). An app stopped at an error prints and posts that error only after Continue.
+   */
+  onStopped?(sessionId: string, why: AppStop | undefined): void;
   /** Setting `flutterIntercept.appErrors`, read when a session starts; absent = true. */
   appErrors?(): boolean;
 }
@@ -42,5 +50,7 @@ export interface VmWatcher {
   /** Start watching a debug session (called once the session runs our entry, or any Dart session for isolates). */
   attach(session: VmSessionInfo): Promise<void>;
   detach(sessionId: string): void;
+  /** `appErrors()` changed: sessions that run already get their connection for errors and stops when it was turned on. */
+  appErrorsChanged(): void;
   dispose(): void;
 }

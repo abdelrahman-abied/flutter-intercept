@@ -71,7 +71,7 @@ describe('client certificates and learned hosts at scale (PERF-2)', () => {
     expect(b / Math.max(a, 0.5)).toBeLessThan(2);
   });
 
-  it('the open list renders linearly (≤ 15× for 10× the rows), and so does a Status update (or its clock tick) while open', async () => {
+  it('the open list renders linearly (≤ 10× for 4× the rows), and so does a Status update (or its clock tick) while open', async () => {
     const open = async (learned: number, certs: number) => {
       await act(() => { render(<App host={host} />, root); });
       await emit({ type: 'snapshot', exchanges: [], rules: [], status: withLists(learned, certs) });
@@ -99,7 +99,8 @@ describe('client certificates and learned hosts at scale (PERF-2)', () => {
     console.log(`[certs perf] open list: 20+5 ${a.ms.toFixed(1)} ms (${a.rows} rows), 200+50 ${b.ms.toFixed(1)} ms (${b.rows} rows), 1000+50 ${c.ms.toFixed(1)} ms (${c.rows} rows); status re-render ${a.statusMs.toFixed(1)} / ${b.statusMs.toFixed(1)} / ${c.statusMs.toFixed(1)} ms`);
     expect(b.rows).toBe(250);
     expect(c.rows).toBe(1050);
-    expect(b.ms / Math.max(a.ms, 1)).toBeLessThan(15);
-    expect(b.statusMs / Math.max(a.statusMs, 1)).toBeLessThan(15);
+    // Against the middle size: the smallest takes 1 to 2 ms, too little to divide by. Quadratic would be about 17×.
+    expect(c.ms / Math.max(b.ms, 1)).toBeLessThan(10);
+    expect(c.statusMs / Math.max(b.statusMs, 1)).toBeLessThan(10);
   });
 });

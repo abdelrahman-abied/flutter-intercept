@@ -28,6 +28,7 @@ export function createSidecarVm(deps: Omit<VmWatcherDeps, 'webSocket'> & { webSo
       uris.delete(id);
       watcher.sessionEnded(id);
     },
+    appErrorsChanged: () => watcher.appErrorsChanged(),
     dispose() {
       uris.clear();
       watcher.dispose();

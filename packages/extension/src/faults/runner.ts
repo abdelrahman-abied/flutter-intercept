@@ -18,6 +18,10 @@
  *    happened in these 3 s, once linking is over (§26.3: 300 ms, and a second look after 2 s). One that belongs to another
  *    request never counts; only when it is the very error an earlier answer of this check caused, seen again now, it does.
  *
+ * **While the debugger has the app stopped, no time runs.** With an IDE's defaults it stops at every uncaught error, and the app tells
+ * of the error only after Continue: a test that went on would say `ok` of a screen that has just failed. After Continue there is
+ * at least 1 s more for it.
+ *
  * `unauthorized` comes last for all endpoints: an app that signs the user out would not call the others any more.
  */
 import type { Exchange, Rule } from '@flutter-intercept/proxy';
@@ -29,6 +33,12 @@ import { FAULT_CASES, type FaultCandidate, type FaultCase, type FaultResult, typ
 export const WATCH_MS = 3_000;
 /** The app has this long to call the endpoint: after a restart, or before another endpoint gets the turn. */
 export const CALL_WAIT_MS = 20_000;
+/** After Continue: an error the debugger stopped at has this long to get here. */
+export const AFTER_STOP_MS = 1_000;
+/** A shorter stop wasn't ended by a person: a logpoint or a conditional breakpoint stops the app for a moment each time. */
+export const BY_HAND_MS = 250;
+/** The panel says that the app is stopped only after this, or it would flicker with every logpoint. */
+export const SAY_STOPPED_MS = 300;
 /** An error without a link isn't judged before its links are settled (CONTRACTS §26.3). */
 export const LINK_WAIT_MS = 2_500;
 /** A restart that takes longer has failed. */
@@ -52,6 +62,8 @@ export interface FaultRunnerDeps {
   /** VS Code: a hot restart, resolved when the app has started again. Absent = not offered. */
   restartApp?(): Promise<void>;
   errors(): readonly AppError[];
+  /** The debugger has stopped the app. Absent = not known here. */
+  appStopped?(): boolean;
   /** `InterceptProxy.abort`: ends a request that still waits for its made-up answer (`timeout`) when the check ends before it. */
   release?(exchangeId: string): void;
   log?(m: string): void;
@@ -73,6 +85,8 @@ export interface FaultRunner {
   onExchange(e: Exchange): void;
   /** The list of app errors changed. */
   onAppErrors(): void;
+  /** `appStopped()` changed. */
+  onAppStopped(): void;
   sessionEnded(): void;
   dispose(): void;
   onDidChange(l: () => void): { dispose(): void };
@@ -94,6 +108,8 @@ interface Active {
   /** All that had it. */
   ids: string[];
   answeredAt?: number;
+  /** An error without a link counts until then: 3 s after the answer, later when the debugger stopped the app meanwhile. */
+  until?: number;
   /** The error that decided it; the 3 s still run out, so what else it causes doesn't fall on the next test. */
   errorId?: string;
   /** `Exchange.run` of the app before the restart. */
@@ -177,14 +193,38 @@ export function createFaultRunner(deps: FaultRunnerDeps): FaultRunner {
 
   /** The timer that may fire; an older one does nothing, whether it was cleared or not. */
   let current: object | undefined;
+  /** What the check waits for: `ms` more. While the debugger has the app stopped (since `stoppedAt`) that time stands still. */
+  let wait: { ms: number; due: number; then: () => void; atLeast: number } | undefined;
+  let stoppedAt: number | undefined;
 
-  /** One timer at a time; what it does ends the check if it throws. */
-  function startTimer(ms: number, then: () => void): void {
+  function disarm(): void {
+    current = undefined;
     stopTimer();
+  }
+
+  function dropTimer(): void {
+    wait = undefined;
+    if (stoppedAt === undefined) disarm();
+  }
+
+  /** One wait at a time; what it does ends the check if it throws. `atLeast`: after a stop of the app it still takes this long. */
+  function startTimer(ms: number, then: () => void, atLeast = 0): void {
+    dropTimer();
+    wait = { ms, due: now() + ms, then, atLeast };
+    if (stoppedAt !== undefined) return;
+    arm(ms, () => {
+      wait = undefined;
+      then();
+    });
+  }
+
+  function arm(ms: number, then: () => void): void {
+    disarm();
     const mine = {};
     const fire = () => {
       if (current !== mine) return; // cleared, or a clearTimeout that did nothing
       timer = undefined;
+      current = undefined;
       guard(then);
     };
     current = mine;
@@ -234,6 +274,33 @@ export function createFaultRunner(deps: FaultRunnerDeps): FaultRunner {
     }
   }
 
+  /** The debugger has stopped the app, or it runs again. */
+  function appStopped(): void {
+    const on = run?.state === 'running' && deps.appStopped?.() === true;
+    if (on === (stoppedAt !== undefined)) return;
+    const t = now();
+    if (on) {
+      if (wait) wait.ms = Math.min(wait.ms, Math.max(0, wait.due - t)); // a clock that was set back adds nothing
+      stoppedAt = t;
+      arm(SAY_STOPPED_MS, () => {
+        run!.appStopped = true;
+        changed();
+      });
+      return;
+    }
+    const from = stoppedAt!;
+    const said = run!.appStopped;
+    const byHand = t - from >= BY_HAND_MS;
+    stoppedAt = undefined;
+    delete run!.appStopped;
+    disarm();
+    const a = active;
+    // Not once its time was over, and only links were waited for.
+    if (a?.until !== undefined && a.until >= from) a.until = Math.max(a.until + Math.max(0, t - Math.max(from, a.answeredAt!)), byHand ? t + AFTER_STOP_MS : 0);
+    if (wait) startTimer(byHand ? Math.max(wait.ms, wait.atLeast) : wait.ms, wait.then, wait.atLeast);
+    if (said) changed();
+  }
+
   function changed(): void {
     for (const l of [...listeners]) {
       try {
@@ -257,12 +324,14 @@ export function createFaultRunner(deps: FaultRunnerDeps): FaultRunner {
     }
     ruleSet = true; // asked in any case
     removeRule();
-    current = undefined;
+    wait = undefined;
+    stoppedAt = undefined;
     try {
-      stopTimer();
+      disarm();
     } catch {
-      /* `current` already keeps it from doing anything */
+      /* without `current` it does nothing any more */
     }
+    delete run.appStopped;
     if (active) {
       const r = resultOf(active.test);
       if (r.state === 'testing') setResult(active.test, { state: 'waiting' }); // cut short: nothing is known
@@ -291,8 +360,7 @@ export function createFaultRunner(deps: FaultRunnerDeps): FaultRunner {
   function next(): void {
     clearRule();
     active = undefined;
-    current = undefined;
-    stopTimer();
+    dropTimer();
     const test = queue.shift();
     if (test) begin(test);
     else finish('done');
@@ -518,7 +586,8 @@ export function createFaultRunner(deps: FaultRunnerDeps): FaultRunner {
   function watch(a: Active, at: number): void {
     a.phase = 'watching';
     a.answeredAt = at;
-    const rest = () => startTimer(Math.max(0, at + WATCH_MS - now()), () => closeWindow(a));
+    a.until = at + WATCH_MS;
+    const rest = () => startTimer(Math.max(0, a.until! - now()), () => closeWindow(a), AFTER_STOP_MS);
     if (ruleSet) {
       startTimer(Math.max(0, at + RESEND_MS - now()), () => {
         clearRule();
@@ -537,9 +606,9 @@ export function createFaultRunner(deps: FaultRunnerDeps): FaultRunner {
     const best = err.links[0];
     const own = err.links.find((l) => a.ids.includes(l.exchangeId));
     if (own) return own.confidence === 'likely' || best.confidence === 'possible' ? 'ours' : 'no';
-    if (a.answeredAt === undefined) return 'no';
+    if (a.answeredAt === undefined || a.until === undefined) return 'no';
     const from = a.answeredAt - ANSWER_LAG_MS;
-    const to = a.answeredAt + WATCH_MS;
+    const to = stoppedAt === undefined ? a.until : Infinity;
     const during = (t: number) => t >= from && t <= to;
     if (!err.links.length) return during(err.at) || during(err.lastAt) ? 'open' : 'no';
     // Known from an earlier bad answer of this check (its links say so) and back after this one.
@@ -570,7 +639,7 @@ export function createFaultRunner(deps: FaultRunnerDeps): FaultRunner {
       if (settled) decided(a, settled);
       else if (open.length) {
         const first = Math.min(...open.map((e) => e.lastAt));
-        startTimer(Math.max(1, first + LINK_WAIT_MS - t), () => closeWindow(a));
+        startTimer(Math.max(1, first + LINK_WAIT_MS - t), () => closeWindow(a), AFTER_STOP_MS);
         return;
       } else {
         setResult(a.test, { state: 'ok', exchangeId: a.exchangeId });
@@ -621,6 +690,7 @@ export function createFaultRunner(deps: FaultRunnerDeps): FaultRunner {
     answered = new Set();
     lastCall = new Map();
     try {
+      appStopped();
       next();
     } catch (e) {
       finish('stopped');
@@ -648,6 +718,7 @@ export function createFaultRunner(deps: FaultRunnerDeps): FaultRunner {
     run: () => run && { ...run, endpoints: run.endpoints.map((e) => ({ ...e, cases: Object.fromEntries(Object.entries(e.cases).map(([c, r]) => [c, { ...r }])) })) },
     onExchange: (e) => void guard(() => onExchange(e)),
     onAppErrors: () => void (active && guard(() => judge(active!))),
+    onAppStopped: () => void guard(appStopped),
     sessionEnded: () => finish('stopped', PROBLEMS.session),
     dispose() {
       finish('stopped');

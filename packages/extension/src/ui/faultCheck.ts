@@ -35,6 +35,7 @@ export class FaultCheck {
       exchanges: () => host.getExchanges(),
       setCheckRule: (rule) => host.setCheckRule!(rule),
       errors: () => appErrors.errors(),
+      appStopped: () => appErrors.appStopped,
       release: (id) => host.abort(id),
       ...(restartApp ? { restartApp } : {}),
       ...(deps.log ? { log: deps.log } : {}),
@@ -79,6 +80,10 @@ export class FaultCheck {
 
   onAppErrors(): void {
     this.runner.onAppErrors();
+  }
+
+  onAppStopped(): void {
+    this.runner.onAppStopped();
   }
 
   dispose(): void {

@@ -5,8 +5,10 @@
  *   asks `getIsolate`). Not available in profile mode: the Flutter DAP does not connect a debugger there.
  * - `ws`: a direct JSON-RPC WebSocket to the `vmServiceUri` of the `dart.debuggerUris` event (loopback only),
  *   streaming `Isolate` events (names included). Used when `dap` doesn't answer (profile mode), and for what the DAP
- *   can't do: holding new isolates (isolates.ts) and the `Extension` stream (flutterErrors.ts).
+ *   can't do: holding new isolates (isolates.ts), the `Extension` stream and the debugger's stops (flutterErrors.ts).
  */
+
+import type { AppStop } from './types';
 
 export type VmTransportEvent =
   | { kind: 'isolate-start'; isolateId: string; name?: string }
@@ -14,6 +16,9 @@ export type VmTransportEvent =
   | { kind: 'extension-added'; isolateId: string; rpc: string }
   /** `Debug` stream (only when subscribed, see `connectWsTransport` `streams`): an isolate paused at start. */
   | { kind: 'pause-start'; isolateId: string; name?: string }
+  /** `Debug` stream: the debugger stopped a running isolate (at an error, a breakpoint, by hand) / it runs again. */
+  | { kind: 'stopped'; isolateId: string; why: AppStop }
+  | { kind: 'resumed'; isolateId: string }
   /**
    * `Extension` stream (only when subscribed), CONTRACTS §26.2: a `Flutter.Error` event's raw `extensionData` (app
    * input) and the VM's clock; one over `MAX_FLUTTER_ERROR_CHARS`, which isn't parsed; a service extension was switched.
@@ -114,6 +119,12 @@ export function toWsUri(uri: string): string {
 /** A `Flutter.Error` event is 10–40 KB; one with a huge widget tree is dropped unparsed (CONTRACTS §26.2). */
 export const MAX_FLUTTER_ERROR_CHARS = 1024 * 1024;
 
+/** A pause event that means "the debugger has stopped the app"; not the pause every isolate starts with. */
+export function stopKind(event: unknown): AppStop | undefined {
+  if (event === 'PauseException') return 'exception';
+  return event === 'PauseBreakpoint' || event === 'PauseInterrupted' ? 'other' : undefined;
+}
+
 /** `streamNotify` of the Extension stream, told from the start of a message that is too large to parse. */
 function isExtensionEvent(head: string): boolean {
   return head.includes('"streamNotify"') && /"streamId"\s*:\s*"Extension"/.test(head);
@@ -179,7 +190,11 @@ export async function connectWsTransport(uri: string, Ctor: WebSocketCtor, opts:
     if (msg.method === 'streamNotify' && msg.params?.streamId === 'Debug' && msg.params.event) {
       const e = msg.params.event as { kind?: string; isolate?: { id?: string; name?: string } };
       const isolateId = e.isolate?.id;
-      if (e.kind === 'PauseStart' && typeof isolateId === 'string') events.emit({ kind: 'pause-start', isolateId, name: typeof e.isolate?.name === 'string' ? e.isolate.name : undefined });
+      if (typeof isolateId !== 'string') return;
+      const why = stopKind(e.kind);
+      if (e.kind === 'PauseStart') events.emit({ kind: 'pause-start', isolateId, name: typeof e.isolate?.name === 'string' ? e.isolate.name : undefined });
+      else if (why) events.emit({ kind: 'stopped', isolateId, why });
+      else if (e.kind === 'Resume') events.emit({ kind: 'resumed', isolateId });
       return;
     }
     if (msg.method === 'streamNotify' && msg.params?.streamId === 'Extension' && msg.params.event) {

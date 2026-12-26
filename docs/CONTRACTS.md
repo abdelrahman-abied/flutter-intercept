@@ -620,7 +620,7 @@ Rules for the generator:
   main-signature detection needed. Never write an entry whose CA placeholder is unfilled.
 - The entry inherits the app's language version: no `_` wildcards (Dart ≥3.7) or records.
 - **Every Flutter session (not plain Dart — the Dart VM aborts on `--dart-define`) the provider appends
-  `--dart-define=FLUTTER_INTERCEPT_ENTRY_SHA=<first 12 hex of sha1(entry bytes)>` and
+  `--dart-define=FLUTTER_INTERCEPT_ENTRY_SHA=<first 12 hex of sha1(entry bytes; since §26.5 also the files beside it)>` and
   `--dart-define=FLUTTER_INTERCEPT_PROXY=<PROXY_HOST>:<port>` (§2) to `toolArgs`**, replacing any earlier
   copies. flutter_tools excludes `.dart_tool` paths from Gradle's inputs, so without the SHA define Android
   can bundle a stale entry when only its contents changed (measured); dart-defines are Gradle inputs.
@@ -3873,6 +3873,7 @@ export type ErrorEvidence =
   export interface AppErrorService {
     sessionStarted(id: string): void; sessionEnded(id: string): void;
     structured(id: string, on: boolean): void;                 // framework errors come from the VM service
+    stopped(id: string, why: 'exception' | 'other' | undefined): void; // by the debugger
     console(id: string, text: string, stream?: 'stdout' | 'stderr'): void;
     flutterError(id: string, data: unknown): void;
     errors(): AppError[];                                      // oldest first, ≤ 100
@@ -3886,6 +3887,13 @@ export type ErrorEvidence =
     log?(m: string): void; now?(): number; setTimeout?; clearTimeout?;
   }
   ```
+- **The debugger's stops**: with an IDE's defaults it stops the app at every uncaught error, and the app prints and posts the error
+  only after Continue. The feed's WebSocket also reads the `Debug` stream: `VmHostDeps.onStopped(sessionId, why)`, `'exception'` |
+  `'other'` (breakpoint, by hand) | undefined = runs; not the pause every isolate starts with; a missing stream changes nothing else.
+  The service (`stopped(id, why)`) looks for the cause of the first uncaught error after an `exception` stop (≤ 500 ms after Continue)
+  at the time of the stop, of the first one when it stopped several times in a row; for a framework error its own time comes first.
+  `at` stays the time it was read. `AppErrors.appStopped` / `onDidChangeAppStopped`: any session is stopped.
+  `VmWatcher.appErrorsChanged()` connects the sessions that already run when the setting is turned on.
 - Hosts call `sessionStarted` before `console` (unknown sessions are ignored) and cache the files behind `sourceLine` (asked up to
   about 60 times per error).
 - Nothing is written to disk, nothing leaves the machine. Setting `flutterIntercept.appErrors` (default true; plugin: the same).
@@ -3990,7 +3998,7 @@ export function createOpenedStore(limits?): OpenedStore;   // add / close / list
   export type FaultCase = 'error-500' | 'unauthorized' | 'timeout' | 'offline' | 'empty' | 'null-fields';
   export type FaultState = 'waiting' | 'testing' | 'ok' | 'error' | 'not-applicable' | 'not-called';
   export interface FaultEndpoint { key: string; method: string; host: string; route: string; cases: Partial<Record<FaultCase, { state: FaultState; exchangeId?: string; errorId?: string }>> }
-  export interface FaultRun { state: 'running' | 'done' | 'stopped'; restart: boolean; startedAt: number; endpoints: FaultEndpoint[]; problem?: string }
+  export interface FaultRun { state: 'running' | 'done' | 'stopped'; restart: boolean; startedAt: number; endpoints: FaultEndpoint[]; appStopped?: true; problem?: string }
   ```
 - Endpoints come from this session's live traffic: GET with a 2xx JSON answer, by `routeTemplate`; ≤ 30, the user picks. **Nothing
   but GET, never a request that reaches the real server changed**: 500, 401, timeout and offline are answered here; `empty` and
@@ -4005,6 +4013,9 @@ export function createOpenedStore(limits?): OpenedStore;   // add / close / list
   request: a `mutate` check rule gives way to any enabled rule of the user that matches (except throttle). The check can't tell two apps
   apart: the first one that calls the endpoint gets the bad answer. After its answer the app is watched for 3 s: an app error linked to
   that exchange, or without a link but in that window → `error`; else `ok`.
+- **While the debugger has the app stopped (§26.2) none of the check's times run**, and `appStopped` makes the bar and the results say
+  "Press Continue (Resume) in the IDE" (from 300 ms on). After Continue the window is open for what was left of it, at least 1 s: that
+  is when the app tells of the error it was stopped at. A stop under 250 ms (logpoint, conditional breakpoint) only stands still.
 - With "restart the app between tests" (VS Code only, off by default) each case starts with a hot restart, for what the app loads at start;
   otherwise the next time the app calls the endpoint. After 20 s without a call: `not-called` with restart, else it keeps waiting.
 - `timeout` is a 504 after 35 s (app limits are mostly 5–30 s, so they run out first); an app that leaves early has given up. Stop ends
