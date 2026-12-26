@@ -881,7 +881,8 @@ describe.skipIf(!hasDart)('template v6: gRPC connects (real dart)', () => {
     const before = targetConnections;
     const { out } = await runApp([`-DFLUTTER_INTERCEPT_PROXY=127.0.0.1:${downPort}`], 'grpc', 'localhost', String(targetPort), '3000');
     expect(routes(out)).toEqual(['target']);
-    expect(Number(/CONNECTED \d+ ms=(\d+)/.exec(out)![1])).toBeLessThan(500);
+    // Windows itself tries a closed port again for 2 s before it says "refused"; still within the app's 3 s.
+    expect(Number(/CONNECTED \d+ ms=(\d+)/.exec(out)![1])).toBeLessThan(WINDOWS ? 3_000 : 500);
     expect(targetConnections).toBe(before + 1);
     expect(out).not.toContain('[flutter_intercept]');
   }, 60_000);

@@ -10,7 +10,7 @@ import { planEntry, writeEntry } from '../../src/entry/generator';
 import { appOf } from '../../src/vm/core';
 import { defaultWebSocketCtor, type WebSocketLike } from '../../src/vm/transport';
 import { createSessionWatcher, type VmWatcherDeps } from '../../src/vm/watcher';
-import { removeDir } from './platform';
+import { killTree, removeDir } from './platform';
 import { TIME_SCALE } from './timing';
 
 const main = { id: 'isolates/1', name: 'main', isSystemIsolate: false };
@@ -259,7 +259,7 @@ Future<void> main() async {
     entry = plan.entryPath;
   }, 120_000 * TIME_SCALE);
   afterAll(async () => {
-    child?.kill('SIGKILL');
+    killTree(child);
     await proxy?.stop();
     if (app) removeDir(app);
   });

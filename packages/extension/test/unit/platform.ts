@@ -1,4 +1,5 @@
 // What the tests need to check the same on macOS, Linux and Windows (CONTRACTS §28.5).
+import { spawnSync, type ChildProcess } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -31,4 +32,11 @@ export function removeDir(dir: string): void {
 /** A path as VS Code's `Uri.fsPath` has it: with a small drive letter on Windows. */
 export function editorPath(p: string): string {
   return path.resolve(p).replace(/^[A-Z]:/, (drive) => drive.toLowerCase());
+}
+
+/** Ends a program with the ones it started: `dart run` runs the program in a second process on Windows, which would live on in the test's folder. */
+export function killTree(child: ChildProcess | undefined): void {
+  if (child?.pid === undefined || child.exitCode !== null || child.signalCode !== null) return;
+  if (WINDOWS) spawnSync('taskkill', ['/pid', String(child.pid), '/t', '/f']);
+  child.kill('SIGKILL');
 }
