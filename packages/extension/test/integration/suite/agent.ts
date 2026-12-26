@@ -38,6 +38,7 @@
  */
 import * as fs from 'fs';
 import * as http from 'http';
+import * as os from 'os';
 import type { AddressInfo } from 'net';
 import * as vscode from 'vscode';
 import { WebSocketServer } from 'ws';
@@ -51,6 +52,12 @@ import { activateBoth, freePort, outputOf, registerOutputTracker, RunOutcome, sl
 
 /** Values the demo app sends in headers on GET users/1: must never appear in any tool output. */
 const SECRETS = ['demo-secret-123', 'demo-key-456'];
+/** The home folder in a text, also as JSON writes it (`C:\\Users`) and as a URL does (`C:/Users`, `/c:/Users`). */
+const namesHome = (text: string): boolean => {
+  const home = os.homedir();
+  const low = text.toLowerCase();
+  return [home, JSON.stringify(home).slice(1, -1), home.replace(/\\/g, '/')].some((h) => low.includes(h.toLowerCase()));
+};
 
 const USERS1 = 'https://jsonplaceholder.typicode.com/users/1';
 // The demo's Retrofit request (label retrofit_user) has its own endpoint, so the users/1 cases above only see dio_user.
@@ -418,7 +425,7 @@ export async function runAgentSuite(): Promise<RunOutcome[]> {
         else {
           if (!/^lib\/.+\.dart$/.test(src.appFrame?.path ?? '')) f.push(`get_request_source appFrame.path not project-relative lib/…: ${JSON.stringify(src.appFrame)}`);
           if (!(src.appFrame?.line > 0)) f.push(`get_request_source appFrame.line: ${JSON.stringify(src.appFrame)}`);
-          if (JSON.stringify(src).includes(process.env.HOME ?? '/Users/')) f.push('get_request_source leaks an absolute home path');
+          if (namesHome(JSON.stringify(src))) f.push('get_request_source leaks an absolute home path');
           notes.push(`source ${src.appFrame?.path}:${src.appFrame?.line} (${src.appFrame?.fn})`);
         }
 
@@ -533,7 +540,7 @@ export async function runAgentSuite(): Promise<RunOutcome[]> {
       let ruleId: string | undefined;
       const notes: string[] = [];
       const noAbsolute = (what: string, text: string) => {
-        if (text.includes(process.env.HOME ?? '/Users/') || /"file":\s*"\//.test(text)) f.push(`${what} leaks an absolute path: ${text.slice(0, 300)}`);
+        if (namesHome(text) || /"file":\s*"(\/|[A-Za-z]:)/.test(text)) f.push(`${what} leaks an absolute path: ${text.slice(0, 300)}`);
       };
       try {
         client = await connect();
@@ -1121,7 +1128,7 @@ export async function runAgentSuite(): Promise<RunOutcome[]> {
         const issues = (waste.result.issues ?? []) as any[];
         const inAnswer = new Set((waste.result.items ?? []).map((i: any) => i.id));
         if (waste.isError || !Array.isArray(waste.result.issues) || !issues.every((i) => ['duplicate', 'n+1'].includes(i.kind) && i.count > 1 && i.ids.length > 0 && i.ids.every((x: string) => inAnswer.has(x)) && i.id === undefined)) f.push(`list_requests issue: ${waste.text.slice(0, 300)}`);
-        if (/file:\/\//.test(JSON.stringify(issues)) || JSON.stringify(issues).includes(process.env.HOME ?? '/Users/')) f.push('list_requests issues leak an absolute path');
+        if (/file:\/\//.test(JSON.stringify(issues)) || namesHome(JSON.stringify(issues))) f.push('list_requests issues leak an absolute path');
         const counted = (await mcpCall('get_status')).result.trafficIssues;
         if (typeof counted?.duplicates !== 'number' || typeof counted?.nPlusOne !== 'number') f.push(`get_status trafficIssues: ${JSON.stringify(counted)}`);
         notes.push(`issues ${JSON.stringify(counted)}`);
@@ -1132,7 +1139,7 @@ export async function runAgentSuite(): Promise<RunOutcome[]> {
         if (errs.isError || !Array.isArray(errs.result?.items) || typeof errs.result.total !== 'number' || /flutterIntercept\.appErrors is off/.test(errs.text)) f.push(`list_app_errors: ${errs.text.slice(0, 300)}`);
         const recorded = new Set(api.getExchanges().map((e: Exchange) => e.id));
         if (!items.every((i) => typeof i.message === 'string' && i.count >= 1 && (i.links ?? []).every((l: any) => recorded.has(l.requestId) && ['likely', 'possible'].includes(l.confidence)))) f.push(`list_app_errors items: ${JSON.stringify(items).slice(0, 300)}`);
-        if (items.some((i) => JSON.stringify(i.appLine ?? {}).includes(process.env.HOME ?? '/Users/'))) f.push('list_app_errors leaks an absolute path');
+        if (items.some((i) => namesHome(JSON.stringify(i.appLine ?? {})))) f.push('list_app_errors leaks an absolute path');
         const errorCount = (await mcpCall('get_status')).result.appErrors;
         if (typeof errorCount !== 'number' || errorCount < errs.result?.total) f.push(`get_status appErrors: ${JSON.stringify(errorCount)}, listed ${errs.result?.total}`);
         if (viaLm) {

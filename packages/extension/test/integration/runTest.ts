@@ -20,6 +20,12 @@ const sdk = (command: 'flutter' | 'dart', args: string[], cwd: string): void => 
   execFileSync(command, args, { cwd, stdio: 'inherit', shell: process.platform === 'win32' });
 };
 
+/** Windows has no `unzip`; its own tar reads zip files (another tar that comes first in PATH, as Git's, doesn't). */
+const unzip = (file: string, into: string): void => {
+  if (process.platform === 'win32') execFileSync(path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'tar.exe'), ['-xf', file, '-C', into]);
+  else execFileSync('unzip', ['-q', '-o', file, '-d', into]);
+};
+
 async function main(): Promise<void> {
   // When launched from a terminal/agent inside VS Code, these leak in: ELECTRON_RUN_AS_NODE turns
   // the test VS Code into plain Node, VSCODE_IPC_HOOK & co. could attach it to the user's instance.
@@ -39,7 +45,7 @@ async function main(): Promise<void> {
     const unpacked = path.join(testRoot, 'vsix-unpacked');
     fs.rmSync(unpacked, { recursive: true, force: true });
     fs.mkdirSync(unpacked, { recursive: true });
-    execFileSync('unzip', ['-q', '-o', path.resolve(process.env.FI_VSIX), '-d', unpacked]);
+    unzip(path.resolve(process.env.FI_VSIX), unpacked);
     devPath = path.join(unpacked, 'extension');
     console.log(`[runTest] using packaged extension from ${process.env.FI_VSIX}`);
   }
