@@ -58,6 +58,19 @@ const namesHome = (text: string): boolean => {
   const low = text.toLowerCase();
   return [home, JSON.stringify(home).slice(1, -1), home.replace(/\\/g, '/')].some((h) => low.includes(h.toLowerCase()));
 };
+/** A path to compare: `/` everywhere, and on Windows, which ignores it, no upper case (VS Code writes `d:`, Node `D:`). */
+const slashed = (p: string): string => (process.platform === 'win32' ? p.replace(/\\/g, '/').toLowerCase() : p);
+/** On Windows a removed folder stays until its last watcher let go of it (EPERM, EBUSY): tried again for up to 5 s, then the error counts. */
+const whenFree = async (act: () => void): Promise<void> => {
+  for (const until = Date.now() + 5_000; ; await sleep(200)) {
+    try {
+      return act();
+    } catch (e) {
+      if (process.platform !== 'win32' || !['EPERM', 'EBUSY'].includes((e as NodeJS.ErrnoException).code ?? '') || Date.now() > until) throw e;
+      console.log(`[suite] waiting: ${(e as NodeJS.ErrnoException).code}`);
+    }
+  }
+};
 
 const USERS1 = 'https://jsonplaceholder.typicode.com/users/1';
 // The demo's Retrofit request (label retrofit_user) has its own endpoint, so the users/1 cases above only see dio_user.
@@ -1157,7 +1170,7 @@ export async function runAgentSuite(): Promise<RunOutcome[]> {
         ] as const) {
           const r = await mcpCall(toolName, { url: 'https://jsonplaceholder.typicode.com/*', sinceMs: since });
           const p: string = r.result.path ?? '';
-          if (r.isError || !p.endsWith(suffix) || !p.includes('.dart_tool/flutter_intercept/exports/') || (root && !p.startsWith(root))) {
+          if (r.isError || !p.endsWith(suffix) || !slashed(p).includes('.dart_tool/flutter_intercept/exports/') || (root && !slashed(p).startsWith(slashed(root)))) {
             f.push(`${toolName}: ${r.text.slice(0, 300)}`);
             continue;
           }
@@ -1196,7 +1209,7 @@ export async function runAgentSuite(): Promise<RunOutcome[]> {
           const png = img ? Buffer.from(img.data, 'base64') : Buffer.alloc(0);
           if (!img || img.mimeType !== 'image/png' || png.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a') f.push(`take_screenshot image: ${JSON.stringify(img ?? null).slice(0, 120)}`);
           const meta = JSON.parse(shotText);
-          if (!meta.path || !fs.existsSync(meta.path) || !String(meta.path).replace(/\\/g, '/').includes('/flutter_intercept/screenshots/') || !Array.isArray(meta.recentRequests)) f.push(`take_screenshot meta: ${shotText.slice(0, 300)}`);
+          if (!meta.path || !fs.existsSync(meta.path) || !slashed(String(meta.path)).includes('/flutter_intercept/screenshots/') || !Array.isArray(meta.recentRequests)) f.push(`take_screenshot meta: ${shotText.slice(0, 300)}`);
           if (meta.recentRequests?.length > 10) f.push(`take_screenshot recentRequests: ${meta.recentRequests.length}`);
           if (leaks(shotText).length) f.push(`take_screenshot leaks ${leaks(shotText).join(', ')}`);
           notes.push(`screenshot ${meta.method} ${meta.width}x${meta.height}, ${meta.recentRequests?.length ?? 0} recent requests`);
@@ -1539,7 +1552,7 @@ export async function runAgentSuite(): Promise<RunOutcome[]> {
       const apiDirExisted = fs.existsSync(`${root}/api`);
       let sessionId: string | undefined;
       try {
-        fs.mkdirSync(`${root}/api`, { recursive: true });
+        await whenFree(() => fs.mkdirSync(`${root}/api`, { recursive: true }));
         fs.writeFileSync(
           colPath,
           JSON.stringify({
@@ -1604,8 +1617,8 @@ export async function runAgentSuite(): Promise<RunOutcome[]> {
         // restore the workspace exactly
         if (sharedBefore === undefined) fs.rmSync(sharedPath, { force: true });
         else fs.writeFileSync(sharedPath, sharedBefore);
-        fs.rmSync(colPath, { force: true });
-        if (!apiDirExisted) fs.rmSync(`${root}/api`, { recursive: true, force: true });
+        await whenFree(() => fs.rmSync(colPath, { force: true }));
+        if (!apiDirExisted) await whenFree(() => fs.rmSync(`${root}/api`, { recursive: true, force: true }));
       }
       out.ms = Date.now() - t0;
       results.push(out);
@@ -1657,7 +1670,7 @@ export async function runAgentSuite(): Promise<RunOutcome[]> {
         const todoUrl = (path: string[]) => ({ raw: `{{baseUrl}}/${path.join('/')}`, host: ['{{baseUrl}}'], path, ...(path.includes(':id') ? { variable: [{ key: 'id', value: '0' }] } : {}) });
         // a token-named field in the seed: get_store, exchange bodies and the snapshot must never show its value
         const seed = { id: 0, title: 'fi-store seeded todo', completed: false, userId: 1, apiToken: SECRETS[1] };
-        fs.mkdirSync(`${root}/api`, { recursive: true });
+        await whenFree(() => fs.mkdirSync(`${root}/api`, { recursive: true }));
         fs.writeFileSync(
           colPath,
           JSON.stringify({
@@ -1816,8 +1829,8 @@ export async function runAgentSuite(): Promise<RunOutcome[]> {
         // restore the workspace exactly
         if (sharedBefore === undefined) fs.rmSync(sharedPath, { force: true });
         else fs.writeFileSync(sharedPath, sharedBefore);
-        fs.rmSync(colPath, { force: true });
-        if (!apiDirExisted) fs.rmSync(`${root}/api`, { recursive: true, force: true });
+        await whenFree(() => fs.rmSync(colPath, { force: true }));
+        if (!apiDirExisted) await whenFree(() => fs.rmSync(`${root}/api`, { recursive: true, force: true }));
         if (colId) fs.rmSync(`${root}/.vscode/flutter-intercept/snapshots/${colId}`, { recursive: true, force: true });
         if (!fiDirExisted) fs.rmSync(`${root}/.vscode/flutter-intercept`, { recursive: true, force: true });
       }
