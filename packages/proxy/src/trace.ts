@@ -19,6 +19,8 @@ export const TRACE_BODY_MAX = 1024 * 1024;
 const MAX_STACK_CHARS = 16 * 1024;
 /** CONTRACTS §26.5: longest screen name kept. */
 export const MAX_SCREEN_CHARS = 200;
+/** CONTRACTS §27.2: runs whose app is remembered; the ones heard last stay. */
+export const TRACE_RUNS_MAX = 500;
 /** The entry batches ≤ 50 per POST (CONTRACTS §9.1); more are ignored (REVIEW-3 #2). */
 export const MAX_TRACES_PER_POST = 50;
 /** Raw stacks waiting for their exchange: total characters kept (oldest evicted first). */
@@ -36,13 +38,25 @@ export function isTraceUrl(url: string): boolean {
   }
 }
 
-/** What the entry says about one request (CONTRACTS §9.1, §26.5). */
+/** What the entry says about one request (CONTRACTS §9.1, §26.5, §27.2). */
 export interface TraceEntry {
   stack: string;
   /** Name of the route on screen when the request was made. */
   screen?: string;
   /** Which start of the app's main isolate made it (the id's prefix). */
   run?: string;
+  /** `<os>:<pid>` of the app's process. */
+  app?: string;
+}
+
+/** CONTRACTS §27.2: `<os>:<pid>`, as Exchange.app holds it. */
+export const APP_ID_RE = /^[a-z]{1,20}:[1-9]\d{0,9}$/;
+
+/** The `app` of a trace POST: undefined for anything but a plain os name and a process id. */
+function appId(v: unknown): string | undefined {
+  const { os, pid } = (v ?? {}) as { os?: unknown; pid?: unknown };
+  if (typeof os !== 'string' || !/^[a-z]{1,20}$/.test(os)) return undefined;
+  return typeof pid === 'number' && Number.isInteger(pid) && pid >= 1 && pid <= 0x7fffffff ? `${os}:${pid}` : undefined;
 }
 
 /** C0, DEL, C1, U+2028 / U+2029 and bidi controls: they can make a name read differently from what it is. */
@@ -73,8 +87,8 @@ function runOf(id: string): string | undefined {
 }
 
 /**
- * Parse a trace POST body: `{"traces":[{"id","stack","screen"?}],"main"?:true}`. `run` only for the main isolate
- * (`main`): a background isolate's ids say nothing about a restart. Invalid input → []. Never throws.
+ * Parse a trace POST body: `{"traces":[{"id","stack","screen"?}],"main"?:true,"app"?:{"os","pid"}}`. `run` only for the
+ * main isolate (`main`): a background isolate's ids say nothing about a restart. Invalid input → []. Never throws.
  */
 export function parseTraceBody(body: Buffer): Array<{ id: string } & TraceEntry> {
   if (body.length === 0 || body.length > TRACE_BODY_MAX) return [];
@@ -87,6 +101,7 @@ export function parseTraceBody(body: Buffer): Array<{ id: string } & TraceEntry>
   const list = (json as { traces?: unknown })?.traces;
   if (!Array.isArray(list)) return [];
   const main = (json as { main?: unknown }).main === true;
+  const app = appId((json as { app?: unknown }).app);
   const out: Array<{ id: string } & TraceEntry> = [];
   for (const t of list.slice(0, MAX_TRACES_PER_POST)) {
     const id = (t as { id?: unknown })?.id;
@@ -99,6 +114,7 @@ export function parseTraceBody(body: Buffer): Array<{ id: string } & TraceEntry>
         stack: stack.length > MAX_STACK_CHARS ? copied(stack.slice(0, MAX_STACK_CHARS)) : stack,
         ...(screen !== undefined ? { screen } : {}),
         ...(run !== undefined ? { run } : {}),
+        ...(app !== undefined ? { app } : {}),
       });
     }
   }
@@ -164,6 +180,7 @@ export interface JoinedTrace {
   source: SourceInfo;
   screen?: string;
   run?: string;
+  app?: string;
 }
 
 const joined = (t: TraceEntry, appPackages: readonly string[]): JoinedTrace => {
@@ -173,7 +190,12 @@ const joined = (t: TraceEntry, appPackages: readonly string[]): JoinedTrace => {
     f.fn = copied(f.fn);
     f.uri = copied(f.uri);
   }
-  return { source, ...(t.screen !== undefined ? { screen: t.screen } : {}), ...(t.run !== undefined ? { run: t.run } : {}) };
+  return {
+    source,
+    ...(t.screen !== undefined ? { screen: t.screen } : {}),
+    ...(t.run !== undefined ? { run: t.run } : {}),
+    ...(t.app !== undefined ? { app: t.app } : {}),
+  };
 };
 
 /**
@@ -185,6 +207,8 @@ const joined = (t: TraceEntry, appPackages: readonly string[]): JoinedTrace => {
 export class TraceJoin {
   private readonly traces: Pending<TraceEntry>;
   private readonly waiting: Pending<string[]>;
+  /** Id prefix (one per isolate) → app, the one heard last at the end. `used`: a request came with it, not only traces. */
+  private readonly apps = new Map<string, { app: string; used: boolean }>();
 
   constructor(max = TRACE_PENDING_MAX, ttlMs = TRACE_PENDING_MS, maxChars = TRACE_PENDING_CHARS) {
     this.traces = new Pending(max, ttlMs, maxChars, (t) => t.stack.length + (t.screen?.length ?? 0));
@@ -198,6 +222,8 @@ export class TraceJoin {
 
   /** An exchange carrying `traceId` was recorded: what the trace says if it is already in, else it waits. */
   exchange(traceId: string, exchangeId: string, appPackages: readonly string[] = [], now = Date.now()): JoinedTrace | undefined {
+    const known = this.apps.get(runOf(traceId) ?? '');
+    if (known) known.used = true;
     const t = this.traces.get(traceId, now);
     if (t !== undefined) return joined(t, appPackages);
     const ids = this.waiting.get(traceId, now) ?? [];
@@ -215,14 +241,34 @@ export class TraceJoin {
     appPackages: readonly string[],
     now = Date.now(),
   ): { info?: JoinedTrace; exchangeIds: string[] } {
-    const { stack, screen, run } = trace;
-    this.traces.set(traceId, { stack, screen, run }, now);
+    const { stack, screen, run, app } = trace;
+    this.traces.set(traceId, { stack, screen, run, app }, now);
     const exchangeIds = this.waiting.take(traceId, now) ?? [];
+    if (app !== undefined) this.heard(traceId, app, exchangeIds.length > 0);
     return exchangeIds.length ? { info: joined(trace, appPackages), exchangeIds } : { exchangeIds };
+  }
+
+  /** Over the limit a run without any request goes first: anybody on this machine can post traces, a web page too. */
+  private heard(traceId: string, app: string, used: boolean): void {
+    const run = runOf(traceId);
+    if (run === undefined) return;
+    const before = this.apps.get(run);
+    this.apps.delete(run);
+    this.apps.set(run, { app, used: used || !!before?.used });
+    if (this.apps.size <= TRACE_RUNS_MAX) return;
+    for (const [id, r] of this.apps) if (!r.used && id !== run) return void this.apps.delete(id);
+    this.apps.delete(this.apps.keys().next().value!);
+  }
+
+  /** CONTRACTS §27.2: the app of a request from its `x-fi-id`, before its own trace is in: earlier traces of the isolate named it. */
+  appOf(traceId: string): string | undefined {
+    const run = runOf(traceId);
+    return run === undefined ? undefined : this.apps.get(run)?.app;
   }
 
   clear(): void {
     this.traces.clear();
     this.waiting.clear();
+    this.apps.clear();
   }
 }

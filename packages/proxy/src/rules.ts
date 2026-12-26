@@ -17,6 +17,8 @@ import {
   reservedGrpcMetadataProblem,
   SCRIPT_TEMPLATE,
 } from './grpc-meta';
+import { utf8Length } from './utf8';
+import { wsMockFromExchange, wsMockProblem, wsPayloadProblem } from './ws-mock-meta';
 // The shared limits / sets / helpers keep their old import path (CONTRACTS §19.4: grpc-meta is the source).
 export {
   GRPC_REWRITE_RESERVED,
@@ -34,6 +36,7 @@ export { detectGraphql, graphqlOperationNames, scanOperations } from './graphql'
 export { RuleIndex, requestOriginKey, scanClass } from './rule-index';
 export type { GraphqlDetection, GraphqlOperationRef, GraphqlRequest } from './graphql';
 export { isIdSegment, pathTemplate, routeTemplate } from './template';
+export { WS_MOCK_LIMITS, wsMockFromExchange, wsMockPieces, wsMockProblem, type WsMockAction } from './ws-mock-meta';
 
 /**
  * `body` (the decoded request body text) matters only for matchers with `graphqlOperation` (CONTRACTS §11.2);
@@ -409,12 +412,21 @@ export function findRule(rules: CompiledRule[], method: string, url: string, bod
 }
 
 /**
- * Rule actions that apply to a WebSocket upgrade (CONTRACTS §11.1, §12.6; throttle paces the frames, §14.4); the
- * others pass it through.
+ * Rule actions that apply to a WebSocket upgrade (CONTRACTS §11.1, §12.6; throttle paces the frames, §14.4; wsMock answers
+ * it, §27.1); the others pass it through.
  */
-export const WEBSOCKET_ACTIONS: ReadonlySet<RuleAction['kind']> = new Set(['block', 'fault', 'mapRemote', 'throttle']);
+export const WEBSOCKET_ACTIONS: ReadonlySet<RuleAction['kind']> = new Set(['block', 'fault', 'mapRemote', 'throttle', 'wsMock']);
 
 const WS_PATTERN = /^wss?:\/\//i;
+
+/** Why a `wsMock` rule can't be used (setRules refuses it), or undefined: its action, and a pattern that isn't for WebSockets. */
+export function wsMockRuleProblem(rule: Pick<Rule, 'match' | 'action'>): string | undefined {
+  if (rule.action?.kind !== 'wsMock') return undefined;
+  const why = wsMockProblem(rule.action);
+  if (why) return why;
+  if (WS_PATTERN.test(String(rule.match?.url ?? '').trim())) return undefined;
+  return 'A WebSocket mock needs a URL pattern that starts with ws:// or wss://.';
+}
 
 /**
  * CONTRACTS §26.6: a breakpoint written for WebSockets (its URL pattern starts with `ws://` / `wss://`) pauses their
@@ -446,11 +458,12 @@ export function matcherMessageProblem(rule: Pick<Rule, 'match' | 'action'>): str
  * Why a rule can't do what it says, for rule editors and agent tools (undefined = fine). Today: a rule whose
  * URL only matches WebSockets (`ws://` / `wss://`) with an action that doesn't apply to them (mock, mutate, cors,
  * script, the truncate fault), or a `graphqlOperation` on such a rule (the operation of a GraphQL subscription is
- * inside the frames, not in the upgrade request); a `message` on anything but such a breakpoint (§26.6); a sequence
+ * inside the frames, not in the upgrade request); a `message` on anything but such a breakpoint (§26.6); a `wsMock` with
+ * another URL or over its limits (§27.1); a sequence
  * step that can't be one (breakpoint, sequence, script); a script without code or over MAX_SCRIPT_BYTES.
  */
 export function ruleProblem(rule: Pick<Rule, 'match' | 'action'>): string | undefined {
-  const own = actionProblem(rule.action) ?? matcherMessageProblem(rule);
+  const own = actionProblem(rule.action) ?? wsMockRuleProblem(rule) ?? matcherMessageProblem(rule);
   if (own) return own;
   const url = (rule.match?.url ?? '').trim();
   if (!WS_PATTERN.test(url)) return undefined;
@@ -462,7 +475,7 @@ export function ruleProblem(rule: Pick<Rule, 'match' | 'action'>): string | unde
     return 'The truncate fault does not apply to WebSockets; use reset, timeout or dns.';
   }
   if (kind && kind !== 'breakpoint' && !WEBSOCKET_ACTIONS.has(kind)) {
-    return `${kind[0].toUpperCase()}${kind.slice(1)} rules do not apply to WebSocket connections (only breakpoint, block, fault, throttle and mapRemote do).`;
+    return `${kind[0].toUpperCase()}${kind.slice(1)} rules do not apply to WebSocket connections (only wsMock, breakpoint, block, fault, throttle and mapRemote do).`;
   }
   return undefined;
 }
@@ -580,22 +593,6 @@ export const WS_SEND_MAX_BYTES = 1024 * 1024;
 /** Messages of one direction a breakpoint holds together (the held one and those waiting behind it); also the largest edit. */
 export const WS_HOLD_MAX_BYTES = 8 * 1024 * 1024;
 
-/** `text` / `base64` of a message: exactly one unless `optional`, within `max` bytes. */
-function wsPayloadProblem(e: { text?: unknown; base64?: unknown }, max: number, optional: boolean): string | undefined {
-  if (e.text !== undefined && e.base64 !== undefined) return 'Give either text or base64, not both.';
-  const tooBig = `The message is over ${max / 1024 / 1024} MB.`;
-  if (e.text !== undefined) {
-    if (typeof e.text !== 'string') return 'The text of the message must be text.';
-    return e.text.length > max || utf8Length(e.text) > max ? tooBig : undefined;
-  }
-  if (e.base64 !== undefined) {
-    if (typeof e.base64 !== 'string') return 'The binary message is not base64.';
-    if (Math.floor((e.base64.replace(/={1,2}$/, '').length * 3) / 4) > max) return tooBig;
-    return isBase64(e.base64) ? undefined : 'The binary message is not base64.';
-  }
-  return optional ? undefined : 'The message needs text or base64.';
-}
-
 /** Why a message can't be sent on an open WebSocket (`sendWsMessage`), or undefined. */
 export function wsOutgoingProblem(message: unknown): string | undefined {
   if (!message || typeof message !== 'object' || Array.isArray(message)) return 'A WebSocket message must be an object.';
@@ -657,18 +654,27 @@ function patternFor(base: string): string {
   return url;
 }
 
+/** `patternFor` a WebSocket mock, whose pattern must start with `ws://` / `wss://`: no /regex/ then. */
+function wsPatternFor(base: string): string {
+  if (!WS_PATTERN.test(base)) throw new Error('Cannot mock this connection: its address does not start with ws:// or wss://.');
+  if (base.includes('*')) throw new Error('Cannot mock this connection: its address has a * in it, which a ws:// pattern would read as "anything".');
+  return `${base}*`;
+}
+
 /**
  * Build a rule from a recorded exchange. match = { method, url: origin + path + '*' } (`patternFor`).
  * mock = the exchange's response (status/headers/decoded body), or 200 "{}" if it has none;
  *   throws RuleFromExchangeError ('truncated' | 'binary') when that body can't be a text mock.
  *   Multi-value headers (e.g. several set-cookie) are joined with ', ' because RuleAction mock
  *   headers are Record<string, string> (contract question raised in docs/spikes/proxy.md).
+ *   A WebSocket's is a `wsMock` (kind mock or wsMock, CONTRACTS §27.1); what isn't in it is told to `note`.
  * block = status 403; mutate = no ops yet (the caller adds them); cors = `{kind:'cors'}` matching any
  * method (the preflight is OPTIONS); script = SCRIPT_TEMPLATE (hooks that change nothing yet); anything else = a
  * response-phase breakpoint. A GraphQL exchange's rule
  * also matches its `graphqlOperation` (except cors). The host inserts it FIRST.
  */
-export function ruleFromExchange(e: Exchange, kind: RuleAction['kind'], id: string): Rule {
+export function ruleFromExchange(e: Exchange, kind: RuleAction['kind'], id: string, note?: (text: string) => void): Rule {
+  if (kind === 'mock' && e.kind === 'websocket') kind = 'wsMock';
   let base = e.url;
   try {
     const u = new URL(e.url);
@@ -676,7 +682,7 @@ export function ruleFromExchange(e: Exchange, kind: RuleAction['kind'], id: stri
   } catch {
     base = e.url.split(/[?#]/)[0];
   }
-  const url = patternFor(base);
+  const url = kind === 'wsMock' ? wsPatternFor(base) : patternFor(base);
   const match: Matcher = kind === 'cors' ? { url } : { method: e.method, url };
   // A GraphQL endpoint serves every operation at one URL: scope the rule to this one.
   if (e.graphql?.operationName && kind !== 'cors') match.graphqlOperation = e.graphql.operationName;
@@ -713,6 +719,8 @@ export function ruleFromExchange(e: Exchange, kind: RuleAction['kind'], id: stri
     } else {
       action = { kind: 'mock', status: 200, headers: { 'content-type': 'application/json' }, body: '{}' };
     }
+  } else if (kind === 'wsMock') {
+    action = wsMockFromExchange(e, note);
   } else if (kind === 'grpcMock') {
     action = grpcMockFromExchange(e);
   } else if (kind === 'block') {
@@ -766,7 +774,7 @@ function sseEventText(f: { event?: string; id?: string; text?: string }): string
 // ---------------------------------------------------------------- v0.6.0 (CONTRACTS §12.3, §12.6)
 
 /** Actions a sequence step may not use. */
-const NOT_A_STEP: ReadonlySet<string> = new Set(['sequence', 'breakpoint', 'script', 'handler']);
+const NOT_A_STEP: ReadonlySet<string> = new Set(['sequence', 'breakpoint', 'script', 'handler', 'wsMock']);
 
 /** What a sequence step does: an action, or `undefined` = the real server (`passthrough`). */
 export type StepAction = Exclude<SequenceStep['action'], { kind: 'passthrough' }> | undefined;
@@ -865,22 +873,6 @@ export function mapRemoteUrl(original: string, matchUrl: string, to: string): st
 }
 
 // ---------------------------------------------------------------- v0.7.0 (CONTRACTS §13.4)
-
-
-/** UTF-8 length of a string without Buffer / TextEncoder (this module also runs in the webview). */
-function utf8Length(s: string): number {
-  let n = 0;
-  for (let i = 0; i < s.length; i++) {
-    const c = s.charCodeAt(i);
-    if (c < 0x80) n += 1;
-    else if (c < 0x800) n += 2;
-    else if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length && (s.charCodeAt(i + 1) & 0xfc00) === 0xdc00) {
-      n += 4;
-      i++;
-    } else n += 3;
-  }
-  return n;
-}
 
 /** Problems with an action's own settings (v0.6.0+ actions), for rule editors and agent tools. */
 function actionProblem(a: RuleAction | undefined): string | undefined {

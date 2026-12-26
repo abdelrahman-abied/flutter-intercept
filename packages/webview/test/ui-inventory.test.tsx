@@ -12,7 +12,7 @@ import { act } from 'preact/test-utils';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { App } from '../src/components/App';
 import type { Host } from '../src/host';
-import type { AppError, Exchange, HostMsg, Rule, Status, TrafficIssue } from '../src/protocol';
+import type { AppError, AppInfo, Exchange, HostMsg, Rule, Status, TrafficIssue } from '../src/protocol';
 
 const FILE = join(__dirname, 'ui-inventory.json');
 const WRITE = process.env.FI_WRITE_INVENTORY === '1';
@@ -143,6 +143,26 @@ const OPENED: HostMsg = {
   exchanges: [ex('open-f1-0', { matchedRuleId: 'old', url: 'https://staging.example.com/items/1' })],
 };
 
+/** v0.19.0 (CONTRACTS §27.1, §27.2). */
+const V19_RULE: Rule = {
+  id: 'r-ws', enabled: true, name: 'Prices without a server', match: { url: 'wss://live.example.com/*' },
+  action: {
+    kind: 'wsMock', protocol: 'prices.v2', onOpen: [{ text: '{"type":"welcome"}' }, { base64: 'AAEC', delayMs: 5 }],
+    replies: [{ contains: '"type":"ping"', messages: [{ text: '{"type":}' }], times: 2 }, ...['a', 'b', 'c'].map((contains) => ({ contains, messages: [] }))],
+    repeat: { messages: [{ text: 'tick' }], everyMs: 1000 }, close: { afterMs: 5000, code: 4001, reason: 'over' },
+  },
+};
+const V19_APPS: AppInfo[] = [
+  { app: 'android:1', name: 'shop', device: 'Pixel 9', place: 'p1', running: true }, { app: 'ios:2', name: 'shop', device: 'iPad', place: 'p2', running: true },
+  ...[3, 4, 5].map((n) => ({ app: `macos:${n}`, name: `tool${n}`, device: 'macOS', place: `p${n}`, running: n === 3 })),
+];
+const V19: Record<string, Exchange> = {
+  before: ex('before', { app: 'android:1', run: 'run-1' }),
+  caused: ex('caused', { app: 'ios:2', run: 'run-2', source }),
+  ...Object.fromEntries([3, 4, 5].map((n) => [`tool${n}`, ex(`tool${n}`, { app: `macos:${n}`, run: `run-${n}` })])),
+  open: ex('open', { kind: 'websocket', url: 'wss://live.example.com/prices', status: 101, state: 'pending', durationMs: undefined, frames: frames18, app: 'android:1', simulated: 'WebSocket mock', matchedRuleId: 'r-ws' }),
+};
+
 const RULES: Rule[] = [
   { id: 'r-shared', enabled: true, shared: true, name: 'Team flags', match: { url: '*/flags' }, action: { kind: 'block', mode: 'reset' } } as unknown as Rule,
   { id: 'r-mock', enabled: true, name: 'Mock items', match: { method: 'GET', url: '*/items/mocked*' }, action: { kind: 'mock', status: 200, headers: {}, body: '{}' } } as unknown as Rule,
@@ -184,7 +204,8 @@ const controls = new Set<string>();
 const facts = new Set<string>();
 const FACTS = '.badge, .statusline > *, .detail-facts, .source, .msg, .warning-text, .approval-list li, .approval-text, .replay-text, .host-error-text, .pause-banner, .list-head span, .row > span, .url, .section-title, .rule-sub, .hint, .upstream-chip, .c-host, .c-path, .c-state'
   + ', .file-main, .parts-count, .part-line > :not(.file-actions-inline, .seg), .jwt-note, .jwt-title, .jwt-times span, .issue-what, .issue-sub, .chip-text'
-  + ', .err-link-text, .err-line-text, .run-divider, .file-bar-text, .file-notes, .check-sum, .check-cell, .check-table th, .ws-pause-what, .pe-summary';
+  + ', .err-link-text, .err-line-text, .run-divider, .file-bar-text, .file-notes, .check-sum, .check-cell, .check-table th, .ws-pause-what, .pe-summary'
+  + ', .ws-mock legend, .ws-reply-head, .check-apps legend, .err-app, .rule-notes li';
 
 function collect(): void {
   for (const el of root.querySelectorAll('button, [role=tab], [role=menuitem], input, select, textarea')) {
@@ -376,9 +397,70 @@ describe('UI inventory (CONTRACTS §25.1): nothing from 0.16.0 is lost', () => {
   it('v0.18.0: a breakpoint for WebSocket messages', async () => {
     await mount({ view: 'rules' });
     await send({ type: 'rules', rules: [{ id: 'ws', enabled: true, match: { url: 'wss://live.example.com/*', message: 'order' }, action: { kind: 'breakpoint', phase: 'both' } }] });
-    await click(Array.from(root.querySelectorAll('button')).find((b) => nameOf(b).startsWith('Edit') || b.title.startsWith('Edit'))!);
+    await click(root.querySelector('.rule-buttons button[title=Edit]')!);
     collect();
     check('v18:rule');
+  });
+
+  it('v0.18.0: the custom network profile', async () => {
+    await mount({ view: 'traffic' });
+    await click(root.querySelector('button[title="Edit the custom profile"]')!);
+    collect();
+    check('v18:profile');
+  });
+
+  it('v0.19.0: a WebSocket mock in the rule editor', async () => {
+    await mount({ view: 'rules' });
+    const edit = () => click(root.querySelector('.rule-buttons button[title=Edit]')!);
+    await send({ type: 'rules', rules: [V19_RULE] });
+    await edit();
+    collect();
+    for (const b of Array.from(root.querySelectorAll('.ws-reply .ws-toggle'))) await click(b);
+    collect();
+    await click(root.querySelector('.rule-editor .re-actions button[type=button]')!);
+    // Another kind on the same pattern, and the mock on another one.
+    await send({ type: 'rules', rules: [{ ...V19_RULE, action: { kind: 'mock', status: 200, body: '' } }] });
+    await edit();
+    collect();
+    await press('Use a WebSocket mock');
+    const url = root.querySelector<HTMLInputElement>('.re-url')!;
+    await act(() => { url.value = 'https://live.example.com/*'; url.dispatchEvent(new Event('input', { bubbles: true })); });
+    await click(root.querySelector('.rule-editor button[type=submit]')!);
+    collect();
+    check('v19:ws-mock');
+  });
+
+  it('v0.19.0: what "Mock this" left out', async () => {
+    await mount({ view: 'traffic', selectedId: 'open' }, STATUS, V18);
+    await press('Mock this');
+    await send({ type: 'rules', rules: [V19_RULE, ...RULES], notes: Array.from({ length: 7 }, (_, i) => `${i + 1} messages left out.`) });
+    collect();
+    check('v19:mock-notes');
+  });
+
+  it('v0.19.0: several apps', async () => {
+    await mount({ view: 'traffic', selectedId: 'open' }, STATUS, V19);
+    await send({ type: 'apps', apps: V19_APPS }, { type: 'appErrors', errors: [...ERRORS, { ...ERRORS[1], id: 'err-3', message: 'Bad state', app: 'macos:3', links: [] }] });
+    await everyTab();
+    await click(Array.from(root.querySelectorAll('.tabs [role=tab]')).find((t) => t.textContent!.startsWith('Messages'))!);
+    await press('Send a message');
+    collect();
+    await click(root.querySelector('.errors-toggle')!);
+    collect();
+    await click(root.querySelector('.app-chip')!);
+    collect();
+    check('v19:apps');
+  });
+
+  it('v0.19.0: resilience check with several apps, started by an agent', async () => {
+    await mount({ view: 'traffic' }, STATUS, V19);
+    await send({ type: 'apps', apps: V19_APPS });
+    await click(root.querySelector('.check-toggle')!);
+    await send({ type: 'faultEndpoints', canRestart: true, endpoints: [{ key: 'k', method: 'GET', host: 'api.example.com', route: '/items/{id}', count: 4 }] });
+    collect();
+    await send({ type: 'faultRun', run: { ...CHECK!, app: V19_APPS[0].app, by: 'agent' } });
+    collect();
+    check('v19:check');
   });
 
   if (WRITE) it('writes the inventory', save);

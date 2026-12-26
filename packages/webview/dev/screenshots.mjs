@@ -117,6 +117,17 @@ const SCENES = {
       text.value = '{"type":"order","orderId":"o_7731","items":[],"total":0}';
       text.dispatchEvent(new Event('input', { bubbles: true })); await wait(200);`,
   },
+  'websocket-mock-dark': {
+    size: [1400, 760], query: `${NEW}&wsMock=1`,
+    run: `${CALM} await click(/^Rules/); need([...need(all('.rule-item').find((e) => e.textContent.includes('Prices without a server')), 'the mock rule').querySelectorAll('button')].find((b) => label(b) === 'Edit'), 'Edit').click(); await wait(200);
+      const action = need(all('legend').find((e) => e.textContent === 'Action'), 'the action');
+      let pane = action.parentElement; while (pane.scrollHeight <= pane.clientHeight || !/auto|scroll/.test(getComputedStyle(pane).overflowY)) pane = pane.parentElement;
+      pane.scrollTop += action.getBoundingClientRect().top - pane.getBoundingClientRect().top - 8; await wait(200);`,
+  },
+  'two-apps-dark': {
+    size: [1400, 600], query: `${NEW}&apps=2`,
+    run: `${CALM} await row('/v1/orders?page=1'); await click('Response');`,
+  },
   'collections-dark': {
     size: [1180, 700], query: PLAIN,
     run: `await click(/^Collections/);

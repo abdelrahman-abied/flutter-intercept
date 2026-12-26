@@ -108,8 +108,8 @@ const clean = (v: unknown) => {
 };
 
 describe('schemas and texts', () => {
-  it('53 tools (§23.5, §26.12); set_store takes auth and dynamic; the instructions stay within budget', () => {
-    expect(ALL_TOOLS).toHaveLength(53);
+  it('57 tools (§23.5, §26.12, §27); set_store takes auth and dynamic; the instructions stay within budget', () => {
+    expect(ALL_TOOLS).toHaveLength(57);
     expect(parseToolInput('set_store', { id: 'shop-api', auth: { enabled: true, ttlSeconds: 600, protect: 'all' }, dynamic: 'seeded' })).toEqual({ id: 'shop-api', auth: { enabled: true, ttlSeconds: 600, protect: 'all' }, dynamic: 'seeded' });
     expect(parseToolInput('set_store', { id: 'shop-api', auth: { expire: 'all' } })).toEqual({ id: 'shop-api', auth: { expire: 'all' } });
     expect(() => parseToolInput('set_store', { id: 'shop-api', auth: { ttlSeconds: 59 } })).toThrow(/ttlSeconds/);

@@ -1,0 +1,29 @@
+00:00 +0: loading /work/err_app/integration_test/err_test.dart
+00:00 +0: own code
+══╡ EXCEPTION CAUGHT BY FLUTTER TEST FRAMEWORK ╞════════════════════════════════════════════════════
+The following StateError was thrown running a test:
+Bad state: No element
+
+When the exception was thrown, this was the stack:
+#0      ListBase.firstWhere (dart:collection/list.dart:132:5)
+#1      main.<anonymous closure> (file:///work/err_app/integration_test/err_test.dart:72:16)
+<asynchronous suspension>
+#2      testWidgets.<anonymous closure>.<anonymous closure> (package:flutter_test/src/widget_tester.dart:192:15)
+<asynchronous suspension>
+#3      TestWidgetsFlutterBinding._runTestBody (package:flutter_test/src/binding.dart:1968:5)
+<asynchronous suspension>
+<asynchronous suspension>
+(elided one frame from package:stack_trace)
+
+The test description was:
+  own code
+════════════════════════════════════════════════════════════════════════════════════════════════════
+00:00 +0 -1: own code [E]
+  Test failed. See exception logs above.
+  The test description was: own code
+  
+00:00 +0 -1: (tearDownAll)
+00:00 +0 -1: Some tests failed.
+
+Failing tests:
+  /work/err_app/integration_test/err_test.dart: own code

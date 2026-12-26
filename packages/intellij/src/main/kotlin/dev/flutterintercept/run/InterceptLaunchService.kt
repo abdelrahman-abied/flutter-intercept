@@ -50,7 +50,7 @@ import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** A launch we patched: carried on the patched [ExecutionEnvironment] so the process can be tied to the sidecar. */
-data class PreparedLaunch(val launchId: String, val deviceId: String?, val configName: String)
+data class PreparedLaunch(val launchId: String, val deviceId: String?, val configName: String, val flutterMode: String)
 
 /** What [InterceptLaunchService.describe] decided before asking the sidecar. */
 sealed class LaunchInput {
@@ -172,6 +172,7 @@ class InterceptLaunchService(private val project: Project) : Disposable {
             deviceKind = kind,
             flutterMode = mode,
             additionalArgs = userArgs,
+            deviceName = device.deviceName(),
         )
         return LaunchInput.Ready(request, appDir, original)
     }
@@ -237,7 +238,7 @@ class InterceptLaunchService(private val project: Project) : Disposable {
         val args = RunArgs.patchedArgs(rewrite.additionalArgs, program, Path.of(input.request.program), input.appDir)
         val clone = patchedClone(input.original, args)
         val patched = environmentFor(env, clone)
-        patched.putUserData(PREPARED, PreparedLaunch(input.request.launchId, input.request.deviceId, input.original.name))
+        patched.putUserData(PREPARED, PreparedLaunch(input.request.launchId, input.request.deviceId, input.original.name, input.request.flutterMode))
         return patched
     }
 
@@ -322,6 +323,7 @@ class SessionWatcher(
     private val sessionId = UUID.randomUUID().toString()
     private val started = AtomicBoolean(false)
     private val ended = AtomicBoolean(false)
+    private val restarts = AppRestarts.getInstance()
     /** The sidecar has to hear of the session, its output and its end in this order. */
     private val calls = AppExecutorUtil.createBoundedApplicationPoolExecutor("Flutter Intercept session", 1)
     private val output = SessionOutput(
@@ -359,6 +361,8 @@ class SessionWatcher(
         if (!started.compareAndSet(false, true)) return
         val uri = events.vmServiceUri ?: try { app?.connector?.webSocketUrl } catch (_: Throwable) { null }
         val web = events.webLaunchUrl
+        restarts.started(sessionId, prepared.configName, prepared.flutterMode) { FlutterPluginApp.of(handler) }
+        if (ended.get()) restarts.ended(sessionId) // the process ended meanwhile
         call {
             it.sessionStarted(prepared.launchId, sessionId, prepared.deviceId, uri, web)
             output.open()
@@ -367,6 +371,7 @@ class SessionWatcher(
 
     private fun end() {
         if (!started.get() || !ended.compareAndSet(false, true)) return
+        restarts.ended(sessionId)
         call {
             output.close()
             it.sessionEnded(sessionId)

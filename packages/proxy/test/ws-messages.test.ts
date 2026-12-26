@@ -225,6 +225,15 @@ describe('message breakpoints', () => {
     expect(c.peerGot.slice(2)).toEqual(['{"نوع":"order","id":1}', 'behind it']);
   });
 
+  it('§27.4: a rule of an agent holds nothing by its text, which would tell what is in the message', async () => {
+    proxy.setRules([pause('both', { byAgent: true }, 'hunter')]);
+    proxy.setAgentView((_what, text) => text);
+    const c = await open();
+    c.app.send('{"token":"hunter2"}');
+    await until('passed', () => c.peerGot.length === 1);
+    expect(c.ex().state).toBe('pending');
+  });
+
   it('several breakpoints: the first one that matches the message and its direction', async () => {
     proxy.setRules([
       { ...pause('request', {}, 'login'), id: 'login' },

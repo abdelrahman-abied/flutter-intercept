@@ -1,9 +1,11 @@
 // gRPC-Web (CONTRACTS §19.1): Flutter Web's GrpcWebClientChannel through the browser. The call stays an HTTP/1.1 flow;
 // this module reads its bodies as gRPC: 5-byte prefixed frames, a trailer frame (flag 0x80, HTTP/1-style lines), and
 // for the `-text` variants base64 bodies, possibly in several separately padded base64 chunks. Bounded like §16.
+import type { TransformCallback } from 'stream';
 import * as zlib from 'zlib';
+import { ByteList } from './byte-list';
 import { FRAME_PAYLOAD_CAP } from './frames';
-import { decodeGrpcMessage, encodeGrpcMessage, frameMessage, type GrpcWireMessage } from './grpc';
+import { decodeGrpcMessage, encodeGrpcMessage, frameMessage, GrpcMessageTransform, type GrpcTransformOptions, type GrpcWireMessage } from './grpc';
 
 export type GrpcWebVariant = 'binary' | 'text';
 
@@ -13,6 +15,15 @@ export function grpcWebVariant(ct: string | string[] | undefined): GrpcWebVarian
   if (v === 'application/grpc-web' || v === 'application/grpc-web+proto') return 'binary';
   if (v === 'application/grpc-web-text' || v === 'application/grpc-web-text+proto') return 'text';
   return undefined;
+}
+
+/**
+ * `/package.Service/Method` of a gRPC-Web address: its last two segments (a gateway may serve the calls below a path of
+ * its own, `/api/package.Service/Method`). Any other path as it is.
+ */
+export function grpcWebPath(pathname: string): string {
+  const m = /\/[^/]+\/[^/]+$/.exec(pathname);
+  return m ? m[0] : pathname;
 }
 
 /** Trailer bytes kept per call (the trailer frame is a few lines). */
@@ -29,49 +40,141 @@ const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 /**
  * Incremental base64 decoder for `-text` bodies: whitespace ignored, decoded in whole 4-character groups, and a group
- * with padding ends a base64 segment (the next chunk may start a new one). Invalid characters → `onBad`.
+ * with padding ends a base64 segment (the next chunk may start a new one). Anything else ends it: `onBad` with the
+ * characters that were not decoded.
  */
 export class Base64Stream {
   private pending = '';
   private broken = false;
   constructor(
     private readonly out: (b: Buffer) => void,
-    private readonly onBad: (why: string) => void,
+    private readonly onBad: (why: string, rest: string) => void,
   ) {}
 
   push(chunk: Buffer): void {
     if (this.broken) return;
     let s = this.pending + chunk.toString('latin1').replace(/\s+/g, '');
-    if (/[^A-Za-z0-9+/=_-]/.test(s)) {
-      this.broken = true;
-      this.onBad('the -text body is not base64');
-      return;
-    }
+    if (/[^A-Za-z0-9+/=_-]/.test(s)) return this.bad('the -text body is not base64', s);
     for (;;) {
       const eq = s.indexOf('=');
-      if (eq >= 0) {
-        const end = Math.floor(eq / 4) * 4 + 4; // the group with the first padding character ends the segment
-        if (s.length < end) break;
-        this.out(Buffer.from(s.slice(0, end), 'base64'));
-        s = s.slice(end).replace(/^=+/, ''); // a second '=' of "==" may sit in the group already consumed
-        continue;
-      }
+      if (eq < 0) break;
+      const at = Math.floor(eq / 4) * 4; // the group with the first padding character ends the segment
+      if (s.length < at + 4) break;
+      if (!/^[^=]{2}(?:==|[^=]=)$/.test(s.slice(at, at + 4))) return this.bad('the -text body is not base64', s);
+      this.out(Buffer.from(s.slice(0, at + 4), 'base64'));
+      s = s.slice(at + 4);
+    }
+    if (!s.includes('=')) {
       const whole = s.length - (s.length % 4);
       if (whole) this.out(Buffer.from(s.slice(0, whole), 'base64'));
       s = s.slice(whole);
-      break;
-    }
-    if (s.length > 1024) {
-      this.broken = true;
-      this.onBad('the -text body is not base64');
-      return;
     }
     this.pending = s;
   }
 
-  /** At the end: a leftover that isn't a whole group. */
+  /** At the end: a last group without its padding is decoded; a single character left over is not base64. */
   end(): void {
-    if (!this.broken && this.pending.length) this.onBad('the -text body ended inside a base64 group');
+    if (this.broken || !this.pending.length) return;
+    if (/^[^=]{2,3}$/.test(this.pending)) this.out(Buffer.from(this.pending, 'base64'));
+    else this.bad('the -text body ended inside a base64 group', this.pending);
+    this.pending = '';
+  }
+
+  private bad(why: string, rest: string): void {
+    this.broken = true;
+    this.pending = '';
+    this.onBad(why, rest);
+  }
+}
+
+/**
+ * One direction of a hooked gRPC-Web call (CONTRACTS §27.5): the native transform (whole messages to the hooks, a changed
+ * one uncompressed) for gRPC-Web's framing. The trailer frame goes to `onTrailers`, which returns its payload for the app
+ * (the same bytes: unchanged; undefined: the call is over) and stays the last frame. The `-text` variant is decoded
+ * whatever its chunk borders are, and each message goes out as base64 of its own, padded at its end. Bytes that can't be
+ * read (`onProblem` says why) pass through as they are from there on.
+ */
+export class GrpcWebTransform extends GrpcMessageTransform {
+  private readonly text?: Base64Stream;
+  private readonly pieces = new ByteList();
+  /** `-text`: characters that are no base64; from here on the text itself passes. */
+  private undecoded?: string;
+  /** `-text`: bytes of a message that don't fill a base64 group yet (0–2). */
+  private carry: Buffer = Buffer.alloc(0);
+  private trailersSeen = false;
+
+  constructor(
+    variant: GrpcWebVariant,
+    o: GrpcTransformOptions,
+    private readonly web: {
+      /** Only the direction to the app has one. */
+      onTrailers?: (payload: Buffer) => Promise<Buffer | undefined>;
+      onProblem: (why: string) => void;
+    },
+  ) {
+    super(o);
+    if (variant === 'text') {
+      this.text = new Base64Stream(
+        (b) => this.pieces.add(b),
+        (why, rest) => {
+          this.undecoded = rest;
+          web.onProblem(why);
+        },
+      );
+    }
+  }
+
+  protected override accepts(flag: number, size: number): 'message' | 'special' | 'raw' {
+    let why: string;
+    if (this.trailersSeen) why = 'frames after the trailer frame';
+    else if (this.index >= GRPC_WEB_MAX_FRAMES) why = `more than ${GRPC_WEB_MAX_FRAMES} frames`;
+    else if (flag === 0x80 && this.web.onTrailers) {
+      if (size <= GRPC_WEB_TRAILER_KEEP_BYTES) return 'special';
+      why = `a trailer frame over ${GRPC_WEB_TRAILER_KEEP_BYTES / 1024} KB`;
+    } else if (flag === 0 || flag === 1) return 'message';
+    else why = `not gRPC-Web framing (flags 0x${flag.toString(16).padStart(2, '0')})`;
+    this.web.onProblem(why);
+    return 'raw';
+  }
+
+  protected override async special(header: Buffer, payload: Buffer): Promise<void> {
+    this.trailersSeen = true;
+    const next = await this.web.onTrailers!(payload);
+    if (next === undefined || this.destroyed) return;
+    if (next !== payload) header.writeUInt32BE(next.length, 1);
+    this.out(header, false);
+    this.out(next, true);
+  }
+
+  protected override out(b: Buffer, end: boolean): void {
+    if (!this.text) return super.out(b, end);
+    const all = this.carry.length ? Buffer.concat([this.carry, b]) : b;
+    const n = end ? all.length : all.length - (all.length % 3);
+    this.carry = Buffer.from(all.subarray(n));
+    if (n) this.push(Buffer.from(all.toString('base64', 0, n), 'latin1'));
+  }
+
+  protected override async work(chunk: Buffer): Promise<void> {
+    if (!this.text) return super.work(chunk);
+    if (this.undecoded !== undefined) return void this.push(chunk);
+    this.text.push(chunk);
+    await this.decoded();
+  }
+
+  override _flush(cb: TransformCallback): void {
+    this.text?.end();
+    this.decoded().then(() => super._flush(cb), cb);
+  }
+
+  private async decoded(): Promise<void> {
+    // One chunk may hold thousands of base64 segments.
+    const b = this.pieces.join();
+    if (b.length) await super.work(b);
+    if (!this.undecoded || this.destroyed) return;
+    this.outPartial();
+    this.mode = 'raw';
+    this.push(Buffer.from(this.undecoded, 'latin1'));
+    this.undecoded = '';
   }
 }
 
@@ -86,7 +189,7 @@ export class GrpcWebFrameParser {
   private remaining = -1;
   private flags = 0;
   private size = 0;
-  private parts: Buffer[] = [];
+  private readonly parts = new ByteList();
   private kept = 0;
   private keep = 0;
   private broken = false;
@@ -138,7 +241,7 @@ export class GrpcWebFrameParser {
         if (this.flags === 0x80) this.trailersSeen = true;
         this.size = this.header.readUInt32BE(1);
         this.remaining = this.size;
-        this.parts = [];
+        this.parts.take();
         this.kept = 0;
         this.keep = this.flags === 0x80 ? Math.min(this.size, GRPC_WEB_TRAILER_KEEP_BYTES) : Math.min(this.size, this.flags === 0x01 ? this.o.compressedKeep : FRAME_PAYLOAD_CAP);
         if (this.remaining === 0) this.emit();
@@ -148,7 +251,7 @@ export class GrpcWebFrameParser {
       const want = this.keep - this.kept;
       if (want > 0) {
         const part = chunk.subarray(off, off + Math.min(want, take));
-        this.parts.push(Buffer.from(part));
+        this.parts.add(Buffer.from(part));
         this.kept += part.length;
       }
       off += take;
@@ -163,8 +266,7 @@ export class GrpcWebFrameParser {
   }
 
   private emit(): void {
-    const kept = Buffer.concat(this.parts, this.kept);
-    this.parts = [];
+    const kept = this.parts.join();
     this.remaining = -1;
     try {
       if (this.flags === 0x80) this.o.onTrailers(kept);
@@ -339,12 +441,27 @@ export class GrpcWebRecorder {
 }
 
 /**
+ * A trailer's value for the wire, one character per byte: as it was read (latin1), or UTF-8 when it has other characters
+ * (never the low byte of each, which can be a line break; Node refuses them in a header). No control characters.
+ */
+export function grpcWebTrailerValue(v: string): string {
+  const s = cleanMetadataValue(v);
+  // eslint-disable-next-line no-control-regex
+  return /[^\x00-\xff]/.test(s) ? Buffer.from(s, 'utf8').toString('latin1') : s;
+}
+
+/** The trailer frame's payload for these trailers: one `name: value` line per value. */
+export function grpcWebTrailerPayload(trailers: Record<string, string | string[] | undefined>): Buffer {
+  const lines = Object.entries(trailers).flatMap(([k, v]) => (v === undefined ? [] : Array.isArray(v) ? v : [v]).map((x) => `${k.toLowerCase()}: ${grpcWebTrailerValue(String(x))}\r\n`));
+  return Buffer.from(lines.join(''), 'latin1');
+}
+
+/**
  * A gRPC-Web answer body (grpcMock): message frames (uncompressed), then the trailer frame with the status and the
  * custom trailers; base64 for the `-text` variant.
  */
 export function grpcWebBody(variant: GrpcWebVariant, messages: Buffer[], code: number, message: string | undefined, trailers: Record<string, string>): Buffer {
-  const lines = [`grpc-status: ${code}`, ...(message ? [`grpc-message: ${encodeGrpcMessage(message)}`] : []), ...Object.entries(trailers).map(([k, v]) => `${k.toLowerCase()}: ${v}`)];
-  const t = Buffer.from(lines.join('\r\n') + '\r\n', 'latin1');
+  const t = grpcWebTrailerPayload({ 'grpc-status': String(code), ...(message ? { 'grpc-message': encodeGrpcMessage(message) } : {}), ...trailers });
   const head = Buffer.alloc(5);
   head[0] = 0x80;
   head.writeUInt32BE(t.length, 1);

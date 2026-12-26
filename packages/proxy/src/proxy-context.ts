@@ -54,6 +54,8 @@ export interface ProxyContext {
   readonly grpcLocal: GrpcLocal;
   readonly grpcPool: GrpcSessionPool | undefined;
   readonly grpcWeb: GrpcWebFlow;
+  /** CONTRACTS §27.4: what a rule of an agent is compared with; undefined = with nothing. Never throws. */
+  agentView(what: 'url' | 'message', text: string): string | undefined;
   readonly holds: Map<string, (appLeft: boolean) => void>;
   readonly hooks: GrpcHooks;
   readonly hopNonce: string;
@@ -80,6 +82,8 @@ export interface ProxyContext {
   readonly reqMeta: WeakMap<object, ReqMeta>;
   /** CONTRACTS §20.1: an enabled, unspent rule whose URL pattern names this host (patternNamesHost). */
   ruleNamingHost(host: string, port: number): Rule | undefined;
+  /** The rule isn't there any more, is turned off, or its time is over; `times` used up isn't asked for. */
+  ruleGone(id: string): boolean;
   /** `times` used up or expired. */
   ruleSpent(rule: Rule): boolean;
   readonly scripts: ScriptRunner;
@@ -93,6 +97,6 @@ export interface ProxyContext {
   readonly waits: Map<string, (how: 'abort' | 'gone') => void>;
   readonly webSession: boolean;
   /** CONTRACTS §26.6: the breakpoint rules that pause this WebSocket's messages, in order. */
-  wsBreakpoints(method: string, url: string): Rule[];
+  wsBreakpoints(method: string, url: string, mock?: string): Rule[];
 }
 

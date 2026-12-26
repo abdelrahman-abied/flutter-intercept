@@ -14,7 +14,7 @@ The **content is device independent** (same bytes for an emulator and a simulato
 The entry uses **`dart:` libraries only** and imports `screen_none.dart`, or in Flutter projects `screen_flutter.dart` (§26.5), generated
 beside it; the sha covers all of them. It never adds a dependency to the app.
 
-Template v7 (placeholders in `{{ }}`) — v6 plus the screen of each request (§26.5, docs/spikes/template-v7.md); v6 = v5 plus the gRPC `Socket.connect` hook (§16.1, docs/spikes/template-v6.md); v5 = v4 plus `flutterInterceptInstall()` for background isolates (§13.3,
+Template v8 (placeholders in `{{ }}`) — v7 plus the app's process with each trace batch (§27.2, docs/spikes/app-identity.md); v7 = v6 plus the screen of each request (§26.5, docs/spikes/template-v7.md); v6 = v5 plus the gRPC `Socket.connect` hook (§16.1, docs/spikes/template-v6.md); v5 = v4 plus `flutterInterceptInstall()` for background isolates (§13.3,
 docs/spikes/background-isolates.md); v4 = v3 plus request → source (§9.1), validated on Android emulator + iOS
 simulator and Dart SDKs 3.0–3.13 (docs/spikes/template-v4.md; v3: docs/spikes/template-v3.md). It **trusts** this
 install's CA (below) instead of accepting any certificate:
@@ -74,6 +74,15 @@ final String _tracePrefix = () {
   return buffer.toString();
 }();
 int _traceCount = 0;
+
+// Which app this is (CONTRACTS §27.2): the two facts the VM service also tells the IDE, the same in every isolate.
+final Map<String, Object>? _app = () {
+  try {
+    return <String, Object>{'os': Platform.operatingSystem, 'pid': pid};
+  } catch (_) {
+    return null; // the sources go without it
+  }
+}();
 
 class _PendingTrace {
   _PendingTrace(this.id, this.stack, this.chain, this.seen);
@@ -237,7 +246,9 @@ Future<void> _postTraces(List<_PendingTrace> batch) async {
       final name = screen.screenName(t.seen);
       traces.add(<String, String>{'id': t.id, 'stack': t.format(), if (name != null) 'screen': name});
     }
-    final body = utf8.encode(jsonEncode(<String, Object>{'traces': traces, if (_mainIsolate) 'main': true}));
+    final app = _app;
+    final body = utf8.encode(jsonEncode(
+        <String, Object>{'traces': traces, if (_mainIsolate) 'main': true, if (app != null) 'app': app}));
     final request = await client.postUrl(_traceUrl);
     request.headers.contentType = ContentType.json;
     request.contentLength = body.length;
@@ -2072,7 +2083,7 @@ Types already in code: `GrpcInfo.web`, `SnippetFormat 'grpcurl'` (both protocol 
   request's variant, message frames then a trailer frame; `-text` → base64 body; CORS headers when the request carried
   an `Origin`, like other mocks); `block` with `mode: 'status'` answers trailers-only `grpc-status: 14`. Every other rule
   action behaves as for any HTTP request (mutate edits JSON bodies only, so it has no effect on gRPC-Web — the exchange
-  gets a note). Message-level breakpoints / mutate / scripts for gRPC-Web are a later item.
+  gets a note). Message-level breakpoints / mutate / scripts for gRPC-Web: since 0.19, §27.5.
 
 ### 19.2 grpcurl snippet (host, webview, agents)
 - `SnippetFormat 'grpcurl'` for gRPC calls (HTTP/2 and gRPC-Web are both rendered as native gRPC):
@@ -2987,7 +2998,7 @@ The collection's examples override these defaults: an operation's written 2xx ex
 | `GET` item | `200` record; missing → `404` |
 | `POST` list | `201` (or the example's 2xx). Record = the POST example's response body (server-made fields such as `createdAt`, `status`) ⊕ the request body (shallow) ⊕ id; scope field filled. Id: the client's when given and free (taken → `409`); else integer → max + 1 (seeded max, never reused after delete); uuid → a UUID-v4-shaped id from a per-store counter (reproducible); string → `<resource>-<n>`. No `Location` is added (it is a limited header, §21.16); an example's own `Location` stays subject to approval. Body not a JSON object → `400` |
 | `PUT` item | Replace (id kept, the URL's id wins over the body's) → `200` record (or the example's 2xx); missing → `404` (no upsert) |
-| `PATCH` item | Shallow merge; `null` sets `null`; id kept → `200` record; missing → `404`. `application/json-patch+json` → `415` (later) |
+| `PATCH` item | Shallow merge; `null` sets `null`; id kept → `200` record; missing → `404`. `application/json-patch+json`: JSON Patch since 0.19.0 (§27.7) |
 | `DELETE` item | `204` empty, or the example's 2xx with its body; missing → `404`. Children (nested resources) are kept |
 
 - **404 body**: the item's written 404 example, else `{"error":"not_found","message":"<resource> <id> not found"}`.
@@ -3155,7 +3166,7 @@ interface StorePatch { resource?: string; enabled?: boolean; remembers?: boolean
   `paging` (`totalElements` too).
 - Seed merges GET-item examples only. Nested scopes are seeded on first read and stored on first change (counts and
   `dump` cover changed parents). `writeOnly` fields are never stored.
-- JSON request bodies are accepted whatever the content-type (Dart `http` sends `text/plain`); `415` for json-patch,
+- JSON request bodies are accepted whatever the content-type (Dart `http` sends `text/plain`); `415` for json-patch (create and replace; `PATCH` takes it since §27.7),
   form, multipart and unparsable non-JSON types; empty body = `{}` on create, `400` on PUT / PATCH.
 - Lists: `page` alone → 20 per page; `_limit`, `offset` + `limit` alone work; sort `sort=-f`, `f,desc`, `f:desc`;
   filters compare scalars as text, repeated parameters = any of.
@@ -3362,8 +3373,8 @@ and the plugin map each).
   total ≤ 20 MB; cache key = hash of paths, sizes, mtimes; the folder is watched. Hand-written bounded `.bru` reader
   (`meta`, method blocks, `params:path`, `params:query`, `headers`, `body:*`, `example`); scripts, tests, auth values,
   `vars:secret` and `.env` are never read; `environments/*.bru` `vars` like a Postman environment. Bruno's YAML
-  (OpenCollection) is not in this release.
-- Pickers: VS Code accepts `bruno.json`; the plugin's chooser too.
+  (OpenCollection): §27.7.
+- Pickers: VS Code accepts `bruno.json` and `opencollection.yml`; the plugin's chooser too.
 
 ### 24.5 Big collections: a rule index (proxy)
 - `compileRules` builds a `RuleIndex`: key = upper-cased method (or `*`) × origin (lower-case, default port dropped)
@@ -3426,7 +3437,7 @@ auth, limits, keys and problem lines; `SourceParsed` returns environment names o
   are skipped.
 - Bruno: never read — scripts, tests, `auth:*` values (only `mode`), `vars:secret`, `.env`, request / folder vars,
   hidden or ignored folders (`{{process.env.X}}` stays unresolved); bodies used for matching only when JSON or
-  urlencoded; gRPC / WebSocket files and OpenCollection YAML not supported.
+  urlencoded; gRPC / WebSocket files not supported (OpenCollection YAML: §27.7).
 - Variables referring to variables expand up to three rounds; a value still templated after that is dropped
   (unresolved).
 - Wiring (lead): `detect.ts` routes `swagger: "2.x"` → `parseSwagger2Doc` and `isInsomniaDoc` → `parseInsomniaDoc`;
@@ -4078,3 +4089,153 @@ export function createOpenedStore(limits?): OpenedStore;   // add / close / list
 - The generated screen file runs in the app: a failure there must cost the name, never the request. Checked on `flutter-tester`.
 - Omitted bodies can turn into silent data loss (an "empty" mock): every action that needs a body runs in the host, on the whole one.
 - The check breaks the app on purpose: visible while it runs, GET only, and it can't outlive the session.
+
+## 27. v0.19.0 — WebSocket servers made up, several apps at once, the check everywhere (2026-12-26)
+
+Plan and owners: docs/PLAN.md "v0.19.0". What the ranking of 2026-12-25 asked for is built (§25, §26); this release takes the points that
+§19, §24 and §26 left for later. One new rule kind (`wsMock`), four new agent tools, one new CLI option, no new setting, no new dependency.
+
+### 27.1 WebSocket mock: rule action `wsMock` (`proxy/src/ws-mock.ts`)
+```ts
+| { kind: 'wsMock';
+    onOpen?: WsMockMessage[];                                   // sent in order once the connection is open
+    replies?: { contains?: string; messages: WsMockMessage[]; times?: number }[]; // the first that fits answers a text message
+    repeat?: { messages: WsMockMessage[]; everyMs: number; times?: number };      // e.g. prices every second
+    close?: { afterMs: number; code?: number; reason?: string };
+    protocol?: string }                                         // default: the first one the app offers
+export interface WsMockMessage { text?: string; base64?: string; delayMs?: number } // exactly one of text / base64
+```
+- Answers the upgrade here; **no server is asked**. Only for patterns that start with `ws://` or `wss://`. HTTP `mock` keeps leaving WebSockets alone.
+- `contains`: plain text, ≤ 200 characters, case-sensitive; absent = any message. `times`: then the next fitting reply. No fit: recorded, no answer.
+- `{{$.id}}` in a reply's `text` is the value at that path (`jsonpath` subset, no `*`) of the app's message: a string goes in JSON-escaped without
+  its quotes, anything else as JSON; no value → an empty text and one note on the exchange. ≤ 20 per message. Never in `onOpen` / `repeat`.
+- Limits: ≤ 100 messages per list, ≤ 50 replies, ≤ 256 KB per message, ≤ 1 MB per rule, `delayMs` ≤ 60 000, `everyMs` 50–3 600 000, `afterMs`
+  ≤ 3 600 000, close code 1000 or 3000–4999, reason ≤ 123 bytes. Replies that wait: ≤ 1 000 and ≤ 8 MB per connection, then it is closed with a note.
+  All timers end with the connection, with the rule (removed, turned off, expired: the connection stays open, nothing answers any more, one note) and with the proxy. A changed rule
+  counts for new connections; open ones keep their answers, also when its `times` are used up.
+- Recorded as every WebSocket (`matchedRuleId`, `simulated`, frames in both directions). A `ws://` breakpoint above it may hold its messages; throttle applies.
+- Order as in §26.6: the first matching rule wins. `times` of the rule counts connections. In a `sequence`: not allowed.
+- `ruleFromExchange` ("Mock this") on a WebSocket: what the server sent before the app's first message → `onOpen`; then each app message → a reply with what
+  came until the next one. `contains`: the raw text of the first of the keys `type`, `event`, `action`, `op`, `method`, `cmd`, `command` with its value when the message is a
+  JSON object, else the message, ≤ 200 characters. An `id` that the answer repeats becomes `{{$.id}}`. Within the limits; what doesn't fit is left out and named in a note.
+- Shared rules: like `mock`, no approval (data only, to an app that opened the connection itself). Validation in `rules.ts`, one place for all.
+- As built (`ws-mock.ts` at work; `ws-mock-meta.ts` limits, checks and "Mock this", no Node APIs): the mock takes the place of the connection to the server, so recording, breakpoints, throttle and
+  the panel's messages are the code of every other connection. `wsMockProblem(action)`, `wsMockRuleProblem(rule)` (with the pattern), `WS_MOCK_LIMITS`; unknown keys are refused.
+  - `matchedRuleId` is the mock's; `simulated` "WebSocket mock"; the state is `mocked` once it has ended. Breakpoints count only above the mock, a throttle *rule* above or below it; network profiles
+    (offline, slow) don't touch it, as with HTTP mocks.
+  - A web session: a page of another origin than the app's never gets a mock's messages; its connection goes on as without one, with a note.
+  - A `protocol` the app didn't offer: none, and a note. App messages over 1 MB aren't read for values. A reply without `contains` answers binary messages too. Too many waiting: closed with 1013.
+  - "Mock this" (`ruleFromExchange(e, 'mock' | 'wsMock', id, note?)`): different answers to the same message follow each other with `times`, the last one goes on; the longest `contains` first; gaps
+    under 50 ms are dropped; the server's close is only named. In the shared file (`rules/policy.ts`): every text is checked for credentials, also messages inside messages; binary of 16 bytes and more that isn't
+    text is refused, because nobody can check it. The names are the policy's own and `isSecretName`, the list of the agents' redaction; under such a name an integer of four digits or more counts too, while
+    counts, times, row ids and obvious placeholders (`123456`, `0000`, test cards) don't. `mutate` rules are checked as well: the value, and the last key of the path. **It keeps the messages as recorded, tokens too**: what goes to agents or a shared file is checked there (§27.4, `rules/policy.ts`).
+- An upgrade that leads back to the proxy (its own address and port, also after Map Remote or inside a tunnel) is answered 502 and recorded, never passed on; a host name that turns out to be this machine is noticed after one round.
+- A web page with a non-loopback Origin gets no messages of a mock or a recording in a web session, nor in any session when it names the proxy's own port. A request with `x-fi-id` is the app's.
+
+### 27.2 Which app: `Exchange.app`
+- The entry adds `"app": { "os": Platform.operatingSystem, "pid": pid }` to each trace POST. Proxy: `os` `[a-z]{1,20}`, `pid` 1…2³¹−1, else ignored;
+  `Exchange.app = "<os>:<pid>"`. A background isolate has it too (same process). Not for Flutter Web, native clients, old entries.
+- VM service: `getVM` names the same two (`operatingSystem`, `pid`) → `VmHostDeps.onApp?(sessionId, app: string | undefined)`. Checked on a real VM: the
+  same values in every isolate, no table of names (docs/spikes/app-identity.md). Told once, again when it changes, `undefined` at the end or when the watcher's own WebSocket closes; a
+  session whose VM names no process gets no call. A hot restart keeps it. No `app`: sources turned off (`FLUTTER_INTERCEPT_TRACE=0`), a program started with `Isolate.spawnUri`.
+- Host → panel `{ type: 'apps'; apps: AppInfo[] }`, also for agents (`get_status`):
+  ```ts
+  export interface AppInfo { app: string; name: string; device: string; place: string; running: boolean }
+  ```
+  `name`: the package; `device`: a readable name ("macOS", "Pixel 9", "Android emulator"), **never a serial or UDID**; `place`: opaque, the same for the same project on the
+  same device. ≤ 20, the oldest stopped ones go first.
+- `appRuns(all, places?)` (`runs.ts`): the same `app`: a new run is a restart, for certain; another `app` in the same place: a restart; another place: another app. Unknown: as in §26.5.
+  As built: another operating system is another app too; an `<os>:<pid>` listed at two places counts as unknown; `RunStart.app`, `AppRuns.apps` (for requests that name an app and no run). The proxy
+  remembers the app of the last 500 runs; a badly formed `app` in `setCheckRule` throws.
+  `AppInfo` as built (`ui/apps.ts`, both hosts): the plugin sends `deviceName` with `prepareLaunch`; a name with a serial, an address or an id in it gives way to the kind of device, an iPhone or iPad is never
+  shown by its own name; `place` is a keyed hash, new with every start of the host, and per session when the device is unknown.
+- Two devices can give their processes the same number: a check for such an app is refused, for the panel and for agents, and so is a restart if the second app comes later; a check that runs then ends and says why.
+- App errors: a session's error is only linked to requests of its own `app`, or of none. The panel: with two or more apps a chip per app, filter `app:`, the app's
+  name on each divider and error; with one app nothing changes.
+  As built: no completion for `app:` (no filter has one). A process the host doesn't know is grouped by its system ("macOS app"); one that two devices share belongs to neither. `apps` comes on `ready`, also empty.
+- Resilience check: `FaultCandidate.app?`, `startFaultRun.app?`. The proxy knows a request's app by the run in its `x-fi-id`, from earlier traces:
+  `setCheckRule(rule, { app? })` skips requests known to be another app's. One that turns out to be another's afterwards isn't a test; it is tried again.
+  As built: ≤ 10 such requests per test; the check ends when its app stops or is replaced; only that app is restarted. An agent's check ends when agents lose write access.
+- The proxy remembers the app of 500 runs; over that, the oldest run that never sent a request goes first, then the oldest.
+
+### 27.3 The check in Android Studio and for agents
+- Plugin: `init.capabilities.restart = true`; new request sidecar → plugin `restartApp { sessionId }`, answered when the app has restarted, or an error with a readable
+  sentence (`FlutterApp.performRestartApp`, never on the UI thread, ≤ 90 s). With it: "Restart the app between tests" and the agent tool `hot_restart`.
+  As built: `→ null`, or an error with code `not_found`, `state` or `timeout`; debug mode only; ≤ 3 at once per app; nothing of the Flutter tool's own text (paths, the VM service's token) reaches the
+  panel or an agent. `hot_restart` waits 45 s, as in VS Code, because MCP clients give up after 60 s. An app the debugger has stopped is restarted too. Without the capability: as in 0.18.0.
+- Agent tools `run_resilience_check { endpoints?, cases?, app?, restart?, waitMs? }` (write access and confirmation; `waitMs` ≤ 50 000, then the state so far) and
+  `get_resilience_check {}`: endpoint × case with state, error id, and `appStopped`. Endpoints by the keys that `get_resilience_check` lists. Without `endpoints`: the
+  10 last called. Refused while a check of the user runs; an agent's check shows the same bar with **Stop**, and names the agent. An agent can stop only its own (`stop: true`).
+- The results carry no values: what §26.12 hides stays hidden.
+- Between the host and the tools (`agent/shared.ts` `AgentApiDeps`): `apps()`, `check` (`AgentCheck`: `endpoints`, `run`, `start`, `stop`, `onDidChange`) and `host.sendWsMessage`. The host refuses a start
+  while any check runs, and a `stop` of a check that isn't an agent's; the tools give those sentences to the agent.
+  As built (`agent/tools/check.ts`, `agent/checkView.ts`): both tools take `waitMs` (run: 30 000 by default, get: 0; ≤ 50 000). Extra state `unknown`: the request is no longer recorded. Once a rule or an
+  agent had a part in what the app received and secrets are redacted, a result is decided by the clock alone (an error from the request until 3 s after its answer), so that it can't confirm a guess.
+- A check that an agent started gives every test the same time, 3 s + 2.5 s after the answer, whatever an error is linked to; `timeout` always waits until the request is over. The time would else say whether a guess was right.
+
+### 27.4 WebSockets for agents
+- `add_ws_mock` (as `add_mock`: write access, confirmation, `times`, `ttlMs`; literal limits of §27.1) and `send_ws_message { id, to, text }` (confirmation; ≤ 64 KB; text only; to the
+  server only on a connection the app opened to that server). Holding messages stays the user's: a forgotten one would stop the app.
+- `get_request` of a WebSocket names the mock that answered. Frames are redacted as before.
+- As built (`agent/tools/ws.ts`): `get_request` gives `mockedBy { ruleId, name? }`. The host marks rules whose id begins with `agent_` as `Rule.byAgent` on the way to the
+  proxy; the field is refused in every input. The proxy compares the URL pattern and `contains` of such a rule, and fills its `{{$…}}`, with what agents see (`setAgentView`, the redaction of `get_frames`; the raw
+  text while redaction is off): which rule or reply went out would else confirm a guess. Without that function, or when it throws, nothing matches. While secrets are redacted, a message over 64 K characters fits only
+  a reply without `contains`, its `{{$…}}` stay empty, and the connection gets a note. A `{{$…}}` that names a secret field is refused. `send_ws_message` → `{ sent, to, since }`; `to: "server"` is
+  refused on a connection that is mocked, replayed or mapped, `[redacted]` in the text always.
+
+### 27.5 gRPC-Web like gRPC (ends "a later item" in §19.1)
+- Message breakpoints, `mutate`, `script` (`onGrpcMessage`, `onGrpcStatus`) and resend work on gRPC-Web calls as on native ones (§17, §18), with the same limits and texts. Both variants
+  (binary and `-text`). One module decides for both kinds; no copy of the rules' logic.
+- A changed message is sent uncompressed, the trailer frame stays last, `content-length` goes. Only the messages of a rule's call are held; every other call streams as before.
+- CORS: the app's origin still gets its headers when the answer is changed. Preflights are never held.
+- As built (`grpc-web-relay.ts` carries the call, `grpc-hooks.ts` decides for both kinds): a breakpoint or script acts per message; the whole HTTP body is no longer held, `onRequest` / `onResponse` don't run.
+  A request up to 5 MB of known length is sent when all its messages are decided, with its new `content-length`; others chunked. A trailers-only answer has its status in the HTTP head: HTTP and CORS
+  headers can't be changed there; new names are exposed only to loopback origins that the server allows. Compressed answers are decoded up to 256 MB and sent plain. Over 10 000 frames, or unreadable
+  bytes: the rest passes unchanged, with a note. A server that fails in the middle breaks the app's connection too. A rule for a GraphQL operation never matches.
+- While a breakpoint may hold a call, its request is read ahead, up to 5 MB and counted in the 64 MB budget: only a connection that is read tells that the page left. An HTTP/2 request that has a body but no
+  length goes to an HTTP/1.1 server chunked, with or without a rule (`request-body.ts`), never without framing.
+- The method of a gRPC-Web call is the last two parts of its path (a gateway may serve it below a path of its own).
+
+### 27.6 App errors in CI (`packages/cli`)
+- `--app-errors report|fail|off` (default `report`): reads the test run's output with `ConsoleErrors`, links with `linkError`; the summary lists each error once with its likely request. `fail`: exit code 1
+  when there is one. JUnit: a suite `App errors` (failures only with `fail`, else `system-out`). `CliResult.appErrors`. Action input `app-errors`.
+- What counts (as built, read from real output of Flutter 3.50.4 in all its reporters): an error the framework caught, always; an uncaught one, unless the first frame that is the app's or the test's is the
+  test's. Never: a failed `expect`, "Test timed out", "Multiple exceptions (n)". An error a test expects (`throwsA(…)`, `tester.takeException()`) isn't printed by Flutter and so isn't one; two errors in one
+  test are, also when it takes them and passes: then only `fail` notices. Redacted like the HAR unless `--no-redact`; with redaction, text an error quotes from a response is left out.
+- Each error once, ≤ 100; linked after the run. `--junit` needs `--assert` only with `run` or `off`. `run` never sees the app's output: `fail` is refused there. The action's job summary has them too.
+  `CliResult.appErrors?`: `{ source, message, count, library?, widget?, location?, function?, requests: { route, status?, state, screen?, confidence, why }[] }[]`.
+- In a terminal Flutter keeps it (colours, progress line): the errors come from `--file-reporter json:<file>` (Flutter 3.10; `cli/src/reportFile.ts`: the file is in the run's own folder, an error's time
+  is its event's). Elsewhere its output is read and passed on byte for byte. Where the file can't be used (the user's own `--file-reporter` or `file_reporters`, an older Flutter, an SDK that isn't
+  found): by default one line says that errors weren't read; asked for (`report`, `fail`, `--junit` without `--assert`), the output is read, without colours.
+- **Not built: the resilience check in CI.** Each bad answer needs the app to ask again, so one run of the tests per endpoint and case, minutes each. An assertion on a mocked bad answer does it today.
+- Every line about an error begins with a word of ours (`caught by <library>`), so text of the app can't start a workflow command.
+
+### 27.7 Collections
+- `PATCH` with `application/json-patch+json` (RFC 6902) on remembered records (ends the `415` of §22): `add`, `remove`, `replace`, `move`, `copy`, `test`; all or nothing. ≤ 100 operations, pointer depth ≤ 32, `__proto__`,
+  `constructor` and `prototype` refused. A failed `test` or a missing path → `409`; a wrong document → `400`; changing the id → `409`.
+  As built (`mocks/jsonPatch.ts`): the whole document is checked first, then applied to a copy. ≤ 1 MB copied by one patch, else `507`. Moving a value into itself → `400`. The same id written with another type keeps
+  the stored one. Fields the store never keeps (secret names, `writeOnly`) are passed over without an error and never confirmed. `POST` / `PUT` with this type: `415`.
+- Bruno's OpenCollection (YAML) as a source next to `bruno.json` folders: what §24.4 reads of Bruno, with the same limits.
+  As built (`mocks/openCollection.ts`, `brunoTree.ts`; `format` stays `bruno`): a folder linked by its `opencollection.yml` (only `.yml` files are read, as Bruno does), or Bruno's export in one file (`bundled: true` or
+  `items`; the environment is chosen by name; nothing beside it is read; outside the project it is refused, never copied in). Environments with `extends`. Never read: scripts, request header values, `secret` variables,
+  auth values, `.env`, folder and request variables. gRPC and WebSocket requests, broken files and versions other than 1.x get a problem line. Checked on 17 folders of Bruno's public repository; the one-file form only
+  against the schema and the exporter's source.
+
+### 27.8 Speed and libraries
+- PERF-8 (docs/PERF-8.md): 0.17 against 0.18 / 0.19: load, F5, panel heap and bytes, link time; and the proxy's memory after 1 000 × 100 KB (PERF-6: 360–430 MB kept, 22–32 MB live).
+  The store changes only for ≥ 20 % less.
+- `mockttp` 4.8.x: only when our patches hold and the whole suite, the devices and the CA checks pass; else it stays, with the reason in PERF-8's place, docs/DEVELOPMENT.md.
+
+### 27.9 Messages (amends §4; both `protocol.ts`)
+```ts
+// host → webview
+| { type: 'apps'; apps: AppInfo[] }
+// changed: { type: 'startFaultRun'; endpoints; cases; restart; app?: string }; FaultCandidate.app?; FaultRun { app?: string; by?: 'agent' }
+// changed: { type: 'rules'; rules; notes?: string[] } (what "Mock this" left out of the rule it just made); AppError.app?
+```
+
+### 27.10 Risks
+- A mocked server can hide that the real one changed: the exchange and the connection's row say "mocked", as for HTTP.
+- `pid` could be the same on two devices: then `place` decides, and with two of them nothing is told apart that wasn't before.
+- The restart in Android Studio uses the Flutter plugin's own class; it isn't a public API. Missing or changed: the option isn't offered, with one log line.
+- An agent's check gives a running app bad answers: confirmation, the bar with Stop, GET only, and it ends as §26.9 says.

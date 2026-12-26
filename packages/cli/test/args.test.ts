@@ -62,11 +62,23 @@ describe('parseArgs', () => {
     [['test', '--replay-fallback', 'fail'], /needs --replay/],
     [['test', '--replay', 'r', '--replay-fallback', 'maybe'], /passthrough or fail/],
     [['test', '--network-profile', '5g'], /must be one of offline, slow-3g, fast-3g, flaky/],
-    [['test', '--junit', 'j.xml'], /--junit needs --assert/],
+    [['test', '--junit', 'j.xml', '--app-errors', 'off'], /--junit needs --assert when --app-errors is off/],
+    [['run', '--junit', 'j.xml'], /--junit needs --assert with run/],
+    [['test', '--app-errors', 'maybe'], /--app-errors must be report, fail or off, got "maybe"/],
+    [['run', '--app-errors', 'fail'], /--app-errors fail needs test/],
     [['test', '--no-redact=yes'], /takes no value/],
     [['test', '-d', 'a', '-d', 'b'], /given twice/],
   ])('rejects %j', (argv, message) => {
     expect(() => parseArgs(argv as string[])).toThrow(message as RegExp);
+  });
+
+  it('parses --app-errors (CONTRACTS §27.6); the JUnit report needs no assertions then', () => {
+    expect(opts(['test']).appErrors).toBeUndefined();
+    for (const mode of ['report', 'fail', 'off']) expect(opts(['test', `--app-errors=${mode}`]).appErrors).toBe(mode);
+    expect(opts(['test', '--junit', 'j.xml', '--app-errors', 'fail'])).toMatchObject({ junit: 'j.xml', appErrors: 'fail' });
+    expect(opts(['test', '--junit', 'j.xml']).junit).toBe('j.xml');
+    expect(opts(['run', '--app-errors', 'off']).appErrors).toBe('off');
+    expect(HELP).toContain('--app-errors <mode>');
   });
 
   it('parses the gRPC options (CONTRACTS §16.6)', () => {
@@ -173,7 +185,7 @@ describe('parseArgs', () => {
     expect(HELP).toContain('--collection-auth');
     expect(HELP).toContain('--collection-auth-ttl <s>');
     expect(HELP).toContain('--record-collection <name>');
-    expect(HELP).toContain('bruno.json');
+    expect(HELP).toContain('(bruno.json or opencollection.yml)');
 
     for (const [argv, pattern] of [
       [['test', '--collection-seed'], /--collection-seed needs a value/],

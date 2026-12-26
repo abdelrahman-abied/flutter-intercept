@@ -82,9 +82,12 @@ function counts(frames: readonly Frame[]): { messagesSent: number; messagesRecei
   return { messagesSent, messagesReceived };
 }
 
+/** Entries are gRPC calls already, and a file doesn't say which are gRPC-Web: those may have a path before the method (CONTRACTS §27.5). */
+const methodPath = (url: string): string | undefined => grpcMethodPath(url, true);
+
 /** `GrpcInfo` for an entry from its URL, status and frames. */
 export function grpcInfoFor(url: string, code: number, message: string | undefined, frames: readonly Frame[], prev?: GrpcInfo): GrpcInfo {
-  const path = grpcMethodPath(url) ?? '';
+  const path = methodPath(url) ?? '';
   const m = /^\/([^/]+)\/([^/]+)$/.exec(path);
   return {
     service: prev?.service ?? m?.[1] ?? '',
@@ -106,10 +109,10 @@ export function redactMessageFrame(f: Frame, url: string, grpc: RecordingGrpc | 
     out.base64 = Buffer.alloc(Buffer.from(f.base64!, 'base64').length).toString('base64');
     return out;
   };
-  const path = grpcMethodPath(url);
+  const path = methodPath(url);
   if (!grpc || !path || f.truncated || f.sizeUnknown) return zero();
   try {
-    const d = decodeGrpcMessages({ url, frames: [] }, grpc, { frames: [{ ...f, kind: 'message' }] }).messages[0];
+    const d = decodeGrpcMessages({ url: path, frames: [] }, grpc, { frames: [{ ...f, kind: 'message' }] }).messages[0];
     if (!d || d.via !== 'schema' || d.json === undefined) return zero();
     const bytes = grpcProxyCodec(grpc).encode(path, f.dir, redactJsonValue(d.json));
     out.base64 = Buffer.from(bytes).toString('base64');
@@ -177,7 +180,7 @@ export function toFileEntry(e: RecordedExchange): Record<string, unknown> {
 
 /** A gRPC entry can be replayed: it has a status and complete response messages. */
 export function isReplayableGrpc(e: RecordedExchange): boolean {
-  return e.kind === 'grpc' && !e.incomplete && e.grpc?.statusCode !== undefined && !!grpcMethodPath(e.url);
+  return e.kind === 'grpc' && !e.incomplete && e.grpc?.statusCode !== undefined && !!methodPath(e.url);
 }
 
 /**
@@ -224,7 +227,7 @@ export function firstResponseJson(e: Exchange, grpc: RecordingGrpc | undefined):
   if (!f || f.truncated || f.sizeUnknown) return undefined;
   try {
     if (!grpc.enabled()) return undefined;
-    const d = decodeGrpcMessages({ url: e.url, frames: [] }, grpc, { frames: [f] }).messages[0];
+    const d = decodeGrpcMessages({ url: methodPath(e.url) ?? e.url, frames: [] }, grpc, { frames: [f] }).messages[0];
     return d?.via === 'schema' ? d.json : undefined;
   } catch {
     return undefined;

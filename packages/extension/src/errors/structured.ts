@@ -1,6 +1,6 @@
 /** CONTRACTS §26.2: the data of a `Flutter.Error` event (VM service `Extension` stream) → an error. Pure; the data is untrusted. */
 import type { CapturedError } from './console';
-import { builtWidget, widgetName } from './text';
+import { builtWidget, thrownClass, widgetName, withClass } from './text';
 
 const MAX_NODES = 5000;
 /** Per node kept of a stack trace (`parseDartStack` skips longer lines anyway). */
@@ -34,6 +34,7 @@ export function fromFlutterError(data: unknown): Omit<CapturedError, 'at'> | und
   let fallback: string | undefined;
   let widget: string | undefined;
   let built: string | undefined;
+  let thrown: string | undefined;
   let stack = '';
   let stackNamed = false;
 
@@ -58,8 +59,10 @@ export function fromFlutterError(data: unknown): Omit<CapturedError, 'at'> | und
       continue;
     }
     if (summary === undefined && (n.type === 'ErrorSummary' || n.level === 'summary') && n.description.trim()) summary = n.description;
-    if (n.type === 'ErrorDescription' && n.description.startsWith('The following ')) built ??= builtWidget(n.description);
-    else if (n.type === 'ErrorDescription' && n.description.trim()) fallback ??= n.description;
+    if (n.type === 'ErrorDescription' && n.description.startsWith('The following ')) {
+      built ??= builtWidget(n.description);
+      thrown ??= thrownClass(n.description);
+    } else if (n.type === 'ErrorDescription' && n.description.trim()) fallback ??= n.description;
     if (widget === undefined && n.name.startsWith('The relevant error-causing widget was')) {
       const first = nodeOf(Array.isArray(n.children) ? n.children[0] : undefined) ?? nodeOf(Array.isArray(n.properties) ? n.properties[0] : undefined);
       widget = widgetName(first?.description || n.description);
@@ -73,7 +76,7 @@ export function fromFlutterError(data: unknown): Omit<CapturedError, 'at'> | und
   if (message === undefined && !stack) return undefined;
   const library = /^Exception caught by (.{1,200})$/i.exec(root.description.slice(0, 300))?.[1].trim();
   widget ??= built;
-  return { source: 'flutter', message: message ?? root.description, stack, ...(library ? { library } : {}), ...(widget ? { widget } : {}) };
+  return { source: 'flutter', message: message === undefined ? root.description : withClass(thrown, message), stack, ...(library ? { library } : {}), ...(widget ? { widget } : {}) };
 }
 
 function stackText(n: Node): string {

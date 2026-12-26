@@ -7,6 +7,8 @@
  */
 import { corsPolicyText } from './corsPolicy';
 import { AgentToolError, ALL_TOOLS, LM_TOOL_PREFIX, AgentTools, isWriteTool, needsConfirmation, toolImages, ToolName, ToolResult } from './types';
+import { CASE_NAMES } from '../faults/plan';
+import { FAULT_CASES, type FaultCase } from '../faults/types';
 import { GRPC_CODE_NAMES } from '../grpc/service';
 import { slugId } from '../mocks/core';
 
@@ -202,7 +204,30 @@ export function invocationMessage(tool: ToolName, input: unknown): string {
       return `${i.dryRun === true ? 'Previewing' : 'Making'} a fake backend from ${str(i.recording) ? `recording ${plain(i.recording)}` : "this session's traffic"}`;
     case 'update_collection_example':
       return `Previewing an update of the ${plain(i.status)} example of ${plain(i.endpoint ?? i.request)} in collection ${plain(i.id)}`;
+    // CONTRACTS §27.3 / §27.4
+    case 'get_resilience_check':
+      return `Reading the resilience check${Number(i.waitMs) > 0 ? ` (waiting up to ${Math.round(Math.min(Number(i.waitMs), 50_000) / 1000)} s)` : ''}`;
+    case 'run_resilience_check':
+      return i.stop === true ? 'Stopping the resilience check' : 'Running the resilience check on the app';
+    case 'add_ws_mock':
+      return `Adding WebSocket mock for ${plain(i.url)}`;
+    case 'send_ws_message':
+      return `Sending a WebSocket message to the ${i.to === 'server' ? 'server' : 'app'} on ${plain(i.id)}`;
   }
+}
+
+/** "2 messages on opening, 3 replies, 1 message every 1000 ms" for add_ws_mock. */
+function wsMockText(i: Record<string, unknown>): string {
+  const count = (v: unknown, one: string, many: string) => (Array.isArray(v) && v.length ? `**${v.length}** ${v.length === 1 ? one : many}` : '');
+  const repeat = obj(i.repeat);
+  const close = obj(i.close);
+  const parts = [
+    count(i.onOpen, 'message on opening', 'messages on opening'),
+    count(i.replies, 'reply to what the app sends', 'replies to what the app sends'),
+    repeat.messages !== undefined ? `${count(repeat.messages, 'message', 'messages') || 'nothing'} every ${Number(repeat.everyMs)} ms` : '',
+    close.afterMs !== undefined ? `then it is closed after ${Number(close.afterMs)} ms${close.code !== undefined ? ` (code ${Number(close.code)})` : ''}` : '',
+  ].filter(Boolean);
+  return parts.length ? parts.join(', ') : 'nothing (the connection opens and stays silent)';
 }
 
 /** `*\/shop.v1.Cart/AddItem` or `shop.v1.Cart/AddItem` for gRPC tool texts. */
@@ -328,7 +353,7 @@ export function confirmationText(
   tool: ToolName,
   input: unknown,
   ruleName?: string,
-  request?: { method: string; url: string },
+  request?: { method: string; url: string; kind?: string },
   device?: string,
 ): { title: string; message: string } {
   const i = obj(input);
@@ -505,6 +530,34 @@ export function confirmationText(
           'Inserted as the first rule: matching calls from the app get this answer and never reach the server.',
       };
     }
+    // CONTRACTS §27.3: what the running app will see.
+    case 'run_resilience_check': {
+      if (i.stop === true) return { title: 'Stop the resilience check', message: 'Stop the resilience check an agent started. The app gets its normal answers again.' };
+      const n = Array.isArray(i.endpoints) ? new Set(i.endpoints).size : 0;
+      const cases = Array.isArray(i.cases) ? FAULT_CASES.filter((c) => (i.cases as unknown[]).includes(c)) : FAULT_CASES;
+      return {
+        title: 'Run the resilience check',
+        message:
+          `Give ${i.app !== undefined ? `the app ${code(i.app)}` : 'the running app'} bad answers for ${n ? `**${n}** endpoint${n === 1 ? '' : 's'}` : 'the endpoints it called last (at most **10**)'}, one after the other: ${cases.map((c: FaultCase) => CASE_NAMES[c]).join(', ')}. ` +
+          `Only GET requests; the app may show errors${cases.includes('unauthorized') ? ' or sign you out' : ''} meanwhile.${i.restart === true ? ' The app is **hot restarted before every test** and loses its state.' : ''}\n\n` +
+          'The panel shows the check with a **Stop** button.',
+      };
+    }
+    // CONTRACTS §27.4
+    case 'add_ws_mock':
+      return {
+        title: 'Add a WebSocket mock rule',
+        message:
+          `Answer the app's WebSocket connections to ${code(i.url ?? '*')}: ${wsMockText(i)}${named}${spendText(i).replace(/request/g, 'connection')}.\n\n` +
+          'Inserted as the first rule: new connections that match get these messages and never reach the server.',
+      };
+    case 'send_ws_message': {
+      const text = String(i.text ?? '');
+      const what = `${code(text.length > 200 ? `${text.slice(0, 200)}…` : text)} (${text.length} characters) on ${request?.kind === 'websocket' ? `the WebSocket ${code(request.url)}` : `WebSocket ${code(i.id)}`}`;
+      return i.to === 'server'
+        ? { title: 'Send a WebSocket message to the server', message: `Send ${what} to the **real server**, as if the app had sent it, with the app's sign-in. It may change data there.` }
+        : { title: 'Send a WebSocket message to the app', message: `Give the app ${what}, as if the server had sent it.` };
+    }
     // CONTRACTS §21.10: what changes for the app, and that the team's file is written.
     case 'import_collection':
       return {
@@ -660,11 +713,11 @@ export function makeLmTool(tool: ToolName, deps: LmToolsDeps & { vscode: LmVscod
             // describe by id only
           }
         }
-        let request: { method: string; url: string } | undefined;
-        if (tool === 'resend_request') {
+        let request: { method: string; url: string; kind?: string } | undefined;
+        if (tool === 'resend_request' || tool === 'send_ws_message') {
           try {
-            const r = (await deps.tools.call('get_request', { id: obj(options?.input).id, includeBodies: false })) as { method?: unknown; url?: unknown };
-            if (typeof r.method === 'string' && typeof r.url === 'string') request = { method: r.method, url: r.url };
+            const r = (await deps.tools.call('get_request', { id: obj(options?.input).id, includeBodies: false })) as { method?: unknown; url?: unknown; kind?: unknown };
+            if (typeof r.method === 'string' && typeof r.url === 'string') request = { method: r.method, url: r.url, ...(typeof r.kind === 'string' ? { kind: r.kind } : {}) };
           } catch {
             // describe by id only
           }

@@ -23,7 +23,7 @@ import type { Exchange } from '@flutter-intercept/proxy';
 import { GRPC_CALL_RESERVED, GRPC_REWRITE_RESERVED, HOP_BY_HOP_HEADERS } from '@flutter-intercept/proxy/grpc-meta';
 import { redactGrpcMetadata } from '../agent/redact';
 import { redactJsonValue } from '../agent/samples';
-import { decodeGrpcMessages, grpcMethodPath, type GrpcDeps } from '../grpc/service';
+import { decodeGrpcMessages, grpcMethodOf, type GrpcDeps } from '../grpc/service';
 import { shellQuote, snippetHeaders } from './snippets';
 
 /**
@@ -71,7 +71,7 @@ const MAX_STREAM_MESSAGES = 100;
 /** The grpcurl command for a gRPC exchange. Throws a readable Error for anything that isn't one. */
 export function toGrpcurl(e: Exchange, opts: GrpcurlOptions = {}): string {
   if (e.kind !== 'grpc') throw new Error('Copy as grpcurl works for gRPC calls only.');
-  const methodPath = grpcMethodPath(e.url);
+  const methodPath = grpcMethodOf(e);
   let u: URL;
   try {
     u = new URL(e.url);

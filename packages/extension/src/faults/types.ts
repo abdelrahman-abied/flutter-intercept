@@ -29,6 +29,10 @@ export interface FaultRun {
   endpoints: FaultEndpoint[];
   /** The debugger has stopped the app: the check waits until it runs again. */
   appStopped?: true;
+  /** CONTRACTS §27.2: only this app's requests get bad answers (`Exchange.app`). */
+  app?: string;
+  /** CONTRACTS §27.3: an agent started it; absent = the user. */
+  by?: 'agent';
   /** Why it stopped by itself, e.g. the restart failed. One readable sentence. */
   problem?: string;
 }
@@ -40,4 +44,6 @@ export interface FaultCandidate {
   host: string;
   route: string;
   count: number;
+  /** CONTRACTS §27.2: the app that called it last, when requests name one. */
+  app?: string;
 }

@@ -4,9 +4,9 @@
  * rule (a rule without `match` must not become match-all) nor forward an edit the proxy would turn into a broken
  * response for the app. Pure: no vscode.
  */
-import type { GrpcEdit, GrpcPause, RequestEdit, ResponseEdit, Rule, RuleAction, WsOutgoing } from '@flutter-intercept/proxy';
+import type { GrpcEdit, GrpcPause, RequestEdit, ResponseEdit, Rule, RuleAction, WsMockMessage, WsOutgoing } from '@flutter-intercept/proxy';
 import type { NetworkProfile } from '@flutter-intercept/proxy/network';
-import { grpcEditProblem, ruleProblem, wsOutgoingProblem } from '@flutter-intercept/proxy/rules';
+import { grpcEditProblem, ruleProblem, type WsMockAction, wsMockProblem, wsOutgoingProblem } from '@flutter-intercept/proxy/rules';
 import { pathError } from '../agent/paths';
 import {
   GRPC_CALL_RESERVED,
@@ -29,7 +29,7 @@ import { scriptFileSyntaxError } from '../rules/scriptFile';
 import { FAULT_CASES, MAX_FAULT_ENDPOINTS, type FaultCase } from '../faults';
 import { MAX_SEARCH_CHARS } from './bodies';
 import type { BodyTarget } from './bodyFiles';
-import type { SendDraft } from './protocol';
+import type { AppInfo, SendDraft } from './protocol';
 
 /** Limits shared with the proxy and the agents (one definition, `@flutter-intercept/proxy/grpc-meta`). */
 export { MAX_MUTATE_OPS, MAX_REWRITE_HEADERS, MAX_REWRITE_REPLACEMENTS, MAX_SCRIPT_BYTES, MAX_SEQUENCE_STEPS };
@@ -326,6 +326,12 @@ export function validateAction(a: unknown, aw: string, inStep: boolean): RuleAct
     case 'grpcMock':
       checkGrpcMock(a, aw);
       return { ...a } as unknown as RuleAction;
+    case 'wsMock': {
+      if (inStep) fail(aw, 'a sequence step cannot be a WebSocket mock');
+      const problem = wsMockProblem(a as unknown as WsMockAction);
+      if (problem) fail(aw, problem);
+      return checkedWsMock(a as unknown as WsMockAction);
+    }
     case 'script': {
       // CONTRACTS §13.4: never inside a sequence; `code` may be empty when `file` supplies it (read by the host).
       if (inStep) fail(aw, 'a sequence step cannot be a script');
@@ -345,6 +351,20 @@ export function validateAction(a: unknown, aw: string, inStep: boolean): RuleAct
       fail(aw, `unknown kind ${JSON.stringify(a.kind)}`);
   }
   return { ...a } as unknown as RuleAction;
+}
+
+/** CONTRACTS §27.1: a copy of only the fields that `wsMockProblem` has checked. */
+function checkedWsMock({ onOpen, replies, repeat, close, protocol }: WsMockAction): WsMockAction {
+  const some = <T extends object>(o: T): T => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as T;
+  const messages = (list: WsMockMessage[]) => list.map(({ text, base64, delayMs }) => some({ text, base64, delayMs }));
+  return some<WsMockAction>({
+    kind: 'wsMock',
+    onOpen: onOpen && messages(onOpen),
+    replies: replies?.map((r) => some({ contains: r.contains, messages: messages(r.messages), times: r.times })),
+    repeat: repeat && some({ messages: messages(repeat.messages), everyMs: repeat.everyMs, times: repeat.times }),
+    close: close && some({ afterMs: close.afterMs, code: close.code, reason: close.reason }),
+    protocol,
+  });
 }
 
 /** CONTRACTS §16.2: grpcMock limits. */
@@ -670,8 +690,11 @@ export function sanitizeSendHeaders(h: Record<string, string | string[]> | undef
   return out;
 }
 
-/** Validates the webview composer's request (CONTRACTS §9.3 `send`): method, absolute http(s) URL, headers, text body. */
-export function validateSendDraft(raw: unknown): SendDraft {
+/**
+ * Validates the webview composer's request (CONTRACTS §9.3 `send`): method, absolute http(s) URL, headers, text body. `web`:
+ * it resends a gRPC-Web call, whose method may sit below a path (§27.5).
+ */
+export function validateSendDraft(raw: unknown, web = false): SendDraft {
   const where = 'send';
   if (!isObj(raw)) fail(where, 'request must be an object');
   onlyKeys(raw, ['method', 'url', 'headers', 'body', 'grpc'], where);
@@ -679,7 +702,7 @@ export function validateSendDraft(raw: unknown): SendDraft {
   checkUrl(raw.url, where);
   if (raw.headers !== undefined) checkHeaders(raw.headers, where, true);
   if (raw.body !== undefined) checkBody(raw.body, where);
-  const grpc = raw.grpc !== undefined ? checkSendGrpc(raw, where) : undefined;
+  const grpc = raw.grpc !== undefined ? checkSendGrpc(raw, where, web) : undefined;
   const headers = raw.headers !== undefined ? sanitizeSendHeaders(raw.headers as Record<string, string | string[]>) : undefined;
   return {
     method: raw.method.toUpperCase(),
@@ -691,13 +714,13 @@ export function validateSendDraft(raw: unknown): SendDraft {
 }
 
 /** `send.grpc`: POST to a gRPC method URL, no body, exactly one of `messages` (base64) / `messagesJson`, within the caps. */
-export function checkSendGrpc(raw: Record<string, unknown>, where: string): { messages?: string[]; messagesJson?: unknown[] } {
+export function checkSendGrpc(raw: Record<string, unknown>, where: string, web = false): { messages?: string[]; messagesJson?: unknown[] } {
   const g = raw.grpc;
   if (!isObj(g)) fail(where, 'grpc must be an object {messages} or {messagesJson}');
   onlyKeys(g, ['messages', 'messagesJson'], `${where}.grpc`);
   if (String(raw.method).toUpperCase() !== 'POST') fail(where, 'a gRPC call is sent with method POST');
   if (raw.body !== undefined) fail(where, 'a gRPC call has no body: pass grpc.messages or grpc.messagesJson');
-  if (!grpcMethodPath(String(raw.url))) fail(where, 'the URL of a gRPC call ends in /<package.Service>/<Method>');
+  if (!grpcMethodPath(String(raw.url), web)) fail(where, 'the URL of a gRPC call ends in /<package.Service>/<Method>');
   if ((g.messages === undefined) === (g.messagesJson === undefined)) fail(`${where}.grpc`, 'pass exactly one of messages (base64) or messagesJson');
   if (g.messages !== undefined) {
     if (!Array.isArray(g.messages) || g.messages.length > GRPC_SEND_MAX_MESSAGES) fail(`${where}.grpc`, `messages must be a list of at most ${GRPC_SEND_MAX_MESSAGES} base64 protobuf messages`);
@@ -826,10 +849,10 @@ export function validateBodySearch(raw: unknown): { seq: number; text: string } 
 const MAX_FAULT_KEY = 64 * 1024 + 32;
 
 /** `startFaultRun`: known tests on endpoints the runner itself offered (it refuses a key it doesn't know). */
-export function validateFaultRun(raw: unknown): { endpoints: string[]; cases: FaultCase[]; restart: boolean } {
+export function validateFaultRun(raw: unknown, apps: readonly AppInfo[] = []): { endpoints: string[]; cases: FaultCase[]; restart: boolean; app?: string } {
   if (!isObj(raw)) fail('startFaultRun', 'must be an object');
-  onlyKeys(raw, ['type', 'endpoints', 'cases', 'restart'], 'startFaultRun');
-  const { endpoints, cases, restart } = raw;
+  onlyKeys(raw, ['type', 'endpoints', 'cases', 'restart', 'app'], 'startFaultRun');
+  const { endpoints, cases, restart, app } = raw;
   if (!Array.isArray(endpoints) || !endpoints.length || endpoints.length > MAX_FAULT_ENDPOINTS || !endpoints.every((k) => typeof k === 'string' && k.length > 0 && k.length <= MAX_FAULT_KEY)) {
     fail('startFaultRun', `choose 1–${MAX_FAULT_ENDPOINTS} endpoints`);
   }
@@ -837,5 +860,7 @@ export function validateFaultRun(raw: unknown): { endpoints: string[]; cases: Fa
     fail('startFaultRun', `choose tests from: ${FAULT_CASES.join(', ')}`);
   }
   if (typeof restart !== 'boolean') fail('startFaultRun', 'restart must be true or false');
-  return { endpoints: [...new Set(endpoints as string[])], cases: [...new Set(cases as FaultCase[])], restart };
+  // CONTRACTS §27.2: one that the panel was told of (whether it still runs is for the check to say)
+  if (app !== undefined && (typeof app !== 'string' || !apps.some((a) => a.app === app))) fail('startFaultRun', 'app must be one of the listed apps');
+  return { endpoints: [...new Set(endpoints as string[])], cases: [...new Set(cases as FaultCase[])], restart, ...(app !== undefined ? { app } : {}) };
 }

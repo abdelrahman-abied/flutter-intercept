@@ -241,6 +241,17 @@ describe('recordings with gRPC (CONTRACTS §17.4)', () => {
     expect(r.frames!.map((f) => f.dir)).toEqual(['send', 'receive']);
   });
 
+  it('§27.5: a gRPC-Web call behind a path keeps its method, its decoded messages and its replay', async () => {
+    const call = grpcCall({ url: 'https://api.example.com/grpc/v1/shop.v1.CartService/AddItem' });
+    call.grpc = { ...call.grpc!, web: 'binary' };
+    const s = svc();
+    const meta = await s.save('Web', [call], { redact: true });
+    expect(Buffer.from(JSON.parse(fs.readFileSync(meta.path, 'utf8')).entries[0].frames[0].base64, 'base64').toString()).toContain('"sku":"A1"');
+    const rec = await s.load(meta.id);
+    expect(rec.entries[0].grpc).toMatchObject({ service: 'shop.v1.CartService', method: 'AddItem' });
+    expect(toReplay(rec)).toHaveLength(1);
+  });
+
   it('redacted: schema re-encode with secrets redacted; zero bytes without a schema; metadata redacted', async () => {
     const call = grpcCall();
     const meta = await svc().save('R', [call], { redact: true });

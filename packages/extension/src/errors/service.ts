@@ -17,6 +17,8 @@ export interface AppErrorService {
   sessionEnded(id: string): void;
   /** Whether the VM service's `Extension` stream of this session is being read. */
   structured(id: string, on: boolean): void;
+  /** CONTRACTS §27.2: the app's process (`Exchange.app`): its errors are only linked to its own requests. Undefined = over, or no longer known. */
+  appIs(id: string, app: string | undefined): void;
   /** The debugger has stopped the app (`exception`: at an error), or it runs again (undefined). */
   stopped(id: string, why: 'exception' | 'other' | undefined): void;
   console(id: string, text: string, stream?: 'stdout' | 'stderr'): void;
@@ -69,6 +71,8 @@ interface Session {
   /** An event has come: this app sends its framework errors as data. */
   events: boolean;
   held: Set<unknown>;
+  /** The last one known: what came just before the end is looked at after it. */
+  app?: string;
   /** The debugger's stops at an error that hasn't been printed yet: the first, the last, and when the app went on. */
   stop?: { first: number; last: number; to?: number };
 }
@@ -170,8 +174,17 @@ export function createAppErrorService(deps: AppErrorDeps): AppErrorService {
     const job = e.link;
     if (!job) return;
     let found: ErrorLink[] = [];
+    let known = e.error.links;
     try {
-      const look = (at: number) => linkError({ ...e.error, at }, deps.exchanges(), deps);
+      const { app } = e.error;
+      const all = deps.exchanges();
+      // CONTRACTS §27.2: a request of another app explains nothing here; one that names none may be this app's.
+      const own = app === undefined ? all : all.filter((x) => x.app === undefined || x.app === app);
+      if (own.length < all.length) {
+        const others = new Set(all.filter((x) => x.app !== undefined && x.app !== app).map((x) => x.id));
+        known = known.filter((l) => !others.has(l.exchangeId));
+      }
+      const look = (at: number) => linkError({ ...e.error, at }, own, deps);
       if (job.thrownAt === undefined) found = look(job.at);
       else {
         // An uncaught error after a stop is the one the app was stopped at; one of the framework may be, or came right after it.
@@ -187,7 +200,7 @@ export function createAppErrorService(deps: AppErrorDeps): AppErrorService {
     }
     e.linkedAt = now();
     if (found.some((l) => l.evidence.some((x) => x.kind === 'quote'))) e.quotes = true;
-    const links = mergeLinks(found, e.error.links);
+    const links = mergeLinks(found, known);
     if (JSON.stringify(links) !== JSON.stringify(e.error.links)) {
       e.error = { ...e.error, links };
       changed();
@@ -275,16 +288,17 @@ export function createAppErrorService(deps: AppErrorDeps): AppErrorService {
       frames,
       ...(appFrame !== undefined ? { appFrame } : {}),
     };
+    const { app } = session;
     ask(() => deps.occurred?.(seen), undefined);
 
-    const same = entries.find((e) => e.key === key && e.session === session && (e.run === inRun || e.run === undefined || inRun === undefined));
+    const same = entries.find((e) => e.key === key && e.session === session && e.error.app === app && (e.run === inRun || e.run === undefined || inRun === undefined));
     if (same) {
       const { error } = same;
       same.error = { ...error, at: Math.min(error.at, c.at), lastAt: Math.max(error.lastAt, c.at), count: error.count + 1 };
       same.run ??= inRun;
       nextLink(same, occurrence(session, c));
     } else {
-      const error: AppError = { ...seen, id: `err-${ids.next++}`, lastAt: c.at, count: 1, links: [] };
+      const error: AppError = { ...seen, id: `err-${ids.next++}`, lastAt: c.at, count: 1, links: [], ...(app !== undefined ? { app } : {}) };
       const entry: Entry = { error, key, session, linkedAt: -Infinity, ...(inRun !== undefined ? { run: inRun } : {}) };
       nextLink(entry, occurrence(session, c));
       entries.push(entry);
@@ -342,6 +356,24 @@ export function createAppErrorService(deps: AppErrorDeps): AppErrorService {
       if (!s) return;
       s.reading = on;
       if (!on) s.events = false;
+    },
+    appIs(id, app) {
+      const s = sessions.get(id);
+      if (!s || app === undefined || app === s.app) return;
+      const first = s.app === undefined;
+      s.app = app;
+      if (!first) return; // another process: what the one before reported stays its own
+      let named = false;
+      for (const e of entries) {
+        if (e.session !== s) continue;
+        e.error = { ...e.error, app };
+        named = true;
+        // Looked at before anybody knew whose it is: once more, without the other apps' requests.
+        if (!e.link) nextLink(e, { at: e.error.lastAt });
+      }
+      if (!named) return;
+      schedule();
+      changed();
     },
     stopped(id, why) {
       const s = sessions.get(id);

@@ -7,12 +7,15 @@ import { authNoteOfExchange, STATEFUL_SIMULATED, storeOpOfExchange } from '../st
 import { clientGaveUp, describeAction, exchangeById, initiatorLabel, isAgentRule, isOpenedId, ruleDisplayName } from '../state';
 import { formatBytes, formatDuration, formatTime, fullFrameLocation, isPaused, shortFrameLocation } from '../util';
 import { normalizePath } from '../jsonpath';
-import { useExchangeActions, type ExchangeActions } from './actions';
+import { MOCK_WS_TITLE, useExchangeActions, type ExchangeActions } from './actions';
 import { ContractSection } from './ContractSection';
 import { AgentBadge, Button, CoverageBadges, MenuButton, PauseTimer, StateBadge, StatusText } from './bits';
 import { CORS_DEV_NOTE, isNative, NATIVE_READ_ONLY, requestOrigin, routeGlob, sentCookies } from '../coverage';
 import { frameTotal, hasMessagesTab } from '../frames';
-import { GRPC_TUNNEL_HINT, GRPC_WEB_LATER, isGrpc, isGrpcTunnel, isGrpcWeb } from '../grpc';
+import { saysMocked } from '../wsMock';
+import { appLabel } from '../apps';
+import { useAppOf } from './Apps';
+import { GRPC_TUNNEL_HINT, isGrpc, isGrpcTunnel, isGrpcWeb } from '../grpc';
 import { GrpcPauseEditor, GrpcStatusSection, GrpcTunnelExplanation, TrailersSection, useGrpcDecode } from './GrpcViews';
 import { FramesView } from './FramesView';
 import { ErrorLine, useBlame } from './AppErrors';
@@ -82,6 +85,7 @@ export function DetailPane({ ex, paneRef }: { ex: Exchange; paneRef?: Ref<HTMLEl
     ? ex.notes?.filter((n) => n !== storeOp?.note && n !== signIn?.note)
     : ex.notes;
   const stateful = !!storeOp && ex.simulated === STATEFUL_SIMULATED;
+  const sender = useAppOf()(ex.app);
   const actions = useExchangeActions(ex);
   const create = actions.createRule;
   const sentBy = initiatorLabel(ex);
@@ -89,7 +93,7 @@ export function DetailPane({ ex, paneRef }: { ex: Exchange; paneRef?: Ref<HTMLEl
   const [expiring, setExpiring] = useState(false);
   // CONTRACTS §17.3: "mutate this field" on decoded gRPC response messages, like an HTTP JSON body.
   const grpcFields = useMemo<TreeFieldActions | undefined>(() => (grpc && !opened
-    ? { mutate: actions.mutateField, disabled: isGrpcWeb(ex) ? GRPC_WEB_LATER : ex.state === 'mocked' ? MOCKED_NOTE : undefined }
+    ? { mutate: actions.mutateField, disabled: ex.state === 'mocked' ? MOCKED_NOTE : undefined }
     : undefined), [grpc, ex.id, ex.state]);
 
   return (
@@ -118,6 +122,7 @@ export function DetailPane({ ex, paneRef }: { ex: Exchange; paneRef?: Ref<HTMLEl
           <span class="detail-facts">
             {formatTime(ex.startedAt)}
             {ex.durationMs !== undefined && ` · ${formatDuration(ex.durationMs)}`}
+            {sender && <span class="fact-app" title="The app that sent it"> · app <bdi>{appLabel(sender)}</bdi></span>}
             {ex.screen && (
               <span class="fact-screen" title="The screen the app showed when it sent this"> · screen <bdi>{ex.screen}</bdi></span>
             )}
@@ -157,7 +162,7 @@ export function DetailPane({ ex, paneRef }: { ex: Exchange; paneRef?: Ref<HTMLEl
                   : ' from an exchange no longer listed')}
               </>
             )}
-            {ex.simulated && !stateful && (
+            {ex.simulated && !stateful && !saysMocked(ex) && (
               <>
                 {' · '}
                 <span class="badge sim-badge" title="A throttle / fault rule or the network profile affected this exchange">simulated</span>{' '}
@@ -178,6 +183,7 @@ export function DetailPane({ ex, paneRef }: { ex: Exchange; paneRef?: Ref<HTMLEl
             <Button onClick={() => create('mock')} disabled={!!actions.off.mock}
               title={actions.off.mock ?? (grpc
                 ? 'Create a gRPC mock from this call (its response messages and status become the mock)'
+                : ex.kind === 'websocket' ? MOCK_WS_TITLE
                 : 'Create a mock rule from this exchange (the response becomes the mock)')}><Label short="Mock" rest=" this" /></Button>
             {!opened && <>
             <Button onClick={() => create('block')} disabled={!!actions.off.block}
@@ -574,10 +580,7 @@ function GrpcResponseTab({ ex }: { ex: Exchange }) {
   );
 }
 
-/**
- * A gRPC call paused in the gRPC editor: HTTP/2 calls, and a gRPC-Web call held on a message. gRPC-Web breakpoints are
- * HTTP-level (CONTRACTS §19.1): its request / response pause in the HTTP editor.
- */
+/** A gRPC call whose message or end is held (CONTRACTS §17, §27.5); a gRPC-Web request held as a whole is an HTTP one. */
 function grpcPaused(ex: Exchange): boolean {
   return isGrpc(ex) && (!!ex.grpcPause || !isGrpcWeb(ex));
 }

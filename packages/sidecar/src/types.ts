@@ -40,6 +40,11 @@ export interface SidecarSettings {
 export type DeviceKind = 'android-emulator' | 'android-device' | 'ios-simulator' | 'ios-device' | 'macos' | 'linux' | 'windows' | 'web' | 'other';
 
 // ── plugin → sidecar requests ────────────────────────────────────────────────────────────────────────────
+/** What this plugin can do beyond the requests every version answers. Absent (older plugins) = it can't. */
+export interface PluginCapabilities {
+  /** CONTRACTS §27.3: it answers `restartApp`. */
+  restart?: boolean;
+}
 export interface InitParams {
   /** Plugin-owned directory for the CA, recordings index, approvals (like VS Code globalStorage / workspaceState). */
   dataDir: string;
@@ -48,6 +53,7 @@ export interface InitParams {
   settings: SidecarSettings;
   theme: 'light' | 'dark' | 'high-contrast';
   ide: { name: string; version: string; pluginVersion: string };
+  capabilities?: PluginCapabilities;
 }
 export interface InitResult {
   /** Loopback URL of the traffic UI for JCEF, with its one-time token (never logged). */
@@ -63,6 +69,8 @@ export interface PrepareLaunchParams {
   program: string;
   deviceId?: string;
   deviceKind: DeviceKind;
+  /** CONTRACTS §27.2: what the IDE calls the device ("Pixel 9"). Absent (older plugins) = named by its kind. */
+  deviceName?: string;
   flutterMode: 'debug' | 'profile' | 'release';
   /** The run configuration's existing additional args (to detect the user's own proxy / defines). */
   additionalArgs: string[];
@@ -113,6 +121,11 @@ export type SidecarRequest =
   | { method: 'ui.confirm'; params: { message: string; detail?: string; buttons: string[]; modal?: boolean } }                              // → button | null
   | { method: 'ui.notify'; params: { level: 'info' | 'warning' | 'error'; message: string; buttons?: string[] } }                           // → button | null
   | { method: 'ui.reveal'; params?: { exchangeId?: string } }                                                                               // focus the tool window
+  /**
+   * CONTRACTS §27.3, only with `capabilities.restart`: a hot restart of the app of `sessionId` (from `sessionStarted`). Answered when the app has restarted, or
+   * after ≤ 90 s with an error to show as it is: `not_found` (no such session), `state` (not possible now, or it failed), `timeout`.
+   */
+  | { method: 'restartApp'; params: { sessionId: string } }                                                                                 // → null
   /** A client-certificate passphrase from the IDE's password store, without prompting; error / null = none (also read before the panel replaces it, REVIEW-14 #4). */
   | { method: 'secrets.clientCertPassphrase'; params: { host: string } }                                                                   // → string | null
   /** REVIEW-9: the MCP token in the IDE's password store (key `flutterIntercept.mcpToken`); error code `unavailable` = no store. */

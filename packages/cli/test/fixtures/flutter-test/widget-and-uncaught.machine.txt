@@ -1,0 +1,80 @@
+{"protocolVersion":"0.1.1","runnerVersion":null,"pid":1,"type":"start","time":0}
+{"suite":{"id":0,"platform":"vm","path":"/work/err_app/integration_test/err_test.dart"},"type":"suite","time":0}
+{"test":{"id":1,"name":"loading /work/err_app/integration_test/err_test.dart","suiteID":0,"groupIDs":[],"metadata":{"skip":false,"skipReason":null},"line":null,"column":null,"url":null},"type":"testStart","time":0}
+{"count":1,"time":2,"type":"allSuites"}
+
+[{"event":"test.startedProcess","params":{"vmServiceUri":"http://127.0.0.1:1/x=/"}}]
+{"testID":1,"result":"success","skipped":false,"hidden":true,"type":"testDone","time":4575}
+{"group":{"id":2,"suiteID":0,"parentID":null,"name":"","metadata":{"skip":false,"skipReason":null},"testCount":1,"line":null,"column":null,"url":null},"type":"group","time":4575}
+{"test":{"id":3,"name":"two errors","suiteID":0,"groupIDs":[2],"metadata":{"skip":false,"skipReason":null},"line":174,"column":5,"url":"package:flutter_test/src/widget_tester.dart","root_line":42,"root_column":3,"root_url":"file:///work/err_app/integration_test/err_test.dart"},"type":"testStart","time":4575}
+{"testID":3,"messageType":"print","message":"══╡ EXCEPTION CAUGHT BY WIDGETS LIBRARY ╞═══════════════════════════════════════════════════════════","type":"print","time":5563}
+{"testID":3,"messageType":"print","message":"The following _TypeError was thrown building Title2(dirty):","type":"print","time":5564}
+{"testID":3,"messageType":"print","message":"type 'Null' is not a subtype of type 'String' in type cast","type":"print","time":5564}
+{"testID":3,"messageType":"print","message":"","type":"print","time":5564}
+{"testID":3,"messageType":"print","message":"The relevant error-causing widget was:","type":"print","time":5564}
+{"testID":3,"messageType":"print","message":"  Title2 Title2:file:///work/err_app/lib/main.dart:38:43","type":"print","time":5564}
+{"testID":3,"messageType":"print","message":"","type":"print","time":5564}
+{"testID":3,"messageType":"print","message":"When the exception was thrown, this was the stack:","type":"print","time":5564}
+{"testID":3,"messageType":"print","message":"#0      Title2.build (package:err_app/main.dart:46:60)","type":"print","time":5564}
+{"testID":3,"messageType":"print","message":"#1      StatelessElement.build (package:flutter/src/widgets/framework.dart:5907:49)","type":"print","time":5564}
+{"testID":3,"messageType":"print","message":"#2      ComponentElement.performRebuild (package:flutter/src/widgets/framework.dart:5835:15)","type":"print","time":5564}
+{"testID":3,"messageType":"print","message":"#3      Element.rebuild (package:flutter/src/widgets/framework.dart:5547:7)","type":"print","time":5566}
+{"testID":3,"messageType":"print","message":"#4      ComponentElement._firstBuild (package:flutter/src/widgets/framework.dart:5817:5)","type":"print","time":5566}
+{"testID":3,"messageType":"print","message":"#5      ComponentElement.mount (package:flutter/src/widgets/framework.dart:5811:5)","type":"print","time":5566}
+{"testID":3,"messageType":"print","message":"...     Normal element mounting (7 frames)","type":"print","time":5566}
+{"testID":3,"messageType":"print","message":"#12     Element.inflateWidget (package:flutter/src/widgets/framework.dart:4605:20)","type":"print","time":5566}
+{"testID":3,"messageType":"print","message":"#13     MultiChildRenderObjectElement.inflateWidget (package:flutter/src/widgets/framework.dart:7288:36)","type":"print","time":5566}
+{"testID":3,"messageType":"print","message":"#14     Element.updateChild (package:flutter/src/widgets/framework.dart:4077:18)","type":"print","time":5566}
+{"testID":3,"messageType":"print","message":"#15     Element.updateChildren (package:flutter/src/widgets/framework.dart:4273:32)","type":"print","time":5566}
+{"testID":3,"messageType":"print","message":"#16     MultiChildRenderObjectElement.update (package:flutter/src/widgets/framework.dart:7318:17)","type":"print","time":5566}
+{"testID":3,"messageType":"print","message":"#17     Element.updateChild (package:flutter/src/widgets/framework.dart:4055:15)","type":"print","time":5566}
+{"testID":3,"messageType":"print","message":"#18     ComponentElement.performRebuild (package:flutter/src/widgets/framework.dart:5859:16)","type":"print","time":5566}
+{"testID":3,"messageType":"print","message":"#19     StatefulElement.performRebuild (package:flutter/src/widgets/framework.dart:6000:11)","type":"print","time":5566}
+{"testID":3,"messageType":"print","message":"#20     Element.rebuild (package:flutter/src/widgets/framework.dart:5547:7)","type":"print","time":5566}
+{"testID":3,"messageType":"print","message":"#21     BuildScope._tryRebuild (package:flutter/src/widgets/framework.dart:2768:15)","type":"print","time":5566}
+{"testID":3,"messageType":"print","message":"#22     BuildScope._flushDirtyElements (package:flutter/src/widgets/framework.dart:2825:11)","type":"print","time":5566}
+{"testID":3,"messageType":"print","message":"#23     BuildOwner.buildScope (package:flutter/src/widgets/framework.dart:3129:18)","type":"print","time":5566}
+{"testID":3,"messageType":"print","message":"#24     WidgetsBinding.drawFrame (package:flutter/src/widgets/binding.dart:1585:21)","type":"print","time":5566}
+{"testID":3,"messageType":"print","message":"#25     RendererBinding._handlePersistentFrameCallback (package:flutter/src/rendering/binding.dart:558:5)","type":"print","time":5566}
+{"testID":3,"messageType":"print","message":"#26     SchedulerBinding._invokeFrameCallback (package:flutter/src/scheduler/binding.dart:1433:15)","type":"print","time":5566}
+{"testID":3,"messageType":"print","message":"#27     SchedulerBinding.handleDrawFrame (package:flutter/src/scheduler/binding.dart:1348:9)","type":"print","time":5566}
+{"testID":3,"messageType":"print","message":"#28     LiveTestWidgetsFlutterBinding._handleDrawFrame (package:flutter_test/src/binding.dart:2941:13)","type":"print","time":5566}
+{"testID":3,"messageType":"print","message":"#30     LiveTestWidgetsFlutterBinding.handleDrawFrame (package:flutter_test/src/binding.dart:2930:18)","type":"print","time":5566}
+{"testID":3,"messageType":"print","message":"#31     SchedulerBinding._handleDrawFrame (package:flutter/src/scheduler/binding.dart:1201:5)","type":"print","time":5566}
+{"testID":3,"messageType":"print","message":"#33     _invoke (dart:ui/hooks.dart:443:10)","type":"print","time":5566}
+{"testID":3,"messageType":"print","message":"#34     PlatformDispatcher._drawFrame (dart:ui/platform_dispatcher.dart:453:5)","type":"print","time":5566}
+{"testID":3,"messageType":"print","message":"#35     _drawFrame (dart:ui/hooks.dart:413:31)","type":"print","time":5566}
+{"testID":3,"messageType":"print","message":"(elided 2 frames from dart:async)","type":"print","time":5566}
+{"testID":3,"messageType":"print","message":"","type":"print","time":5566}
+{"testID":3,"messageType":"print","message":"════════════════════════════════════════════════════════════════════════════════════════════════════","type":"print","time":5566}
+{"testID":3,"messageType":"print","message":"══╡ EXCEPTION CAUGHT BY FLUTTER TEST FRAMEWORK ╞════════════════════════════════════════════════════","type":"print","time":5566}
+{"testID":3,"messageType":"print","message":"The following FormatException was thrown running a test:","type":"print","time":5566}
+{"testID":3,"messageType":"print","message":"Unexpected character (at character 1)","type":"print","time":5566}
+{"testID":3,"messageType":"print","message":"<html>token=abcSECRETdef123 bad gateway</html>","type":"print","time":5567}
+{"testID":3,"messageType":"print","message":"^","type":"print","time":5567}
+{"testID":3,"messageType":"print","message":"","type":"print","time":5567}
+{"testID":3,"messageType":"print","message":"When the exception was thrown, this was the stack:","type":"print","time":5567}
+{"testID":3,"messageType":"print","message":"#0      _ChunkedJsonParser.fail (dart:convert-patch/convert_patch.dart:1466:5)","type":"print","time":5567}
+{"testID":3,"messageType":"print","message":"#1      _ChunkedJsonParser.parseNumber (dart:convert-patch/convert_patch.dart:1332:9)","type":"print","time":5567}
+{"testID":3,"messageType":"print","message":"#2      _ChunkedJsonParser.parse (dart:convert-patch/convert_patch.dart:934:22)","type":"print","time":5567}
+{"testID":3,"messageType":"print","message":"#3      _parseJson (dart:convert-patch/convert_patch.dart:35:10)","type":"print","time":5567}
+{"testID":3,"messageType":"print","message":"#4      JsonDecoder.convert (dart:convert/json.dart:640:36)","type":"print","time":5567}
+{"testID":3,"messageType":"print","message":"#5      JsonCodec.decode (dart:convert/json.dart:219:41)","type":"print","time":5567}
+{"testID":3,"messageType":"print","message":"#6      jsonDecode (dart:convert/json.dart:160:12)","type":"print","time":5567}
+{"testID":3,"messageType":"print","message":"#7      Api.token (package:err_app/api.dart:30:5)","type":"print","time":5567}
+{"testID":3,"messageType":"print","message":"<asynchronous suspension>","type":"print","time":5567}
+{"testID":3,"messageType":"print","message":"","type":"print","time":5567}
+{"testID":3,"messageType":"print","message":"The test description was:","type":"print","time":5567}
+{"testID":3,"messageType":"print","message":"  two errors","type":"print","time":5567}
+{"testID":3,"messageType":"print","message":"════════════════════════════════════════════════════════════════════════════════════════════════════","type":"print","time":5567}
+{"testID":3,"messageType":"print","message":"══╡ EXCEPTION CAUGHT BY FLUTTER TEST FRAMEWORK ╞════════════════════════════════════════════════════","type":"print","time":5568}
+{"testID":3,"messageType":"print","message":"The following message was thrown:","type":"print","time":5568}
+{"testID":3,"messageType":"print","message":"Multiple exceptions (2) were detected during the running of the current test, and at least one was","type":"print","time":5568}
+{"testID":3,"messageType":"print","message":"unexpected.","type":"print","time":5568}
+{"testID":3,"messageType":"print","message":"════════════════════════════════════════════════════════════════════════════════════════════════════","type":"print","time":5568}
+{"testID":3,"error":"Test failed. See exception logs above.\nThe test description was: two errors","stackTrace":"","isFailure":false,"type":"error","time":5569}
+{"testID":3,"error":"'package:flutter_test/src/binding.dart': Failed assertion: line 3219 pos 12: '_pendingFrame == null': is not true.","stackTrace":"dart:core                                      _AssertionError._throwNew\npackage:flutter_test/src/binding.dart 3219:12  LiveTestWidgetsFlutterBinding.postTest\n===== asynchronous gap ===========================\npackage:stream_channel                         _GuaranteeSink.add\nbuild/test/listener_0.dart 56:22               main.<fn>\n","isFailure":false,"type":"error","time":5575}
+{"testID":3,"result":"error","skipped":false,"hidden":false,"type":"testDone","time":5576}
+{"test":{"id":4,"name":"(tearDownAll)","suiteID":0,"groupIDs":[2],"metadata":{"skip":false,"skipReason":null},"line":50,"column":5,"url":"package:integration_test/integration_test.dart"},"type":"testStart","time":5576}
+{"testID":4,"result":"success","skipped":false,"hidden":true,"type":"testDone","time":5585}
+{"success":false,"type":"done","time":5590}

@@ -44,7 +44,7 @@ export function isGrpcWeb(ex: Pick<Exchange, 'kind'> & Partial<Pick<Exchange, 'g
   return ex.kind === 'grpc' && !!ex.grpc?.web;
 }
 
-/** A gRPC call over HTTP/2 (not gRPC-Web): the message-level tools apply. */
+/** A gRPC call over HTTP/2 (not gRPC-Web): HTTP rules like `mock` and `cors` don't apply to it. */
 export function isNativeGrpc(ex: Pick<Exchange, 'kind'> & Partial<Pick<Exchange, 'grpc'>>): boolean {
   return ex.kind === 'grpc' && !ex.grpc?.web;
 }
@@ -58,11 +58,9 @@ export function findPreflight(all: readonly Exchange[], ex: Pick<Exchange, 'url'
   return undefined;
 }
 
-/** Shown on gRPC-Web calls: what works there today. */
+/** Shown on gRPC-Web calls: what works there (CONTRACTS §27.5). */
 export const GRPC_WEB_NOTE =
-  'gRPC-Web (through the browser): HTTP rules, CORS and HTTP-level breakpoints apply; message-level tools for gRPC-Web ' +
-  '(message breakpoints, Mutate JSON, scripts, resend) come later.';
-export const GRPC_WEB_LATER = 'Message-level tools for gRPC-Web come later';
+  'gRPC-Web (through the browser): breakpoints, Mutate JSON, scripts and resend work as on any gRPC call; HTTP rules and CORS rules apply too.';
 
 /** A gRPC connection over TLS that was passed through undecrypted (CONTRACTS §16.2). */
 export function isGrpcTunnel(ex: Pick<Exchange, 'kind' | 'grpcTunnel'>): boolean {

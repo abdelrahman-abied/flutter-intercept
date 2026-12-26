@@ -41,6 +41,7 @@ import {
   pausesWebSocketMessages,
   pickSequenceStep,
   WEBSOCKET_ACTIONS,
+  wsMockRuleProblem,
   wsEditProblem,
   type CompiledRule,
 } from './rules';
@@ -64,7 +65,7 @@ import {
   SILENT_TUNNEL_HEADER,
 } from './grpc';
 import { GrpcSessionPool } from './grpc-upstream';
-import { grpcWebContentType, grpcWebVariant } from './grpc-web';
+import { grpcWebContentType, type GrpcWebVariant, grpcWebVariant } from './grpc-web';
 import { grpcSelfCheck, type GrpcSupport } from './silent';
 import { graphqlOperationNames } from './graphql';
 import { isBrowserInternal } from './browser';
@@ -102,7 +103,7 @@ import {
   TRACE_ID_RE,
   TRACE_PATH,
 } from './trace';
-import { mentionsOnResponse, ScriptRunner } from './script';
+import { mentionsGrpcHooks, mentionsOnResponse, ScriptRunner } from './script';
 import type {
   ClientCertificate,
   Exchange,
@@ -118,6 +119,7 @@ import type {
   RequestEdit,
   ResponseEdit,
   Rule,
+  AgentView,
   RuleAction,
   SendRequest,
 } from './types';
@@ -126,6 +128,7 @@ import { GrpcRelay } from './grpc-relay';
 import { GrpcLocal } from './grpc-local';
 import { GrpcHooks } from './grpc-hooks';
 import { GrpcWebFlow } from './grpc-web-flow';
+import { GrpcWebRelay } from './grpc-web-relay';
 import { ConnectFlow, type WatchedHandshake } from './connect-flow';
 import { connectTargetOf, LearnFlow } from './learn-flow';
 import { learnedKey, parseLearnedKey, patternNamesHost } from './learned';
@@ -256,6 +259,8 @@ export class InterceptProxy extends EventEmitter {
   private check?: CheckRule;
   /** Rule spending (CONTRACTS §9.2): hits by rule id (rules with `times`), ids whose 'rule-spent' fired. */
   private readonly hits = new Map<string, number>();
+  /** CONTRACTS §27.4 (setAgentView). */
+  private viewForAgents?: AgentView;
   private readonly spentFired = new Set<string>();
   private expiryTimers: NodeJS.Timeout[] = [];
   private profile: NetworkProfile = NO_PROFILE;
@@ -320,6 +325,7 @@ export class InterceptProxy extends EventEmitter {
   private readonly grpcLocal: GrpcLocal;
   private readonly hooks: GrpcHooks;
   private readonly grpcWeb: GrpcWebFlow;
+  private readonly grpcWebRelay: GrpcWebRelay;
   private readonly connect: ConnectFlow;
   private readonly ws: WsFlow;
   private readonly replays: ReplayFlow;
@@ -340,6 +346,7 @@ export class InterceptProxy extends EventEmitter {
     this.grpcLocal = new GrpcLocal(this.ctx);
     this.hooks = new GrpcHooks(this.ctx);
     this.grpcWeb = new GrpcWebFlow(this.ctx);
+    this.grpcWebRelay = new GrpcWebRelay(this.ctx);
     this.connect = new ConnectFlow(this.ctx);
     this.learn = new LearnFlow(this.ctx);
     this.ws = new WsFlow(this.ctx);
@@ -436,6 +443,7 @@ export class InterceptProxy extends EventEmitter {
       get learn() {
         return self.learn;
       },
+      agentView: (...a) => self.agentView(...a),
       matchRule: (...a) => self.matchRule(...a),
       get opts() {
         return self.opts;
@@ -458,6 +466,10 @@ export class InterceptProxy extends EventEmitter {
       },
       replayFlow: (...a) => self.replayFlow(...a),
       ruleNamingHost: (...a) => self.ruleNamingHost(...a),
+      ruleGone: (id) => {
+        const rule = self.compiled.find((c) => c.rule.id === id)?.rule;
+        return !rule?.enabled || (rule.expiresAt !== undefined && Date.now() >= rule.expiresAt);
+      },
       ruleSpent: (rule) => !!self.spentReason(rule, Date.now()),
       get replayStore() {
         return self.replayStore;
@@ -627,6 +639,9 @@ export class InterceptProxy extends EventEmitter {
     const grpcStep = Object.assign(new CallbackStep(() => ({ statusCode: 500 })), {
       handle: (req: OngoingRequest, res: http.ServerResponse) => this.grpc.onGrpc(req, res),
     });
+    const grpcWebStep = Object.assign(new CallbackStep(() => ({ statusCode: 500 })), {
+      handle: (req: OngoingRequest, res: http.ServerResponse, options: unknown) => this.grpcWebRelay.onGrpcWeb(req, res, passthroughImpl, options),
+    });
     await server.addRequestRules(
       {
         matchers: [unauthorized],
@@ -663,6 +678,12 @@ export class InterceptProxy extends EventEmitter {
         steps: [replayStreamStep],
       },
       {
+        // CONTRACTS §27.5: gRPC-Web calls with a message rule. After the LAN deny rule: they are HTTP requests.
+        matchers: [route('grpc-web')],
+        completionChecker: new Always(),
+        steps: [grpcWebStep],
+      },
+      {
         matchers: [route('h1')],
         completionChecker: new Always(),
         steps: [new PassThroughStep({ ...connection, beforeRequest: (req) => this.onRequest(req) })],
@@ -684,7 +705,7 @@ export class InterceptProxy extends EventEmitter {
         steps: [new PassThroughStep(connection)],
       },
     );
-    // WebSocket upgrades (CONTRACTS §11.1): recorded; block / fault rules and the offline profile answer
+    // WebSocket upgrades (CONTRACTS §11.1): recorded; block / fault / wsMock rules and the offline profile answer
     // locally, everything else passes through (frames recorded from the connection, see watchWebSocket).
     const wsRoute = (r: Route): RequestMatcher =>
       callbackMatcher(
@@ -712,9 +733,13 @@ export class InterceptProxy extends EventEmitter {
     const replayWsStep = Object.assign(new RejectWebSocketStep(500), {
       handle: (req: OngoingRequest, socket: net.Socket, head: Buffer) => this.replays.onWsReplay(req, socket, head),
     });
+    const mockWsStep = Object.assign(new RejectWebSocketStep(500), {
+      handle: async (req: OngoingRequest, socket: net.Socket, head: Buffer) => this.ws.onWsMock(req, socket, head),
+    });
     await serverInternals(server).addWebSocketRules(
       { matchers: [wsRoute('ws-local')], completionChecker: new Always(), steps: [localWsStep] },
       { matchers: [wsRoute('ws-replay')], completionChecker: new Always(), steps: [replayWsStep] },
+      { matchers: [wsRoute('ws-mock')], completionChecker: new Always(), steps: [mockWsStep] },
       { matchers: [wsRoute('ws-pass')], completionChecker: new Always(), steps: [passWsStep] },
     );
     // PERF-1 #4: no 'response' listener — it made mockttp buffer a second copy of every response body. The taps
@@ -974,12 +999,14 @@ export class InterceptProxy extends EventEmitter {
     // `used` is the host's display copy of our count: ignored, hit counts stay ours (keyed by id).
     this.compiled = compileRules(
       rules.map(({ used: _used, ...r }) => {
-        const problem = problemOf(r.action) ?? matcherMessageProblem(r); // §26.6: never pauses more than was asked for
+        const problem = problemOf(r.action) ?? wsMockRuleProblem(r) ?? matcherMessageProblem(r); // §26.6: never pauses more than was asked for
         if (problem) refused.push({ id: r.id, problem });
         return { ...r, ...(problem ? { enabled: false } : {}), match: { ...r.match }, action: { ...r.action } } as Rule;
       }),
     );
     this.refused = refused;
+    // CONTRACTS §27.1: a host removes a rule once its `times` are used up; the connections it had answers for go on.
+    for (const flow of this.ws.mocked()) if (this.spentReason(flow.rule, 0) === 'times') flow.keepMock = true;
     const ids = new Set(rules.map((r) => r.id));
     for (const id of [...this.hits.keys()]) if (!ids.has(id)) this.hits.delete(id);
     for (const id of [...this.spentFired]) if (!ids.has(id)) this.spentFired.delete(id);
@@ -1012,12 +1039,21 @@ export class InterceptProxy extends EventEmitter {
    * one may keep it away from the real server. What the check's rule answers leaves with `cache-control: no-store`. A request
    * it is already answering goes on when it is replaced or removed. stop() drops it. Throws a readable error for a rule that
    * can't be one, or when the proxy isn't running; no check rule is in place then.
+   *
+   * `app` (CONTRACTS §27.2, as in `Exchange.app`): not for a request known to be another app's, which earlier traces of its
+   * isolate tell. A request nobody knows yet is allowed; its `Exchange.app` says afterwards whose it was.
    */
-  setCheckRule(rule: Rule | undefined): void {
+  setCheckRule(rule: Rule | undefined, opts: { app?: string } = {}): void {
     this.check = undefined;
     if (rule === undefined || rule === null) return;
     if (!this.server) throw new Error('Flutter Intercept: the proxy is not running');
-    this.check = new CheckRule(rule);
+    this.check = new CheckRule(rule, opts.app);
+  }
+
+  /** The check is for one app, and this request is known to be from another one. */
+  private otherApp(check: CheckRule, meta: ReqMeta | undefined): boolean {
+    const app = check.app !== undefined && meta?.traceId ? this.traceJoin.appOf(meta.traceId) : undefined;
+    return app !== undefined && app !== check.app;
   }
 
   /** CONTRACTS §16.2: rules setRules refused (a grpcMock with headers the proxy owns, or invalid values); never matched. */
@@ -1259,7 +1295,7 @@ export class InterceptProxy extends EventEmitter {
   targetsProxy(url: string): boolean {
     try {
       const u = new URL(url);
-      return this.targetsSelf(u.hostname.replace(/^\[|\]$/g, ''), Number(u.port) || (u.protocol === 'https:' ? 443 : 80));
+      return this.targetsSelf(u.hostname.replace(/^\[|\]$/g, ''), Number(u.port) || (u.protocol === 'https:' || u.protocol === 'wss:' ? 443 : 80));
     } catch {
       return false;
     }
@@ -1290,6 +1326,33 @@ export class InterceptProxy extends EventEmitter {
    */
   setHandler(id: string, fn: RequestHandler | undefined): void {
     this.handlerFlow.set(id, fn);
+  }
+
+  /**
+   * CONTRACTS §27.4: how agents see a URL or a message of the app. Rules with `byAgent` are compared with that; without it, or when it
+   * throws, they match nothing. Kept across stop().
+   */
+  setAgentView(view: AgentView | undefined): void {
+    this.viewForAgents = typeof view === 'function' ? view : undefined;
+  }
+
+  private agentView(what: 'url' | 'message', text: string): string | undefined {
+    try {
+      const seen = this.viewForAgents?.(what, text);
+      return typeof seen === 'string' ? seen : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Method + URL (baseMatches), a rule of an agent against the URL as agents see it. `view`: the one of this request, made once. */
+  private ruleMatches(c: CompiledRule, method: string, url: string, view: { url?: string; done?: true }): boolean {
+    if (!c.rule.byAgent) return baseMatches(c, method, url);
+    if (!view.done) {
+      view.url = this.agentView('url', url);
+      view.done = true;
+    }
+    return view.url !== undefined && baseMatches(c, method, view.url);
   }
 
   /**
@@ -1623,7 +1686,7 @@ export class InterceptProxy extends EventEmitter {
           for (const id of exchangeIds) {
             const ex = this.book.store.get(id);
             if (info && ex && !ex.source) {
-              Object.assign(ex, info); // source, and screen / run when the entry sent them (CONTRACTS §26.5)
+              Object.assign(ex, info); // source, and screen / run / app when the entry sent them (CONTRACTS §26.5, §27.2)
               this.book.emitChange(ex);
             }
           }
@@ -1660,7 +1723,11 @@ export class InterceptProxy extends EventEmitter {
     const now = Date.now();
     let note: string | undefined;
     let names: string[] | undefined;
-    let pausing: Rule | undefined;
+    // A WebSocket's rules that work together: messages paused, paced, and answered (CONTRACTS §26.6, §27.1).
+    const view = {};
+    let first: Rule | undefined;
+    let pacing: Rule | undefined;
+    let mocking: Rule | undefined;
     // CONTRACTS §24.5: only the rules that could match (by method × origin), in order; the method upper-cased once.
     const M = method.toUpperCase();
     const order = ruleCandidates(this.compiled, M, url);
@@ -1672,7 +1739,7 @@ export class InterceptProxy extends EventEmitter {
     for (let k = 0; k < n; k++) {
       const c = this.compiled[order ? order[k] : k];
       const { rule, graphqlOperation: op } = c;
-      if (!rule.enabled || this.spentReason(rule, now) || !baseMatches(c, M, url)) continue;
+      if (!rule.enabled || this.spentReason(rule, now) || !this.ruleMatches(c, M, url, view)) continue;
       if (o.grpc) {
         // CONTRACTS §16.2: other actions never match a gRPC call; the next rule is tried.
         if (op !== undefined) continue;
@@ -1682,7 +1749,7 @@ export class InterceptProxy extends EventEmitter {
           note ??= `${what}${rule.name ? ` "${rule.name}"` : ''} does not apply to gRPC calls; the next rule was tried.`;
           continue;
         }
-      } else if (rule.action?.kind === 'grpcMock' && !o.grpcWeb) continue; // gRPC (and gRPC-Web) calls only
+      } else if (o.grpcWeb ? op !== undefined : rule.action?.kind === 'grpcMock') continue; // gRPC-Web is gRPC: no GraphQL in it; grpcMock is for nothing else
       if (op !== undefined && !o.ignoreGraphql) {
         if (o.ws || o.tunnel) continue; // the operation of a subscription is inside the frames
         if (o.body) {
@@ -1710,15 +1777,28 @@ export class InterceptProxy extends EventEmitter {
       if (o.ws) {
         const a = rule.action;
         // CONTRACTS §26.6: a ws:// breakpoint pauses messages (wsBreakpoints; counted per message, not here). The first
-        // match still wins, but a throttle rule below it applies too: it paces what the breakpoint lets go.
+        // match still wins, but a throttle rule below it applies too: it paces what the breakpoint lets go. §27.1: a
+        // wsMock below them answers instead of the server, and has the pace of a throttle rule above or below it.
         if (pausesWebSocketMessages(rule)) {
-          pausing ??= rule;
+          first ??= rule;
+          continue;
+        }
+        if (a.kind === 'wsMock' && o.foreignPage) {
+          note ??= `WebSocket mock${rule.name ? ` "${rule.name}"` : ''} not used: the connection comes from a web page that is not the app's.`;
+          continue;
+        }
+        if (a.kind === 'throttle' || a.kind === 'wsMock') {
+          if (a.kind === 'throttle' ? pacing : mocking) continue;
+          first ??= rule;
+          if (a.kind === 'throttle') pacing = rule;
+          else mocking = rule;
+          if (o.count) this.countHit(rule);
           continue;
         }
         const applies = WEBSOCKET_ACTIONS.has(a.kind) && !(a.kind === 'fault' && a.fault === 'truncate');
-        if (pausing && applies && a.kind !== 'throttle') break;
+        if (first && applies) break;
         if (!applies) {
-          if (pausing) continue;
+          if (first) continue;
           const what = a.kind === 'fault' ? 'The truncate fault' : `${capitalize(a.kind)} rule`;
           note ??= `${what}${rule.name ? ` "${rule.name}"` : ''} does not apply to WebSocket connections; passed through.`;
           continue;
@@ -1743,9 +1823,11 @@ export class InterceptProxy extends EventEmitter {
         action = rule.action;
       }
       if (o.count) this.countHit(rule, step);
-      return { rule: pausing ?? rule, action, step, note };
+      return { rule, action, step, note };
     }
-    return pausing ? { rule: pausing, action: pausing.action as Applied, note } : { note };
+    if (!first) return { note };
+    const pace = pacing?.action.kind === 'throttle' ? pacing.action : undefined;
+    return { rule: mocking ?? first, action: (mocking ?? pacing ?? first).action as Applied, note, ...(pace ? { pace } : {}) };
   }
 
   /**
@@ -1757,10 +1839,11 @@ export class InterceptProxy extends EventEmitter {
     const n = order ? order.length : this.compiled.length;
     let names: string[] | undefined;
     let maybe = false;
+    const view = {};
     for (let k = 0; k < n; k++) {
       const c = this.compiled[order ? order[k] : k];
       const kind = c.rule.action?.kind;
-      if (kind === 'throttle' || kind === 'grpcMock' || !c.rule.enabled || this.spentReason(c.rule, now) || !baseMatches(c, M, url)) continue;
+      if (kind === 'throttle' || kind === 'grpcMock' || !c.rule.enabled || this.spentReason(c.rule, now) || !this.ruleMatches(c, M, url, view)) continue;
       if (c.graphqlOperation === undefined) return true;
       if (!o.body && o.headers && hasRequestBody(o.headers)) {
         maybe ||= !bodyLimitReason(o.headers); // else the rule is skipped, as without the check
@@ -1789,10 +1872,12 @@ export class InterceptProxy extends EventEmitter {
 
   /**
    * CONTRACTS §26.6: the enabled, unspent ws:// / wss:// breakpoints that match this connection, in order, down to a
-   * block, fault or mapRemote rule (the first match wins; a throttle rule combines with them).
+   * block, fault, mapRemote or wsMock rule (the first match wins; a throttle rule combines with them). `mock`: the wsMock
+   * rule that answers this connection, also when its `times` are used up by it.
    */
-  private wsBreakpoints(method: string, url: string): Rule[] {
+  private wsBreakpoints(method: string, url: string, mock?: string): Rule[] {
     const out: Rule[] = [];
+    const view = {};
     const now = Date.now();
     const M = method.toUpperCase();
     const order = ruleCandidates(this.compiled, M, url);
@@ -1800,7 +1885,8 @@ export class InterceptProxy extends EventEmitter {
     for (let k = 0; k < n; k++) {
       const c = this.compiled[order ? order[k] : k];
       const { rule } = c;
-      if (!rule.enabled || c.graphqlOperation !== undefined || this.spentReason(rule, now) || !baseMatches(c, M, url)) continue;
+      if (rule.id === mock) break;
+      if (!rule.enabled || c.graphqlOperation !== undefined || this.spentReason(rule, now) || !this.ruleMatches(c, M, url, view)) continue;
       const a = rule.action;
       if (pausesWebSocketMessages(rule)) out.push(rule);
       else if (WEBSOCKET_ACTIONS.has(a.kind) && a.kind !== 'throttle' && !(a.kind === 'fault' && a.fault === 'truncate')) break;
@@ -1823,9 +1909,10 @@ export class InterceptProxy extends EventEmitter {
    */
   private responseHookFrom(order: readonly number[] | undefined, from: number, method: string, url: string, now: number): boolean {
     const n = order ? order.length : this.compiled.length;
+    const view = {};
     for (let k = from; k < n; k++) {
       const c = this.compiled[order ? order[k] : k];
-      if (!c.rule.enabled || this.spentReason(c.rule, now) || !baseMatches(c, method, url)) continue;
+      if (!c.rule.enabled || this.spentReason(c.rule, now) || !this.ruleMatches(c, method, url, view)) continue;
       if (needsResponseHook(c.rule.action)) return true;
     }
     return false;
@@ -1846,8 +1933,10 @@ export class InterceptProxy extends EventEmitter {
       const t = setTimeout(() => {
         const current = this.compiled.find((c) => c.rule.id === id)?.rule;
         if (!current || current.expiresAt !== expiresAt) return; // replaced meanwhile
-        if (Date.now() >= expiresAt) this.markSpent(id, 'expired');
-        else this.armExpiryTimers(); // beyond the timer range: re-arm
+        if (Date.now() >= expiresAt) {
+          this.markSpent(id, 'expired');
+          this.ws.rulesChanged();
+        } else this.armExpiryTimers(); // beyond the timer range: re-arm
       }, Math.min(Math.max(0, expiresAt - now), MAX_TIMER_MS));
       t.unref?.();
       this.expiryTimers.push(t);
@@ -1923,9 +2012,9 @@ export class InterceptProxy extends EventEmitter {
     // here (the rule isn't spent by it). Otherwise the OPTIONS request is matched like any other.
     const asked = preflightMethod(req.method, headers);
     // CONTRACTS §19.1: gRPC-Web (by content-type; a preflight for one asks for the x-grpc-web header).
-    const web = grpcWebVariant(headers['content-type']);
+    const web = asked ? undefined : grpcWebVariant(headers['content-type']);
+    const askedWeb = !!asked && /(^|,)\s*x-grpc-web\s*(,|$)/i.test(getHeader(headers, 'access-control-request-headers') ?? '');
     if (asked) {
-      const askedWeb = /(^|,)\s*x-grpc-web\s*(,|$)/i.test(getHeader(headers, 'access-control-request-headers') ?? '');
       const pm = this.matchRule(asked, req.url, { count: false, ignoreGraphql: true, grpcWeb: askedWeb });
       const pre = pm.rule;
       const a = pm.action;
@@ -1936,15 +2025,17 @@ export class InterceptProxy extends EventEmitter {
         if (allowedOrigin(headers, o)) flow = { route: 'h1', rule: pre, action: a, preflight: true, ...(a.kind === 'cors' ? { corsPatch: o } : {}) };
       }
     }
+    // CONTRACTS §27.5: a rule about the call's messages neither holds its preflight nor counts it.
+    if (!flow && askedWeb && this.isMessageRule(this.matchRule(req.method, req.url, { count: false, headers }))) flow = this.flowFor(req.url, headers, undefined, undefined);
     if (!flow) {
-      const check = this.check && !asked && !web && this.fromApp(req, headers, meta) ? this.check : undefined;
+      const check = this.check && !asked && !web && this.fromApp(req, headers, meta) && !this.otherApp(this.check, meta) ? this.check : undefined;
       const m = this.matchRule(req.method, req.url, { count: true, headers, ...(web ? { grpcWeb: true } : {}), ...(check ? { check } : {}) });
       if (m.deferred) flow = { route: m.needsResponseHook ? 'h2' : 'h1', deferred: true, ...(m.note ? { note: m.note } : {}), ...(check ? { mayCheck: check } : {}) };
       else if (!m.rule && this.replayStore) {
         // CONTRACTS §12.4: rules first, then the recording.
         const body: BodyKey = !hasRequestBody(headers) ? {} : bodyLimitReason(headers) ? 'unreadable' : 'unknown';
         flow = this.replayFlow(req.method, req.url, headers, body, m.note);
-      } else flow = this.flowFor(req.url, headers, m.rule, m.action, m.note, m.step);
+      } else flow = this.flowFor(req.url, headers, m.rule, m.action, m.note, m.step, web);
       if (m.check) flow.check = true;
     }
     // Map Remote / request-header rewrites change the request itself, before the LAN deny rule (next matcher) and
@@ -1978,36 +2069,34 @@ export class InterceptProxy extends EventEmitter {
       });
     }
 
-    if (web && !flow.preflight) {
-      flow.grpcWeb = web;
-      if (flow.action?.kind === 'mutate') {
-        // Mutate edits JSON bodies: no effect on protobuf frames (CONTRACTS §19.1).
-        const rule = flow.rule;
-        const was = flow;
-        flow = this.flowFor(req.url, headers, rule, undefined, 'Mutate rules edit JSON bodies; this gRPC-Web call was passed through unchanged.');
-        flow.grpcWeb = web;
-        if (was.dest) flow.dest = was.dest;
-        if (meta?.traceId) flow.traceId = meta.traceId;
-        if (send) flow.send = send;
-        if (lanGateOf(socket)) flow.viaLan = true;
-        flow.te = requestInternals(req).timingEvents;
-      }
-    }
+    if (web) flow.grpcWeb = web;
     this.book.flows.set(req.id, flow);
     this.taps.wireTap(req, flow);
-    if (flow.grpcWeb) this.grpcWeb.watchGrpcWeb(req, flow.grpcWeb);
+    if (flow.grpcWeb) this.grpcWeb.watchGrpcWeb(req, flow.grpcWeb, flow.route === 'grpc-web' ? this.hooks.grpcPlan(flow) : undefined);
     return flow;
+  }
+
+  /** The rule is (or its current sequence step is, or passes) about the messages of a gRPC call. */
+  private isMessageRule(m: MatchResult): boolean {
+    const k = m.action?.kind;
+    return !!m.rule && (!k || k === 'breakpoint' || k === 'mutate' || k === 'script');
   }
 
   /**
    * The flow for a chosen rule (or none) and the action it applies (a sequence rule's current step; undefined =
    * pass through): its route, plus the network profile and drop rate.
    */
-  private flowFor(url: string, headers: HeaderBag, rule: Rule | undefined, action: Applied, note?: string, step?: number): Flow {
+  private flowFor(url: string, headers: HeaderBag, rule: Rule | undefined, action: Applied, note?: string, step?: number, web?: GrpcWebVariant): Flow {
     let flow: Flow;
     let dropRate: number | undefined;
     if (!action) {
       flow = rule ? { route: 'plain', rule } : { route: 'plain' };
+    } else if (web && (action.kind === 'breakpoint' || action.kind === 'mutate' || action.kind === 'script')) {
+      // CONTRACTS §27.5: message by message, like a native gRPC call: no body is held, so none is too large for it.
+      flow = { route: 'grpc-web', rule, action };
+      if (action.kind === 'script' && !Object.values(mentionsGrpcHooks(action.code)).some(Boolean)) {
+        flow.note = 'Script: gRPC-Web calls use onGrpcMessage and onGrpcStatus, like gRPC calls; this script has neither, so the call was passed through unchanged.';
+      }
     } else if (action.kind === 'fault') {
       // truncate forwards and cuts the response (streaming route); the others never reach the server.
       flow = { route: action.fault === 'truncate' ? 'plain' : 'h1', rule, action, fault: action.fault, simulated: FAULT_LABELS[action.fault] };
@@ -2361,7 +2450,7 @@ export class InterceptProxy extends EventEmitter {
   /** Does this flow (as decided so far) send the request to a server? */
   private forwards(flow: Flow): boolean {
     if (flow.fault || flow.localError || flow.preflight || flow.refused || flow.replay) return false;
-    if (flow.route !== 'plain' && flow.route !== 'h1' && flow.route !== 'h2') return false;
+    if (flow.route !== 'plain' && flow.route !== 'h1' && flow.route !== 'h2' && flow.route !== 'grpc-web') return false;
     const k = flow.action?.kind;
     return k !== 'mock' && k !== 'block' && k !== 'handler';
   }
@@ -2407,7 +2496,7 @@ export class InterceptProxy extends EventEmitter {
       else delete live.ex.clientCertificate;
     }
     const up = flow?.throttle?.uploadKbps;
-    return { timings: (p) => this.book.addTimings(id, p), ...(up && up > 0 ? { uploadKbps: up } : {}) };
+    return { timings: (p) => this.book.addTimings(id, p), onUpgradeSocket: (s) => this.ws.dialing(s), ...(up && up > 0 ? { uploadKbps: up } : {}) };
   }
 }
 

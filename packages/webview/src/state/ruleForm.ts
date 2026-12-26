@@ -15,6 +15,7 @@ import { type JsonCheck, describeMatcherUrl, headerValue, isJsonContentType, new
 import type { HeaderRow } from './core';
 import { headersToRows, rowsToFlatRecord, rowsToRecord } from './drafts';
 import { isWsPattern } from '../ws';
+import { emptyWsMock, WS_MOCK_URL, type WsMockCheck, wsMockCheck, type WsMockForm, wsMockFromForm, wsMockToForm } from '../wsMock';
 import { type ThrottleFields, checkThrottle, isInt, throttleFieldsOf } from './profile';
 
 /**
@@ -55,6 +56,8 @@ export interface ActionFields {
   grpcGapMs: string;
   grpcHeaders: HeaderRow[];
   grpcTrailers: HeaderRow[];
+  /** CONTRACTS §27.1 (kind 'wsMock'; not a sequence step). */
+  wsMock: WsMockForm;
 }
 
 /** One `sequence` step: an action (or the real server) answering `count` matching requests. */
@@ -119,6 +122,7 @@ export function defaultActionFields(): ActionFields {
     grpcGapMs: '',
     grpcHeaders: [],
     grpcTrailers: [],
+    wsMock: emptyWsMock(),
   };
 }
 
@@ -173,6 +177,8 @@ function fillActionFields<F extends ActionFields>(f: F, a: RuleAction | StepActi
     f.grpcTrailers = headersToRows(a.trailers);
     f.grpcDelayMs = a.delayMs ? String(a.delayMs) : '';
     f.grpcGapMs = a.gapMs ? String(a.gapMs) : '';
+  } else if (a.kind === 'wsMock') {
+    f.wsMock = wsMockToForm(a);
   }
   return f;
 }
@@ -218,7 +224,7 @@ export type RuleFormField =
   | 'url' | 'method' | 'mockStatus' | 'mockDelayMs' | 'blockStatus' | 'mockHeaders'
   | 'latencyMs' | 'kbps' | 'uploadKbps' | 'dropPct' | 'throttle' | 'times' | 'expiresIn' | 'mutate' | 'graphqlOperation' | 'message' | 'cors'
   | 'mockBodyFile' | 'mapTo' | 'rewrite' | 'sequence' | 'count' | 'scriptCode' | 'scriptFile'
-  | 'grpcCode' | 'grpcMessages' | 'grpcDelayMs' | 'grpcGapMs' | 'grpcHeaders' | 'grpcTrailers';
+  | 'grpcCode' | 'grpcMessages' | 'grpcDelayMs' | 'grpcGapMs' | 'grpcHeaders' | 'grpcTrailers' | 'wsMock';
 
 /** Validation of one action's fields (the rule's, or one sequence step's). */
 export interface ActionValidation {
@@ -228,6 +234,8 @@ export interface ActionValidation {
   opErrors?: (string | undefined)[];
   /** kind 'grpcMock': per message entry, what is wrong with it, if anything. */
   grpcErrors?: (string | undefined)[];
+  /** kind 'wsMock': what is wrong at which field. */
+  ws?: WsMockCheck;
 }
 
 export interface RuleFormValidation extends ActionValidation {
@@ -244,6 +252,7 @@ export function validateActionFields(kind: RuleAction['kind'] | StepKind, f: Act
   let json: JsonCheck | undefined;
   let opErrors: (string | undefined)[] | undefined;
   let grpcErrors: (string | undefined)[] | undefined;
+  let ws: WsMockCheck | undefined;
   if (kind === 'cors') {
     const c = corsActionError(f.corsOrigin, f.corsCredentials);
     if (c) errors.cors = c;
@@ -295,8 +304,11 @@ export function validateActionFields(kind: RuleAction['kind'] | StepKind, f: Act
     grpcErrors = f.grpcMessages.map((m) => grpcMessageError(m, f.grpcMessagesMode));
     const first = grpcErrors.findIndex(Boolean);
     if (first >= 0) errors.grpcMessages = `Message ${first + 1}: ${grpcErrors[first]}`;
+  } else if (kind === 'wsMock') {
+    ws = wsMockCheck(f.wsMock);
+    if (!ws.ok) errors.wsMock = ws.all ?? 'Something in the WebSocket mock is not right.'; // said at its field
   }
-  return { errors, json, opErrors, grpcErrors };
+  return { errors, json, opErrors, grpcErrors, ws };
 }
 
 /** Why a grpcMock message entry can't be saved, if it can't (empty entries are skipped). */
@@ -356,8 +368,10 @@ export function validateRuleForm(f: RuleForm): RuleFormValidation {
     const w = scriptMatchError(url);
     if (w) head.url = w;
   }
+  if (f.kind === 'wsMock' && !head.url && !isWsPattern(url)) head.url = `${WS_MOCK_URL}.`;
   if (f.method.trim() && !/^[A-Za-z]+$/.test(f.method.trim())) head.method = 'Letters only, e.g. GET';
-  const op = f.graphqlOperation.trim();
+  // CONTRACTS §27.1: an operation is in the messages of a WebSocket, not in its request; the field isn't shown for a mock of one.
+  const op = f.kind === 'wsMock' ? '' : f.graphqlOperation.trim();
   if (op && !/^[_A-Za-z][_0-9A-Za-z]*$/.test(op)) head.graphqlOperation = 'A GraphQL operation name: letters, digits and _, e.g. getUser';
 
   if (pausesMessages(f) && f.message.length > MAX_MATCH_MESSAGE_CHARS) head.message = `At most ${MAX_MATCH_MESSAGE_CHARS} characters.`;
@@ -390,7 +404,7 @@ export function validateRuleForm(f: RuleForm): RuleFormValidation {
     const ms = Number(exp) * EXPIRY_UNIT_MS[f.expiresUnit];
     if (!/^\d+(\.\d+)?$/.test(exp) || !(ms >= 1000) || ms > MAX_EXPIRY_MS) errors.expiresIn = 'Between 1 second and 24 hours (empty = never)';
   }
-  return { errors, urlHint, json: action.json, opErrors: action.opErrors, stepChecks };
+  return { errors, urlHint, json: action.json, opErrors: action.opErrors, stepChecks, ws: action.ws };
 }
 
 /** Why a mutate row can't be saved, if it can't. */
@@ -477,6 +491,8 @@ export function fieldsToAction(kind: Exclude<RuleAction['kind'], 'sequence'> | S
     case 'handler':
       // CONTRACTS §22.1: host-built only (collection resources); the editor never offers it.
       throw new Error('A stateful mock rule is built by the collection and can\'t be edited here.');
+    case 'wsMock':
+      return wsMockFromForm(f.wsMock);
   }
 }
 
@@ -503,7 +519,7 @@ export function formToRule(f: RuleForm, now = Date.now()): Rule {
   const rule: Rule = { id: f.id, enabled: f.enabled, match: { url: f.url.trim() }, action };
   if (f.name.trim()) rule.name = f.name.trim();
   if (f.method.trim()) rule.match.method = f.method.trim().toUpperCase();
-  if (f.graphqlOperation.trim()) rule.match.graphqlOperation = f.graphqlOperation.trim();
+  if (f.graphqlOperation.trim() && f.kind !== 'wsMock') rule.match.graphqlOperation = f.graphqlOperation.trim();
   if (f.message && pausesMessages(f)) rule.match.message = f.message; // as typed: spaces count
   if (f.times.trim()) rule.times = Number(f.times.trim());
   if (f.keepExpiresAt !== undefined) rule.expiresAt = f.keepExpiresAt;

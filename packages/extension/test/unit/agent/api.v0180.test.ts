@@ -308,8 +308,9 @@ describe('counting errors together says nothing', () => {
       ...s, host, errors,
       real: (id = 'real') => add(x(id, '/me', now() - 100, { birthDate: SECRET, note: SECRET })),
       mock: (guess: string) => add(x('mock', '/me', now() - 100, { birthDate: guess }, { matchedRuleId: 'agent_1', state: 'mocked' })),
-      crash: (message: string, widget?: string) => errors.console('s1', widget
-        ? `══╡ EXCEPTION CAUGHT BY WIDGETS LIBRARY ╞══\nThe following Exception was thrown building ${widget}(dirty):\n${message}\n\n#0      new User.fromJson (${URI}:2:13)\n════════════════════\n`
+      // as Flutter prints it: the class is in the sentence, and taken off the message
+      crash: (message: string, widget?: string, cls = /^\w+Exception(?=: )/.exec(message)?.[0]) => errors.console('s1', widget
+        ? `══╡ EXCEPTION CAUGHT BY WIDGETS LIBRARY ╞══\nThe following ${cls ?? '_Exception'} was thrown building ${widget}(dirty):\n${cls ? message.slice(cls.length + 2) : message}\n\n#0      new User.fromJson (${URI}:2:13)\n════════════════════\n`
         : `[ERROR:flutter/runtime/dart_vm_initializer.cc(40)] Unhandled Exception: ${message}\n#0      new User.fromJson (${URI}:2:13)\n\n`),
       /** Everything an agent can ask, now. */
       ask: async () => {
@@ -459,8 +460,7 @@ describe('not offered to agents (§26.12)', () => {
     await expect(setup([], []).call('get_request', { id: 'file-1:0' })).rejects.toThrow(/file-1:0/);
   });
 
-  it('sending WebSocket messages: no tool, and resend_request refuses a connection', async () => {
-    expect(ALL_TOOLS.filter((t) => /(^|_)(ws|websocket|message)/.test(t))).toEqual([]);
+  it('resend_request refuses a WebSocket connection', async () => {
     const { host, call } = setup([x('ws', '/live', 0, '', { url: 'wss://api.example.com/live', kind: 'websocket' })], []);
     const send = vi.fn();
     const sendWsMessage = vi.fn();
@@ -489,10 +489,6 @@ describe('not offered to agents (§26.12)', () => {
     for (const url of ['wss://api.example.com/live', 'WS://*', ' ws://x/*']) await expect(call('add_breakpoint', { url })).rejects.toThrow(/WebSocket/);
   });
 
-  it('the resilience check: no tool and no word of it', () => {
-    expect(ALL_TOOLS.filter((t) => /fault|resilience|check/.test(t))).toEqual(['check_contract']);
-    expect(JSON.stringify(TOOL_DOCS)).not.toMatch(/resilience/i);
-  });
 });
 
 describe('two files in dist (§26.11)', () => {

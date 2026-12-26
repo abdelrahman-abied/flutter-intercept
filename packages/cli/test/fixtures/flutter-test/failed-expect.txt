@@ -1,0 +1,32 @@
+00:00 +0: loading /work/err_app/integration_test/err_test.dart
+00:00 +0: failed expect
+══╡ EXCEPTION CAUGHT BY FLUTTER TEST FRAMEWORK ╞════════════════════════════════════════════════════
+The following TestFailure was thrown running a test:
+Expected: exactly one matching candidate
+  Actual: _TextWidgetFinder:<Found 0 widgets with text "nothing": []>
+   Which: means none were found but one was expected
+
+When the exception was thrown, this was the stack:
+#4      main.<anonymous closure> (file:///work/err_app/integration_test/err_test.dart:29:5)
+<asynchronous suspension>
+#5      testWidgets.<anonymous closure>.<anonymous closure> (package:flutter_test/src/widget_tester.dart:192:15)
+<asynchronous suspension>
+#6      TestWidgetsFlutterBinding._runTestBody (package:flutter_test/src/binding.dart:1968:5)
+<asynchronous suspension>
+<asynchronous suspension>
+(elided one frame from package:stack_trace)
+
+This was caught by the test expectation on the following line:
+  file:///work/err_app/integration_test/err_test.dart line 29
+The test description was:
+  failed expect
+════════════════════════════════════════════════════════════════════════════════════════════════════
+00:00 +0 -1: failed expect [E]
+  Test failed. See exception logs above.
+  The test description was: failed expect
+  
+00:00 +0 -1: (tearDownAll)
+00:00 +0 -1: Some tests failed.
+
+Failing tests:
+  /work/err_app/integration_test/err_test.dart: failed expect

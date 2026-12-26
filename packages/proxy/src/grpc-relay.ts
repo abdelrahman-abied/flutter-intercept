@@ -8,7 +8,7 @@ import { randomUUID } from 'crypto';
 import * as net from 'net';
 import * as tls from 'tls';
 import type { OngoingRequest } from 'mockttp';
-import { type HeaderBag } from './body';
+import { getHeader, type HeaderBag } from './body';
 import { mapRemoteUrl } from './rules';
 import { viaUpstreamProxy } from './tunnel';
 import { PacedStream } from './pace';
@@ -30,7 +30,9 @@ import {
   parseGrpcTimeout,
   recordedHeaders,
 } from './grpc';
+import { APP_CLOSED_TEXT, deadlinePassed, PAUSED_SUFFIX } from './grpc-hooks';
 import { GrpcSessionPool } from './grpc-upstream';
+import { grpcWebPath, grpcWebVariant } from './grpc-web';
 import {
   GRPC_SEND_DEADLINE_MS,
   GRPC_SEND_MAX_BYTES,
@@ -43,9 +45,8 @@ import { getTap } from './taps';
 import { findOnSocketChain, LanGate, lanGateOf, lanTargetDenial, SsrfError, SSRF_MARKER } from './lan';
 import { describeProfile } from './network';
 import { elapsed } from './timing';
-import { mentionsGrpcHooks } from './script';
 import type { Frame, GrpcInfo, Rule, SendRequest } from './types';
-import type { Applied, Route, SendMeta, Flow, GrpcCall, SilentInfo } from './flow-types';
+import type { Applied, Route, SendMeta, Flow, GrpcCall, GrpcHookCall, SilentInfo } from './flow-types';
 import { SILENT_INFO } from './flow-types';
 import {
   SEND_HEADER,
@@ -75,14 +76,19 @@ export class GrpcRelay {
    * network profile, replay, Map Remote and the LAN guard all apply, and the call is recorded with `initiator` /
    * `resentFrom`. Messages go uncompressed, then a half-close. A resend of a LAN client's call runs with that client's
    * LAN guards (LAN mode must be on); one whose original record is gone is refused. Resolves once recorded.
+   * CONTRACTS §27.5: a gRPC-Web call (its content type, or the original's) the same way, in gRPC-Web's framing: it leaves
+   * the tunnel as the HTTP request it is, so a server that speaks only gRPC-Web gets one.
    */
   async sendGrpc(r: SendRequest, method: string, u: URL, headers: HeaderBag): Promise<{ id: string }> {
     const g = r.grpc as { messages?: unknown; messagesJson?: unknown };
     if (!g || typeof g !== 'object') throw new Error('grpc must be {messages}');
     if (g.messagesJson !== undefined) throw new Error('grpc.messagesJson must be encoded by the host (schema) into messages before send()');
     if (method !== 'POST') throw new Error('A gRPC call is sent with POST');
-    const { method: rpc } = parseGrpcPath(u.pathname);
-    if (!rpc || u.search) throw new Error(`Not a gRPC method URL (/package.Service/Method): ${u.pathname}`);
+    const orig = r.resentFrom !== undefined ? this.px.book.store.get(r.resentFrom) : undefined;
+    const webType = [getHeader(headers, 'content-type'), orig && getHeader(orig.requestHeaders, 'content-type')].find((t) => grpcWebVariant(t));
+    const web = grpcWebVariant(webType);
+    const { method: rpc } = parseGrpcPath(web ? grpcWebPath(u.pathname) : u.pathname);
+    if (!rpc || (u.search && !web)) throw new Error(`Not a gRPC method URL (/package.Service/Method): ${u.pathname}`);
     if (!Array.isArray(g.messages)) throw new Error('grpc.messages must be a list of base64 messages');
     if (g.messages.length > GRPC_SEND_MAX_MESSAGES) throw new Error(`At most ${GRPC_SEND_MAX_MESSAGES} messages per call`);
     if (!this.px.grpcCheck.ok || !this.px.rawServer) throw new Error(`gRPC calls can't be sent: ${this.px.grpcCheck.problem ?? 'the proxy is not running'}`);
@@ -99,7 +105,6 @@ export class GrpcRelay {
     // A resend of a LAN client's call: only targets the LAN guard allows (CONTRACTS §18.5 / §18.6).
     let fromLan = false;
     if (r.resentFrom !== undefined) {
-      const orig = this.px.book.store.get(r.resentFrom);
       if (!orig) throw new Error('The original call is no longer recorded, so it can\'t be resent (its LAN origin is unknown)');
       fromLan = orig.viaLan === true;
     }
@@ -112,12 +117,16 @@ export class GrpcRelay {
     const meta: Record<string, string | string[]> = {};
     for (const [k, v] of Object.entries(headers)) {
       const lk = k.toLowerCase();
-      if (v === undefined || lk.startsWith(':') || GRPC_SEND_DROPPED.has(lk)) continue;
+      if (v === undefined || lk.startsWith(':') || GRPC_SEND_DROPPED.has(lk) || (web && lk === 'content-encoding')) continue;
       meta[lk] = v;
     }
     const given = parseGrpcTimeout(meta['grpc-timeout']);
     const deadlineMs = Math.min(given ?? GRPC_SEND_DEADLINE_MS, GRPC_SEND_MAX_DEADLINE_MS);
     meta['grpc-timeout'] = given !== undefined && given <= GRPC_SEND_MAX_DEADLINE_MS ? String(meta['grpc-timeout']) : given === undefined ? '60S' : '1H';
+    const frames = messages.map((m) => frameMessage(m));
+    const webBody = web && Buffer.concat(frames);
+    const body = web === 'text' ? [Buffer.from(webBody!.toString('base64'), 'latin1')] : webBody ? [webBody] : frames;
+    Object.assign(meta, web ? { 'content-type': webType, 'x-grpc-web': '1', 'content-length': String(body[0].length) } : { 'content-type': 'application/grpc', te: 'trailers' });
     const tlsTarget = u.protocol === 'https:';
     const target = `${u.hostname.includes(':') ? `[${u.hostname.replace(/^\[|\]$/g, '')}]` : u.hostname}:${Number(u.port) || (tlsTarget ? 443 : 80)}`;
     const nonce = randomUUID();
@@ -170,10 +179,8 @@ export class GrpcRelay {
         const call = s.request({
           ...meta,
           ':method': 'POST',
-          ':path': u.pathname,
+          ':path': `${u.pathname}${u.search}`,
           ':authority': u.host,
-          'content-type': 'application/grpc',
-          te: 'trailers',
           [SEND_HEADER]: nonce,
         });
         call.on('error', () => undefined);
@@ -187,7 +194,7 @@ export class GrpcRelay {
         }, deadlineMs);
         cancel.unref?.();
         call.once('close', () => clearTimeout(cancel));
-        for (const m of messages) call.write(frameMessage(m));
+        for (const b of body) call.write(b);
         call.end();
       });
     });
@@ -376,7 +383,7 @@ export class GrpcRelay {
     };
     ex.grpc = info;
     this.px.book.track(ex, flow);
-    const call: GrpcCall = { ex, info, flow, req, stream, isLive: () => this.px.book.live.get(ex.id)?.ex === ex };
+    const call: GrpcCall = { ex, info, flow, path, req, stream, isLive: () => this.px.book.live.get(ex.id)?.ex === ex, abort: () => this.grpcAbort(call) };
     stream.on('error', () => undefined);
     const closed = new Promise<void>((resolve) => {
       if (stream.closed || stream.destroyed) return resolve();
@@ -448,7 +455,7 @@ export class GrpcRelay {
     return this.grpcRecording(call, 'send', onFrame);
   }
 
-  grpcRecording(call: GrpcCall, dir: Frame['dir'], onFrame?: (f: Frame) => void): { parser: GrpcMessageParser; rec: GrpcFrameRecorder } {
+  grpcRecording(call: GrpcHookCall, dir: Frame['dir'], onFrame?: (f: Frame) => void): { parser: GrpcMessageParser; rec: GrpcFrameRecorder } {
     const { info } = call;
     const rec = new GrpcFrameRecorder(
       dir,
@@ -484,17 +491,13 @@ export class GrpcRelay {
     const paused = this.px.paused.get(ex.id);
     if (!call.isLive() || (call.localReset && !paused)) return;
     const code = stream.rstCode;
-    const deadline = call.info.deadlineMs;
-    const elapsedMs = Date.now() - ex.startedAt;
     ex.error =
       code === http2.constants.NGHTTP2_CANCEL
-        ? deadline !== undefined && elapsedMs >= deadline - 50
-          ? `The app cancelled the call when its deadline (${deadline} ms) passed.`
-          : 'The app cancelled the call (RST_STREAM CANCEL).'
+        ? (deadlinePassed(ex) ?? 'The app cancelled the call (RST_STREAM CANCEL).')
         : code
           ? `The app reset the stream (${h2CodeName(code)}).`
-          : 'The app closed the connection before the call ended.';
-    if (paused) ex.error = `${ex.error} (it was paused at a breakpoint)`;
+          : APP_CLOSED_TEXT;
+    if (paused) ex.error += PAUSED_SUFFIX;
     delete ex.grpcPause;
     this.px.book.finish(ex, 'aborted');
     paused?.settle({ kind: 'gone' });
@@ -529,7 +532,7 @@ export class GrpcRelay {
   // ---------------------------------------------------------------- gRPC breakpoints and mutate (CONTRACTS §17.1–17.3)
 
   /** A non-error note on the exchange (shown with it), once per text. */
-  grpcNote(call: GrpcCall, text: string): void {
+  grpcNote(call: GrpcHookCall, text: string): void {
     this.px.book.addNote(call.ex, text);
   }
 
@@ -662,16 +665,10 @@ export class GrpcRelay {
 
     // app → (record / hooks) → (upload pacing) → server; pipes carry HTTP/2 flow control both ways. Without a
     // breakpoint / mutate hook for a direction its link is the 0.10 observer (no per-message copies).
-    const a = flow.action;
-    const phase = a?.kind === 'breakpoint' ? a.phase : undefined;
-    call.statusPause = phase === 'response' || phase === 'both';
-    // CONTRACTS §18.2: a script's gRPC hooks (the hook path only when the code defines them).
-    const scriptHooks = a?.kind === 'script' ? mentionsGrpcHooks(a.code) : { message: false, status: false };
-    call.scriptStatus = scriptHooks.status;
-    const hookSend = phase === 'request' || phase === 'both' || scriptHooks.message;
-    const hookReceive = call.statusPause || a?.kind === 'mutate' || scriptHooks.message;
+    const plan = this.px.hooks.grpcPlan(flow);
+    call.statusHook = plan.status;
     const sendRec = this.grpcRecording(call, 'send');
-    let upSrc: Readable = req.pipe(hookSend ? this.px.hooks.grpcTransform(call, 'send', sendRec) : new Observer((c) => sendRec.parser.push(c)));
+    let upSrc: Readable = req.pipe(plan.send ? this.px.hooks.grpcTransform(call, 'send', sendRec) : new Observer((c) => sendRec.parser.push(c)));
     const upload = flow.throttle?.uploadKbps;
     if (upload && upload > 0) upSrc = upSrc.pipe(new PacedStream({ kbps: upload }));
     upSrc.pipe(up);
@@ -704,17 +701,15 @@ export class GrpcRelay {
         if (code !== undefined) info.statusCode = code;
         const msg = decodeGrpcMessage(h['grpc-message']);
         if (msg !== undefined) info.statusMessage = msg;
-        const statusHook = call.statusPause || call.scriptStatus;
-        if (!statusHook) call.localReset = true; // held: the app may still cancel meanwhile (REVIEW-11 #5)
+        if (!call.statusHook) call.localReset = true; // held: the app may still cancel meanwhile (REVIEW-11 #5)
         this.px.book.addTimings(ex.id, { receiveMs: 0 });
         void (async () => {
           let out = fwd;
-          if (statusHook) {
+          if (call.statusHook) {
             // CONTRACTS §17.2 / §18.2: a trailers-only answer is held / scripted as the end of the call too.
-            const edited = call.statusPause ? await this.px.hooks.grpcStatusBreakpoint(call, resHeaders) : await this.px.hooks.grpcStatusScript(call, resHeaders);
-            if (!edited) return;
-            out = { ':status': status, ...resHeaders, ...edited.headers };
-            for (const k of edited.removed) delete out[k];
+            const end = await this.px.hooks.grpcEnd(call, resHeaders);
+            if (!end) return;
+            out = { ':status': status, ...end.trailers };
             ex.responseHeaders = recordedHeaders(out as HeaderBag);
           }
           if (!call.isLive() || stream.closed || stream.destroyed) return;
@@ -766,7 +761,7 @@ export class GrpcRelay {
         });
         return;
       }
-      let tail: Readable = up.pipe(hookReceive ? this.px.hooks.grpcTransform(call, 'receive', recvRec) : new Observer((c) => resParser.push(c)));
+      let tail: Readable = up.pipe(plan.receive ? this.px.hooks.grpcTransform(call, 'receive', recvRec) : new Observer((c) => resParser.push(c)));
       const kbps = flow.throttle?.kbps;
       if (kbps && kbps > 0) tail = tail.pipe(new PacedStream({ kbps }));
       call.respTail = tail;
@@ -794,14 +789,12 @@ export class GrpcRelay {
       call.upTrailers = next as http2.IncomingHttpHeaders;
       ex.responseTrailers = recordedHeaders(next);
     }
-    if (call.upTrailers && (call.statusPause || call.scriptStatus)) {
+    if (call.upTrailers && call.statusHook) {
       // CONTRACTS §17.2 / §18.2: the end of the call is held / scripted after the last response message.
-      const edited = call.statusPause ? await this.px.hooks.grpcStatusBreakpoint(call, call.upTrailers as HeaderBag) : await this.px.hooks.grpcStatusScript(call, call.upTrailers as HeaderBag);
-      if (!edited) return;
-      const next: Record<string, string | string[]> = { ...forwardableHeaders(call.upTrailers as HeaderBag), ...edited.headers };
-      for (const k of edited.removed) delete next[k];
-      call.upTrailers = next as http2.IncomingHttpHeaders;
-      ex.responseTrailers = recordedHeaders(next);
+      const end = await this.px.hooks.grpcEnd(call, forwardableHeaders(call.upTrailers as HeaderBag));
+      if (!end) return;
+      call.upTrailers = end.trailers as http2.IncomingHttpHeaders;
+      ex.responseTrailers = recordedHeaders(end.trailers);
     }
     const t: http2.OutgoingHttpHeaders = call.upTrailers ? forwardableHeaders(call.upTrailers as HeaderBag) : (call.failTrailers ?? {});
     call.localReset = true;

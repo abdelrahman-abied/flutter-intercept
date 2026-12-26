@@ -9,7 +9,7 @@ and the traffic shows up.
 - Works with **Dio**, **package:http** and plain **`HttpClient`**, which covers anything built on `dart:io`.
 - **gRPC** calls from grpc-dart are intercepted too, each message decoded with your app's own generated code (or
   your `.proto` files). Pause, edit, mock, rewrite, script, reroute, resend, record and replay them like HTTP
-  requests, or copy one as a `grpcurl` command. gRPC-Web calls from Flutter Web are shown as gRPC calls too.
+  requests, or copy one as a `grpcurl` command. gRPC-Web calls from Flutter Web work the same way.
 - HTTPS works too, and you don't install a certificate on the device, simulator or Mac.
 - Your app's code is never changed. Nothing is added to `pubspec.yaml`, and `flutter build` / CI never see the
   tool.
@@ -39,6 +39,8 @@ and the traffic shows up.
 - **Issues** counts requests your app could avoid: the same request sent again, and one request per item of a list
   (N+1), with the line of code that sends them ([details](#find-duplicate-requests-and-n1)).
 - Each request shows the **screen** that was open when the app sent it, and a line marks where the app was restarted.
+- **Several apps at once**: with two or more running, each has a button that shows only its requests
+  ([details](#tell-several-running-apps-apart)).
 
 **App errors: which response broke the app?**
 - **App errors** lists the errors your app didn't catch, each with the request that caused it and the reason, for example
@@ -50,7 +52,7 @@ and the traffic shows up.
 
 **Mock from a collection — no test server needed**
 - Point Flutter Intercept at your team's Postman collection (v2.0 / v2.1), OpenAPI 3 or Swagger 2.0 document (JSON or
-  YAML), Insomnia export (v4 JSON / v5 YAML) or Bruno folder (`bruno.json`): every request in it is answered from its
+  YAML), Insomnia export (v4 JSON / v5 YAML) or Bruno collection (`bruno.json` or `opencollection.yml`): every request in it is answered from its
   saved examples, while the app keeps calling its real URLs. OpenAPI and Swagger operations without an example get a
   body generated from the schema.
 - Pick which example answers (an error case, for instance), or let examples with different saved request bodies match
@@ -117,6 +119,8 @@ and the traffic shows up.
   tab. Block and fault rules work on sockets.
 - **Send a message…** on an open WebSocket, or pause, change and drop its messages with a breakpoint
   ([details](#send-pause-and-edit-websocket-messages)).
+- **WebSocket mock**: answer a socket without its server, with messages at the start, replies and repeated messages, written
+  by hand or made from a recorded connection ([details](#answer-a-websocket-without-its-server)).
 - GraphQL requests show their operation name; filter with `op:getUser` and match rules to one operation.
 
 **gRPC**
@@ -137,7 +141,7 @@ and the traffic shows up.
   resend** send it again with its recorded or edited messages. **More rules…** on a call starts any of these rules for
   its method.
 - **gRPC-Web** calls from Flutter Web (`GrpcWebClientChannel`) are shown as gRPC calls, with their messages, status
-  and trailers; gRPC mock and block rules answer them in gRPC-Web format.
+  and trailers. Mock, pause, edit, script and resend them like any gRPC call.
 - **Copy as grpcurl** turns a gRPC call into a `grpcurl` command that calls the real server.
 - gRPC over TLS is listed as an undecrypted connection, unless your app trusts Flutter Intercept's CA in debug builds
   and you list the host in `flutterIntercept.grpc.decryptHosts`. On an **iOS simulator**, the opt-in
@@ -346,6 +350,8 @@ Cursor, Windsurf, and any client that speaks MCP (Model Context Protocol).
 | Check traffic with pass/fail expectations (status, count, order, JSON paths, duration) | `assert_traffic` |
 | Change fields in real JSON responses and gRPC response messages (null, remove, set) | `add_mutation` |
 | Read WebSocket messages and SSE events | `get_frames` |
+| Answer a WebSocket without its server, or send a message on an open one | `add_ws_mock`, `send_ws_message` |
+| Give the app bad answers on purpose and see which ones end in an app error | `run_resilience_check`, `get_resilience_check` |
 | Add CORS headers to a real API while developing (Flutter Web) | `add_cors_rule` |
 | Save, list, replay or compare traffic recordings | `save_recording`, `list_recordings`, `replay_recording`, `diff_recordings` |
 | Answer successive requests differently (fail twice, then succeed) | `add_sequence` |
@@ -379,7 +385,7 @@ end of the call. `add_mutation` changes fields in gRPC response messages, and th
 `resend_request` sends a gRPC call again with its recorded messages, or with `grpc: {messagesJson | messages}`;
 `add_rewrite` changes gRPC metadata and, with `response.setTrailers` / `removeTrailers`, the trailers; and
 `add_map_remote` sends gRPC calls to a local server too. gRPC-Web calls from Flutter Web are gRPC calls with
-`grpc.web` set (`"binary"` or `"text"`); `add_grpc_mock` and `add_block` answer them, `resend_request` refuses them.
+`grpc.web` set (`"binary"` or `"text"`); the same tools work on them.
 Informational lines from the proxy (a rule that didn't apply, a message too large to pause) are in `notes`; `error`
 is only set for real failures.
 
@@ -500,95 +506,101 @@ endpoints.
 21. [Read a token (JWT)](#read-a-token-jwt)
 22. [Compare two requests](#compare-two-requests)
 23. [Find duplicate requests and N+1](#find-duplicate-requests-and-n1)
+24. [Find the response that broke the app](#find-the-response-that-broke-the-app)
+25. [Check how the app takes bad answers](#check-how-the-app-takes-bad-answers)
 
 **Bad networks**
 
-24. [Simulate a slow, flaky or offline network](#simulate-a-slow-flaky-or-offline-network)
-25. [Slow down or break a single endpoint](#slow-down-or-break-a-single-endpoint)
+26. [Simulate a slow, flaky or offline network](#simulate-a-slow-flaky-or-offline-network)
+27. [Slow down or break a single endpoint](#slow-down-or-break-a-single-endpoint)
 
 **Your models vs the real API**
 
-26. [Check responses against your models](#check-responses-against-your-models)
-27. [Break a field on purpose](#break-a-field-on-purpose)
-28. [Generate a Dart model from traffic](#generate-a-dart-model-from-traffic)
-29. [Generate a fixture test](#generate-a-fixture-test)
+28. [Check responses against your models](#check-responses-against-your-models)
+29. [Break a field on purpose](#break-a-field-on-purpose)
+30. [Generate a Dart model from traffic](#generate-a-dart-model-from-traffic)
+31. [Generate a fixture test](#generate-a-fixture-test)
 
 **Web, sockets and GraphQL**
 
-30. [Run a Flutter Web app in Chrome](#run-a-flutter-web-app-in-chrome)
-31. [Get past CORS errors while you develop](#get-past-cors-errors-while-you-develop)
-32. [Watch WebSocket messages and SSE events](#watch-websocket-messages-and-sse-events)
-33. [Work with GraphQL operations](#work-with-graphql-operations)
-34. [See requests from native clients and background isolates](#see-requests-from-native-clients-and-background-isolates)
+32. [Run a Flutter Web app in Chrome](#run-a-flutter-web-app-in-chrome)
+33. [Get past CORS errors while you develop](#get-past-cors-errors-while-you-develop)
+34. [Watch WebSocket messages and SSE events](#watch-websocket-messages-and-sse-events)
+35. [Send, pause and edit WebSocket messages](#send-pause-and-edit-websocket-messages)
+36. [Answer a WebSocket without its server](#answer-a-websocket-without-its-server)
+37. [Work with GraphQL operations](#work-with-graphql-operations)
+38. [See requests from native clients and background isolates](#see-requests-from-native-clients-and-background-isolates)
 
 **Team rules and scenarios**
 
-35. [Share rules with your team](#share-rules-with-your-team)
-36. [Approve rules that came from the repo](#approve-rules-that-came-from-the-repo)
-37. [Keep a mock body in a file](#keep-a-mock-body-in-a-file)
-38. [Answer successive requests differently](#answer-successive-requests-differently)
-39. [Test token refresh with Expire token](#test-token-refresh-with-expire-token)
+39. [Share rules with your team](#share-rules-with-your-team)
+40. [Approve rules that came from the repo](#approve-rules-that-came-from-the-repo)
+41. [Keep a mock body in a file](#keep-a-mock-body-in-a-file)
+42. [Answer successive requests differently](#answer-successive-requests-differently)
+43. [Test token refresh with Expire token](#test-token-refresh-with-expire-token)
 
 **Record, replay and reroute**
 
-40. [Record traffic and replay it](#record-traffic-and-replay-it)
-41. [Compare two recordings](#compare-two-recordings)
-42. [Send requests to another server](#send-requests-to-another-server)
-43. [Change headers, status or body text](#change-headers-status-or-body-text)
-44. [Chain to Charles, Burp or a corporate proxy](#chain-to-charles-burp-or-a-corporate-proxy)
+44. [Record traffic and replay it](#record-traffic-and-replay-it)
+45. [Compare two recordings](#compare-two-recordings)
+46. [Send requests to another server](#send-requests-to-another-server)
+47. [Change headers, status or body text](#change-headers-status-or-body-text)
+48. [Chain to Charles, Burp or a corporate proxy](#chain-to-charles-burp-or-a-corporate-proxy)
 
 **Timing, scripts, exports and CI**
 
-45. [Open the traffic view in its own window](#open-the-traffic-view-in-its-own-window)
-46. [See where a request's time went](#see-where-a-requests-time-went)
-47. [Change requests and responses with a script](#change-requests-and-responses-with-a-script)
-48. [Export traffic as OpenAPI or Postman](#export-traffic-as-openapi-or-postman)
-49. [Get notified when requests fail](#get-notified-when-requests-fail)
-50. [Run integration tests through Flutter Intercept in CI](#run-integration-tests-through-flutter-intercept-in-ci)
+49. [Open the traffic view in its own window](#open-the-traffic-view-in-its-own-window)
+50. [See where a request's time went](#see-where-a-requests-time-went)
+51. [Tell several running apps apart](#tell-several-running-apps-apart)
+52. [Open a HAR file](#open-a-har-file)
+53. [Change requests and responses with a script](#change-requests-and-responses-with-a-script)
+54. [Export traffic as OpenAPI or Postman](#export-traffic-as-openapi-or-postman)
+55. [Get notified when requests fail](#get-notified-when-requests-fail)
+56. [Run integration tests through Flutter Intercept in CI](#run-integration-tests-through-flutter-intercept-in-ci)
 
 **Pinned hosts, certificates and native clients**
 
-51. [Let pinned hosts through without decryption](#let-pinned-hosts-through-without-decryption)
-52. [Apps with their own certificate (mTLS)](#apps-with-their-own-certificate-mtls)
-53. [Route native clients on an Android emulator](#route-native-clients-on-an-android-emulator)
-54. [Find requests that bypass the proxy](#find-requests-that-bypass-the-proxy)
+57. [Let pinned hosts through without decryption](#let-pinned-hosts-through-without-decryption)
+58. [Apps with their own certificate (mTLS)](#apps-with-their-own-certificate-mtls)
+59. [Route native clients on an Android emulator](#route-native-clients-on-an-android-emulator)
+60. [Find requests that bypass the proxy](#find-requests-that-bypass-the-proxy)
 
 **gRPC**
 
-55. [See gRPC calls and their messages](#see-grpc-calls-and-their-messages)
-56. [Mock a gRPC call](#mock-a-grpc-call)
-57. [Pause and edit gRPC messages](#pause-and-edit-grpc-messages)
-58. [Change fields in gRPC responses](#change-fields-in-grpc-responses)
-59. [Record, replay and compare gRPC calls](#record-replay-and-compare-grpc-calls)
-60. [Read gRPC messages with .proto files](#read-grpc-messages-with-proto-files)
-61. [Fail, slow down or block gRPC calls](#fail-slow-down-or-block-grpc-calls)
-62. [See inside gRPC over TLS](#see-inside-grpc-over-tls)
-63. [Change gRPC metadata and trailers](#change-grpc-metadata-and-trailers)
-64. [Change gRPC calls with a script](#change-grpc-calls-with-a-script)
-65. [Send gRPC calls to another server](#send-grpc-calls-to-another-server)
-66. [Resend a gRPC call, or edit it and resend](#resend-a-grpc-call-or-edit-it-and-resend)
-67. [See gRPC-Web calls from Flutter Web](#see-grpc-web-calls-from-flutter-web)
-68. [Copy a gRPC call as grpcurl](#copy-a-grpc-call-as-grpcurl)
-69. [See TLS gRPC on the iOS simulator](#see-tls-grpc-on-the-ios-simulator)
+61. [See gRPC calls and their messages](#see-grpc-calls-and-their-messages)
+62. [Mock a gRPC call](#mock-a-grpc-call)
+63. [Pause and edit gRPC messages](#pause-and-edit-grpc-messages)
+64. [Change fields in gRPC responses](#change-fields-in-grpc-responses)
+65. [Record, replay and compare gRPC calls](#record-replay-and-compare-grpc-calls)
+66. [Read gRPC messages with .proto files](#read-grpc-messages-with-proto-files)
+67. [Fail, slow down or block gRPC calls](#fail-slow-down-or-block-grpc-calls)
+68. [See inside gRPC over TLS](#see-inside-grpc-over-tls)
+69. [Change gRPC metadata and trailers](#change-grpc-metadata-and-trailers)
+70. [Change gRPC calls with a script](#change-grpc-calls-with-a-script)
+71. [Send gRPC calls to another server](#send-grpc-calls-to-another-server)
+72. [Resend a gRPC call, or edit it and resend](#resend-a-grpc-call-or-edit-it-and-resend)
+73. [See gRPC-Web calls from Flutter Web](#see-grpc-web-calls-from-flutter-web)
+74. [Copy a gRPC call as grpcurl](#copy-a-grpc-call-as-grpcurl)
+75. [See TLS gRPC on the iOS simulator](#see-tls-grpc-on-the-ios-simulator)
 
 **Devices**
 
-70. [Run on an Android emulator or phone](#run-on-an-android-emulator-or-phone)
-71. [Run on the iOS simulator or macOS](#run-on-the-ios-simulator-or-macos)
-72. [Run on a physical iPhone](#run-on-a-physical-iphone)
-73. [Call a server on your Mac from the app](#call-a-server-on-your-mac-from-the-app)
+76. [Run on an Android emulator or phone](#run-on-an-android-emulator-or-phone)
+77. [Run on the iOS simulator or macOS](#run-on-the-ios-simulator-or-macos)
+78. [Run on a physical iPhone](#run-on-a-physical-iphone)
+79. [Call a server on your Mac from the app](#call-a-server-on-your-mac-from-the-app)
 
 **AI agents**
 
-74. [Connect an AI agent](#connect-an-ai-agent)
-75. [Teach your agent the workflow and give it tasks](#teach-your-agent-the-workflow-and-give-it-tasks)
-76. [Control what agents can see and do](#control-what-agents-can-see-and-do)
-77. [Let agents check models and verify changes](#let-agents-check-models-and-verify-changes)
-78. [Let agents read sockets, GraphQL and CORS](#let-agents-read-sockets-graphql-and-cors)
-79. [Let agents record, replay and run scenarios](#let-agents-record-replay-and-run-scenarios)
-80. [Let agents export, time and take screenshots](#let-agents-export-time-and-take-screenshots)
-81. [Let agents work with gRPC calls](#let-agents-work-with-grpc-calls)
-82. [Let agents mock from a collection](#let-agents-mock-from-a-collection)
+80. [Connect an AI agent](#connect-an-ai-agent)
+81. [Teach your agent the workflow and give it tasks](#teach-your-agent-the-workflow-and-give-it-tasks)
+82. [Control what agents can see and do](#control-what-agents-can-see-and-do)
+83. [Let agents check models and verify changes](#let-agents-check-models-and-verify-changes)
+84. [Let agents read sockets, GraphQL and CORS](#let-agents-read-sockets-graphql-and-cors)
+85. [Let agents record, replay and run scenarios](#let-agents-record-replay-and-run-scenarios)
+86. [Let agents export, time and take screenshots](#let-agents-export-time-and-take-screenshots)
+87. [Let agents work with gRPC calls](#let-agents-work-with-grpc-calls)
+88. [Let agents mock from a collection](#let-agents-mock-from-a-collection)
 
 ### Run your app with interception
 
@@ -631,7 +643,8 @@ You'll narrow a busy list down to the requests you care about.
    - `m:POST` (method), `s:404`, `s:4xx` or `s:error` (status);
    - `t:json` (also `html`, `image`, `text`, `xml`, `binary`, `grpc`, `other`);
    - `body:token` or `body:"a phrase"`, `h:authorization` or `h:name=value`;
-   - `state:paused` (also `mocked`, `blocked`, `error`, `simulated`, `resent`), `src:login_page.dart`, `screen:/cart`;
+   - `state:paused` (also `mocked`, `blocked`, `error`, `simulated`, `resent`), `src:login_page.dart`, `screen:/cart`,
+     `app:shop` or `app:"Pixel 9"` (with several apps at once);
    - `contract:error` (also `warning`, `ok`, `unchecked`): the [model check](#check-responses-against-your-models);
    - `kind:ws` (also `sse`, `http`, `tunnel`, `grpc`), `op:getUser` (GraphQL), `cors:problem` (also `ok`,
      `preflight`, `patched`), `captured:native`, `browser:internal` (or `app`);
@@ -686,7 +699,7 @@ You'll create, edit and delete items in your app and see the collection remember
 `GET` includes it, and each request detail reads `Answered by collection "…" · created todos 3`.
 
 **Tip:** picking a specific example under **Requests** (such as a `404` or `500`) still wins over remembered data until
-you click **Reset**. Under **Data**, you can untick **remembers** for one resource or fix its **id field** (for you
+you click **Reset**. `PATCH` takes a JSON object or a JSON Patch (`application/json-patch+json`). Under **Data**, you can untick **remembers** for one resource or fix its **id field** (for you
 only until **Save for the team**). Remembered data lives in memory and resets when the proxy stops.
 
 ### Save and share a data scenario
@@ -799,7 +812,8 @@ You'll mock your app from a Swagger 2.0 file, an Insomnia export or a Bruno fold
    project.
 2. Open the **Collections** tab and click **Mock from a collection…** (or run **Flutter Intercept: Mock from a
    Collection…**).
-3. Choose the Swagger or Insomnia file, or choose `bruno.json` inside the Bruno folder.
+3. Choose the Swagger or Insomnia file. For Bruno choose `bruno.json` or `opencollection.yml` inside its folder, or the
+   YAML file of a collection exported as one file.
 4. If an Insomnia or Bruno collection defines environments, pick the environment that holds your server URLs when
    prompted (only its URL variables are used; values aren't shown).
 
@@ -808,8 +822,8 @@ answered from saved examples (or schema-generated bodies for Swagger 2.0), and R
 sends.
 
 **Tip:** Swagger 2.0 files, Insomnia files and Bruno folders must already be inside the project (they aren't copied in
-from outside). Bruno scripts, tests, secret variables (`vars:secret`) and `.env` files are never read, and edits inside
-the Bruno folder reload automatically. Insomnia Nunjucks tags (`{% ... %}`) are never evaluated.
+from outside). Bruno scripts, tests, secret variables (`vars:secret`, `secret: true`) and `.env` files are never read, and edits
+inside the Bruno folder reload automatically. Insomnia Nunjucks tags (`{% ... %}`) are never evaluated.
 
 ### Pause and edit a request or response
 
@@ -1009,9 +1023,8 @@ You'll go from a red screen to the answer that caused it.
 ![App errors: each error with the line of code and the request that caused it, and why](media/screenshots/app-errors-dark.png)
 
 **Tip:** "possibly related" means the evidence is weak, and an error without a request has nothing to do with your traffic as
-far as we can tell. Errors your app catches itself aren't listed. **Hide** the ones you know. With several apps running, an
-error can point to a request of the other one. When you debug, the IDE may stop the app at the error first: it's listed
-once you press **Continue**.
+far as we can tell. Errors your app catches itself aren't listed. **Hide** the ones you know. When you debug, the IDE may stop
+the app at the error first: it's listed once you press **Continue**.
 
 ### Check how the app takes bad answers
 
@@ -1021,7 +1034,7 @@ You'll find out which screens can't handle an error before your users do.
 2. Choose the endpoints and the bad answers: **500 error**, **401 unauthorized**, **Timeout**, **Offline**, **Empty answer** or
    **Null fields**.
 3. Click **Start** and go on using the app. Each test runs the next time the app asks for that endpoint. For requests the app
-   sends when it starts, turn on **Restart the app between tests** (VS Code only).
+   sends when it starts, turn on **Restart the app between tests** (debug mode).
 4. Open a cell of the result to see the request or the app error.
 
 **You should see:** a table that says for each endpoint and bad answer whether the app was ok or ended in an error.
@@ -1032,8 +1045,8 @@ You'll find out which screens can't handle an error before your users do.
 **Tip:** when you debug, the IDE may stop the app at an error. The check then waits until you press **Continue**.
 
 A bar says that the app is getting bad answers on purpose, and **Stop** ends it at once. Only GET requests with a JSON
-answer are offered, and nothing that reaches your server is changed. The check never touches your rules. If two apps run, the
-first one that asks for the endpoint gets the bad answer.
+answer are offered, and nothing that reaches your server is changed. The check never touches your rules. If two apps run, you
+choose which one gets the bad answers. An agent can run the check too; the bar then says so, and **Stop** works the same.
 
 ### Simulate a slow, flaky or offline network
 
@@ -1184,7 +1197,7 @@ You'll follow a live socket or event stream message by message.
 **You should see:** sent and received counts, and how the connection closed (for example "Closed by the server").
 
 **Tip:** filter the list with `kind:ws` or `kind:sse`. Block and **Fault** rules work on sockets, so you can test
-reconnects; mocks and resend don't. Each message keeps up to 64 KB; older ones are dropped on long connections.
+reconnects; resend doesn't. Each message keeps up to 64 KB; older ones are dropped on long connections.
 
 ### Send, pause and edit WebSocket messages
 
@@ -1201,8 +1214,45 @@ You'll test what your app does with a message the server rarely sends.
 ![A held WebSocket message, edited before the server gets it](media/screenshots/websocket-edit-dark.png)
 
 **Tip:** later messages in the same direction wait behind the held one, and the other direction goes on. If a message had
-already gone on when you decided, the panel says so and nothing happens to the next one. Agents can't send, hold or
-change WebSocket messages.
+already gone on when you decided, the panel says so and nothing happens to the next one. Agents can send a message when you
+allow it (`send_ws_message`), but never hold or change one.
+
+### Answer a WebSocket without its server
+
+You'll develop a live screen while the socket's server is down, or doesn't exist yet.
+
+1. If you have a recorded connection, right-click it and choose **Mock this**. The rule already has the server's first messages
+   and an answer for each message your app sent.
+2. Otherwise open **Rules**, click **Add rule**, choose **WebSocket mock** and enter an address that starts with `ws://` or
+   `wss://`, for example `wss://live.example.com/prices*`.
+3. Under **When the connection opens, send**, write the first message, for example `{"type":"welcome"}`.
+4. Under **When the app sends a message**, write what the message contains, for example `"type":"subscribe"`, and the answer. The
+   first reply that fits is used. **How often** limits a reply, so that the next one takes over.
+5. **More** repeats a message (prices every second), closes the connection after a time, or sets the subprotocol.
+6. Save the rule and open the screen again: rules apply to new connections.
+
+**You should see:** the connection marked **mocked**, with the messages of both sides under **Messages**. No server was asked.
+
+![The WebSocket mock in the rule editor: a first message, replies and a repeated message](media/screenshots/websocket-mock-dark.png)
+
+**Tip:** `{{$.id}}` in an answer is the `id` of the app's message, so request and answer belong together. Write `"id":{{$.id}}` for
+a number and `"id":"{{$.id}}"` for a text. A recorded connection can contain tokens: look through the rule before you
+**Share** it. A rule with a token in it isn't written to the shared file.
+
+### Tell several running apps apart
+
+You'll run two apps, or one app on two devices, without mixing up their requests.
+
+1. Start both with Flutter Intercept, for example on an emulator and on macOS.
+2. The filter row shows a button for each app, with the number of its requests. Click one to see only that app.
+3. Or type `app:shop` or `app:"Pixel 9"` in the filter box.
+
+**You should see:** the app's name in the request details, on the lines that mark a restart, and at each app error.
+
+![Two apps at once: a button for each, and the line where one was restarted](media/screenshots/two-apps-dark.png)
+
+**Tip:** with one app nothing changes. Flutter Web and native clients don't say which app they are, so their requests have
+no name.
 
 ### Open a HAR file
 
@@ -1509,7 +1559,7 @@ offline) are never reported.
 
 You'll run `integration_test` on a device or CI runner with your shared rules and check the traffic.
 
-1. **GitHub Actions:** add a step `uses: abdelrahman-abied/flutter-intercept@v0.10.0` with inputs such as
+1. **GitHub Actions:** add a step `uses: abdelrahman-abied/flutter-intercept@v0.19.0` with inputs such as
    `device: macos`, `har: build/traffic.har`, `assert: ci/expect.json` and `junit: build/traffic.xml`. It builds the
    runner, runs your tests and uploads the files as artifacts. Skip to "You should see".
 2. **Elsewhere:** build the runner from this repository (`npm ci && npm run build`) and, from your Flutter project, run:
@@ -1522,8 +1572,9 @@ You'll run `integration_test` on a device or CI runner with your shared rules an
 3. Optional: `--replay <recording>` answers from a recording, `--network-profile slow-3g` slows the network,
    `--no-rules` ignores `.vscode/flutter-intercept.json`.
 
-**You should see:** the normal `flutter test` output, then a summary of the traffic and the assertions. The exit
-code is non-zero if a test or an assertion failed.
+**You should see:** the normal `flutter test` output, then a summary of the traffic, the assertions and the **app errors**, each
+with the request that likely caused it. The exit code is non-zero if a test or an assertion failed. With
+`--app-errors fail` (`app-errors: fail` in the action) it is also non-zero when the app had an error.
 
 **Tip:** shared rules that need approval in the editor are skipped unless you pass `--approve-shared-rules`.
 The expectations file is a list of `assert_traffic` checks, for example
@@ -1944,7 +1995,7 @@ allows.
 
 ### See gRPC-Web calls from Flutter Web
 
-You'll see the gRPC-Web calls of a Flutter Web app as gRPC calls, with their messages, and mock or block them.
+You'll see the gRPC-Web calls of a Flutter Web app as gRPC calls, with their messages, and change them like any gRPC call.
 
 1. Use grpc-dart's `GrpcWebClientChannel` as usual, for example
    `GrpcWebClientChannel.xhr(Uri.parse('https://api.example.com'))`. Nothing to add to the app.
@@ -1959,10 +2010,10 @@ You'll see the gRPC-Web calls of a Flutter Web app as gRPC calls, with their mes
 **You should see:** the mocked call answered in gRPC-Web format (HTTP 200, the messages, then the trailer frame), and
 your app receive your messages and status. The server isn't contacted.
 
-**Tip:** to the proxy a gRPC-Web call is an ordinary HTTP request, so HTTP rules apply as usual: breakpoints (on
-the whole HTTP request or response), rewrite (headers), Map Remote, throttle, faults, CORS (dev only) and the network
-profile. Not yet for gRPC-Web: breakpoints on single messages, **Mutate JSON** (the call goes through unchanged, with
-a note), the gRPC script hooks, and **Resend** / **Edit and resend**. A gRPC mock's **Gap (ms)** doesn't apply
+**Tip:** breakpoints hold single messages and the end of the call, as in
+[Pause and edit gRPC messages](#pause-and-edit-grpc-messages); **Mutate JSON**, the gRPC script hooks and **Resend** /
+**Edit and resend** work too. Rewrite (headers), Map Remote, throttle, faults, CORS (dev only) and the network profile apply
+as to any HTTP request. A gRPC mock's **Gap (ms)** doesn't apply
 (gRPC-Web sends one body). Mock answers carry CORS headers when the browser sent an `Origin` and expose
 `grpc-status` / `grpc-message`; a matching mock also answers the browser's preflight. Long and streamed responses
 are read as they arrive, with the same caps as gRPC (64 KB kept per message).
@@ -2274,8 +2325,7 @@ protocol metadata (`grpc-status`, `grpc-timeout`, `content-type` …) and needs 
 `replaceBody` and `response.status` don't apply to gRPC (use `add_mutation` or a breakpoint). Agents can't add
 scripts, and `add_map_remote` only maps to local servers.
 
-gRPC-Web calls (`grpc.web`) take `add_grpc_mock`, `add_block` and the HTTP-level tools; `resend_request` and
-message-level breakpoints, mutations and edits don't apply to them yet. The grpcurl snippet is built from the
+gRPC-Web calls (`grpc.web`) take the same tools as other gRPC calls, and the HTTP-level ones. The grpcurl snippet is built from the
 redacted view and never has `-insecure`. `get_status` shows `grpc.simulatorTrust` (the simulators that trust the CA,
 and whether every TLS gRPC call is decrypted); no agent tool can add or remove that trust or change the setting.
 
@@ -2380,7 +2430,8 @@ What isn't intercepted, or behaves differently while intercepting:
   hosts to `flutterIntercept.tlsPassthrough`: they're then passed through undecrypted (listed, not readable).
 - **mTLS**: client certificates come from `flutterIntercept.clientCertificates`, not from the app's own code.
 - **A custom `connectionFactory`** that ignores the proxy host and port bypasses the proxy (a warning names the host).
-- **WebSockets**: block, fault and throttle rules apply; mocks, breakpoints and mutations pass sockets through.
+- **WebSockets**: WebSocket mocks, block, fault, throttle and map remote rules apply, and a breakpoint on a `ws://` or `wss://`
+  address holds messages. Other breakpoints, HTTP mocks, mutations and scripts pass sockets through.
 - **gRPC**:
   - Contents are shown for plain-text (h2c) channels, for `flutterIntercept.grpc.decryptHosts`, and on an iOS
     simulator that trusts the CA (`flutterIntercept.grpc.trustOnSimulator`). Other gRPC over TLS is listed as an
@@ -2392,8 +2443,8 @@ What isn't intercepted, or behaves differently while intercepting:
   - An app that replaces `IOOverrides.global` (or runs its code in its own `IOOverrides` zone) loses gRPC
     interception; its HTTP traffic is unaffected. Layering `IOOverrides.runZoned(createFile: …)` is fine.
   - Not intercepted: connectrpc over TLS, custom `ClientTransportConnector`s.
-  - gRPC-Web (Flutter Web's `GrpcWebClientChannel`) is shown as gRPC and answered by gRPC mock and block rules, but
-    otherwise handled as HTTP: no breakpoints on single messages, Mutate JSON, gRPC script hooks or resend yet.
+  - gRPC-Web (Flutter Web's `GrpcWebClientChannel`) works like gRPC. A breakpoint or script acts on its messages
+    and its end, not on the whole HTTP body.
   - **Copy as grpcurl** renders gRPC-Web calls as native gRPC, and verifies TLS (no `-insecure`).
   - CORS rules and HTTP **Mock response** rules don't apply to gRPC calls (use a gRPC mock); every other rule does.
     Rewrites change metadata and trailers only, not the body or the status. HAR exports and recordings include
@@ -2430,8 +2481,8 @@ What isn't intercepted, or behaves differently while intercepting:
 - **Screenshots** capture Flutter's own content (not the status bar or native dialogs) when taken through the debug
   connection; Flutter Web uses the debug Chrome, physical iPhones `devicectl` when the debug connection can't.
 - **Previews**: a body cut at the 5 MB limit can be saved (as far as it was kept) but not previewed or opened. Only PNG,
-  JPEG, GIF, WebP, BMP, ICO and PDF files can be opened, judged by their content. PDF pages open in your PDF viewer, not
-  inside the panel. A token's signature is never checked.
+  JPEG, GIF, WebP, BMP, ICO and PDF files can be opened, judged by their content. **Show pages** draws a PDF's pages in the
+  panel, without its forms, comments and links. A token's signature is never checked.
 - **Issues** are judged from the traffic alone: polling the same URL quickly on purpose looks like a duplicate. Hide it.
 - **What the panel keeps**: bodies are shown up to 5 MB, after which they're marked truncated. Recorded traffic
   is cleared when the window reloads; rules are kept.

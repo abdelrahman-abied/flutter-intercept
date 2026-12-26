@@ -227,6 +227,17 @@ describe('framework errors from two places', () => {
     expect(service.errors().map((e) => [e.message, e.count])).toEqual([['A', 1], [CAST, 1]]);
   });
 
+  // CONTRACTS §27.8
+  it('both name the class of the error', () => {
+    const { service, print } = started();
+    print(text('bad').replace('_TypeError', 'FormatException'));
+    service.structured('s', true);
+    const said = (cls: string) => event('bad', [{ type: 'ErrorDescription', description: `The following ${cls} was thrown building X(dirty):` }]);
+    service.flutterError('s', said('FormatException'));
+    service.flutterError('s', said('_TypeError'));
+    expect(service.errors().map((e) => [e.message, e.widget, e.count])).toEqual([['FormatException: bad', 'X', 2], ['bad', 'X', 1]]);
+  });
+
   it('come from the text when the stream is read but this app sends no events, or stops being read', () => {
     const { service, print, clock } = started();
     service.structured('s', true);
@@ -238,6 +249,79 @@ describe('framework errors from two places', () => {
     service.structured('s', false);
     print(text('C'));
     expect(service.errors().map((e) => e.message)).toEqual(['A', 'B', 'C']);
+  });
+});
+
+// CONTRACTS §27.2: two apps run side by side.
+describe('whose requests an error is linked to', () => {
+  const two = [user('mine', 900, 990, null, { app: 'android:1' }), user('other', 900, 995, null, { app: 'ios:2' }), user('nobody', 900, 980, null)];
+
+  it('those of its own app, and those that name none', () => {
+    const { service, print, exchanges, clock } = started(withName);
+    exchanges.push(...two);
+    service.appIs('s', 'android:1');
+    print(thrown(CAST));
+    clock.tick(5000);
+    const [e] = service.errors();
+    expect(e.app).toBe('android:1');
+    expect(e.links.map((l) => l.exchangeId).sort()).toEqual(['mine', 'nobody']);
+  });
+
+  it('all of them while nobody knows which app it is', () => {
+    const { service, print, exchanges, clock } = started(withName);
+    exchanges.push(...two);
+    print(thrown(CAST));
+    clock.tick(5000);
+    const [e] = service.errors();
+    expect(e).not.toHaveProperty('app');
+    expect(e.links.map((l) => l.exchangeId)).toContain('other');
+  });
+
+  it('an error from before the app was known gets its name, and loses what was another app\'s', () => {
+    const { service, print, exchanges, clock } = started(withName);
+    exchanges.push(...two);
+    print(thrown(CAST));
+    clock.tick(5000);
+    const told: AppError[][] = [];
+    service.onDidChange(() => told.push(service.errors()));
+    service.appIs('s', 'android:1');
+    clock.tick(5000);
+    expect(told.length).toBeGreaterThan(0);
+    expect(service.errors()[0].app).toBe('android:1');
+    expect(service.errors()[0].links.map((l) => l.exchangeId).sort()).toEqual(['mine', 'nobody']);
+    expect(clock.waiting).toBe(0);
+  });
+
+  it('a request whose app is known only later goes too, when the error comes again', () => {
+    const { service, print, exchanges, clock } = started(withName);
+    service.appIs('s', 'android:1');
+    exchanges.push(user('late', 900, 990, null));
+    print(thrown(CAST));
+    clock.tick(5000);
+    expect(service.errors()[0].links.map((l) => l.exchangeId)).toEqual(['late']);
+    exchanges[0] = { ...exchanges[0], app: 'ios:2' };
+    exchanges.push(user('mine', clock.t - 50, clock.t - 10, null, { app: 'android:1' }));
+    print(thrown(CAST));
+    clock.tick(5000);
+    expect(service.errors()).toHaveLength(1);
+    expect(service.errors()[0].links.map((l) => l.exchangeId)).toEqual(['mine']);
+  });
+
+  it('another process in the same session: a new error, and the old one keeps its app', () => {
+    const { service, print, clock } = started();
+    service.appIs('s', 'android:1');
+    print(thrown(CAST));
+    clock.tick(5000);
+    service.appIs('s', undefined); // gone: what it printed last is still its own
+    print(thrown(CAST));
+    clock.tick(5000);
+    expect(service.errors().map((e) => [e.app, e.count])).toEqual([['android:1', 2]]);
+    service.appIs('s', 'android:2');
+    print(thrown(CAST));
+    clock.tick(5000);
+    expect(service.errors().map((e) => [e.app, e.count])).toEqual([['android:1', 2], ['android:2', 1]]);
+    service.appIs('unknown', 'android:3');
+    expect(service.errors()).toHaveLength(2);
   });
 });
 

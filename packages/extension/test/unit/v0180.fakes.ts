@@ -15,6 +15,8 @@ export class FakeHost extends EventEmitter implements ControllerHost {
   rules: Rule[] = [];
   calls: unknown[][] = [];
   checkRule: Rule | undefined;
+  /** CONTRACTS §27.2: the app the rule is for. */
+  checkApp: string | undefined;
   getExchanges() {
     return [...this.store.values()].map((e) => ({ ...e }));
   }
@@ -44,8 +46,9 @@ export class FakeHost extends EventEmitter implements ControllerHost {
   sendWsMessage(id: string, message: unknown) {
     this.calls.push(['sendWsMessage', id, message]);
   }
-  setCheckRule(rule: Rule | undefined) {
+  setCheckRule(rule: Rule | undefined, opts?: { app?: string }) {
     this.checkRule = rule;
+    this.checkApp = opts?.app;
   }
   async send(req: SendRequest) {
     this.calls.push(['send', req]);

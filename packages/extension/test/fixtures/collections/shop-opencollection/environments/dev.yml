@@ -1,0 +1,12 @@
+name: dev
+
+variables:
+  - name: baseUrl
+    value: https://api.shop.example
+  - name: analyticsHost
+    value: https://stats.shop.example
+    disabled: true
+  - name: empty
+    value: ""
+  - secret: true
+    name: token

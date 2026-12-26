@@ -247,7 +247,7 @@ describe('the .bru reader', () => {
   });
 
   it('needs bruno.json and uses the shallowest one', () => {
-    expect(parseBruno([{ path: 'x.bru', text: 'get {\n  url: https://x.example\n}\n' }]).problems).toEqual(['Bruno collection: no bruno.json']);
+    expect(parseBruno([{ path: 'x.bru', text: 'get {\n  url: https://x.example\n}\n' }]).problems).toEqual(['Bruno collection: no bruno.json or opencollection.yml']);
     const r = parseBruno([
       { path: 'a/b/bruno.json', text: '{"name":"Inner"}' },
       { path: 'a/bruno.json', text: '{"name":"Outer"}' },

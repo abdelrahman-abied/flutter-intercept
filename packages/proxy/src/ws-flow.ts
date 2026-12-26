@@ -1,24 +1,27 @@
 // A flow module of InterceptProxy (QUALITY-1 Q1); it sees the proxy through ProxyContext.
 
 import { requestInternals } from './mockttp-internals';
+import * as http from 'http';
 import { STATUS_CODES } from 'http';
 import * as net from 'net';
 import WebSocket from 'ws';
 import { resetOrDestroy } from 'mockttp/dist/util/socket-util';
 import type { OngoingRequest } from 'mockttp';
 import { cleanHeaders, getHeader, type HeaderBag } from './body';
+import { isLoopbackOrigin, requestOrigin } from './cors';
 import { mapRemoteUrl } from './rules';
 import { isShaped, LinkQueue, type LinkShape } from './pace';
 import { closeFrame, payloadFrame } from './frames';
 import { markProxySocket, WS_MAX_MESSAGE_BYTES } from './ws-limit';
-import { lanGateOf } from './lan';
+import { lanGateOf, normalizeIp } from './lan';
 import { describeProfile } from './network';
-import type { Exchange, WsOutgoing } from './types';
+import type { Exchange, Rule, WsOutgoing } from './types';
 import type { Flow, StreamState, ThrottleProfile, WsLike, PacedWs } from './flow-types';
 import { BLOCK_BODY, FAULT_LABELS, throttleLabel, profileLabel, toWsUrl, toBuffer, isTooBig } from './proxy-util';
 import { rewritePairs } from './rewrite-flow';
 import type { ProxyContext } from './proxy-context';
 import { WsConnection, type WsHeldBudget } from './ws-messages';
+import { WsMock } from './ws-mock';
 import { wsOutgoingProblem } from './rules';
 
 /**
@@ -99,6 +102,15 @@ export function paceWebSocket(target: unknown, shape: LinkShape, source: unknown
   });
 }
 
+const portOf = (url: string): number => {
+  try {
+    const u = new URL(url);
+    return Number(u.port) || (u.protocol === 'wss:' ? 443 : 80);
+  } catch {
+    return 0;
+  }
+};
+
 /** WebSocket upgrades: routing, recording, refusals, local answers and Map Remote. */
 export class WsFlow {
   /** CONTRACTS §26.6: bytes held at message breakpoints right now, across connections. */
@@ -106,9 +118,65 @@ export class WsFlow {
 
   constructor(private readonly px: ProxyContext) {}
 
-  /** setRules: open connections follow the breakpoint rules (what is held stays held until it is decided). */
+  /**
+   * setRules, or a rule's time is over: open connections follow the breakpoint rules (what is held stays held until it is
+   * decided). A mock's connection keeps the answers it was opened with (CONTRACTS §27.1), but not longer than its rule.
+   */
   rulesChanged(): void {
-    for (const { ex, stream } of this.px.book.live.values()) stream?.ws?.setBreakpoints(this.px.wsBreakpoints(ex.method, ex.url));
+    for (const { ex, flow, stream } of this.px.book.live.values()) {
+      stream?.ws?.setBreakpoints(this.breakpointsFor(ex, flow));
+      if (stream?.mock && !flow.keepMock && flow.rule && this.px.ruleGone(flow.rule.id)) stream.mock.ruleOver();
+    }
+  }
+
+  private breakpointsFor(ex: Exchange, flow: Flow): Rule[] {
+    return this.px.wsBreakpoints(ex.method, ex.url, flow.route === 'ws-mock' ? flow.rule?.id : undefined);
+  }
+
+  /** The open connections that a mock answers. */
+  *mocked(): IterableIterator<Flow & { rule: Rule }> {
+    for (const { flow } of this.px.book.live.values()) if (flow.route === 'ws-mock' && flow.rule) yield flow as Flow & { rule: Rule };
+  }
+
+  /**
+   * In a web session any page of that browser can open a WebSocket here, and for those there is no CORS: the server has to
+   * look at the Origin. Only the app's own page (a loopback origin) gets the messages of a mock or a recording, as with HTTP
+   * mocks (REVIEW-5 #3). Without a session a page can still name our port itself, under any host name that leads here. A
+   * native app that sends an Origin to its server is none of these.
+   */
+  private foreignPage(url: string, headers: HeaderBag, traceId: string | undefined): boolean {
+    const origin = traceId ? undefined : requestOrigin(headers);
+    return origin !== undefined && !isLoopbackOrigin(origin) && (this.px.webSession || this.ownPort(portOf(url)));
+  }
+
+  private ownPort(port: number): boolean {
+    return port > 0 && (port === this.px.port || port === this.px.lanGate?.address?.port);
+  }
+
+  /** Connections of ours to servers, by our end of them (`ip:port`): one that arrives here is a loop. */
+  private readonly outgoing = new Set<string>();
+
+  /** An upgrade goes out on this connection. */
+  dialing(socket: net.Socket): void {
+    socket.once('connect', () => {
+      const key = `${normalizeIp(socket.localAddress ?? '')}:${socket.localPort}`;
+      this.outgoing.add(key);
+      socket.once('close', () => this.outgoing.delete(key));
+    });
+  }
+
+  /**
+   * Would passing this upgrade on end up here again, and again? `target`: Map Remote's. By address before anything is
+   * dialed; a host name that leads to this machine is only known by the connection that comes back (one round).
+   */
+  private loops(req: OngoingRequest, url: string, target: string | undefined): boolean {
+    const socket = requestInternals(req).socket;
+    if (this.outgoing.has(`${normalizeIp(socket?.remoteAddress ?? '')}:${socket?.remotePort}`)) return true;
+    const self = (u: string) => this.px.targetsSelf(new URL(u).hostname, portOf(u));
+    if (target !== undefined) return self(target);
+    // Inside a CONNECT tunnel mockttp dials the tunnel's target, whatever the Host header says.
+    const to = requestInternals(req).destination;
+    return self(url) || (!!to && this.px.targetsSelf(to.hostname, to.port));
   }
 
   /** CONTRACTS §26.6: `sendWsMessage`. */
@@ -135,11 +203,13 @@ export class WsFlow {
     if (known) return known;
     const url = toWsUrl(req.url);
     const meta = this.px.reqMeta.get(req);
-    const m = this.px.matchRule(req.method, url, { count: true, ws: true });
+    const foreignPage = this.foreignPage(url, req.headers as HeaderBag, meta?.traceId);
+    const m = this.px.matchRule(req.method, url, { count: true, ws: true, foreignPage });
     const action = m.action;
     let flow: Flow = { route: 'ws-pass' };
     if (action?.kind === 'block') flow = { route: 'ws-local', rule: m.rule, action };
     else if (action?.kind === 'fault') flow = { route: 'ws-local', rule: m.rule, action, fault: action.fault, simulated: FAULT_LABELS[action.fault] };
+    else if (action?.kind === 'wsMock') flow = { route: 'ws-mock', rule: m.rule, action, simulated: 'WebSocket mock' }; // also offline, as an HTTP mock
     else if (this.px.profile.kind === 'offline') flow = { route: 'ws-local', rule: m.rule, fault: 'dns', simulated: describeProfile(this.px.profile) };
     else if (action?.kind === 'mapRemote') {
       // CONTRACTS §12.6: the upgrade goes to the mapped server (connectWsMapped); LAN clients keep the connect-time guard.
@@ -155,21 +225,28 @@ export class WsFlow {
       // CONTRACTS §14.5: a recorded WebSocket for this URL answers as a scripted server.
       const store = this.px.replayStore;
       const hit = store.lookup('GET', url, {}, true);
-      if (hit && hit !== 'needs-body' && hit.entry.kind === 'websocket') {
+      const recorded = hit && hit !== 'needs-body' && hit.entry.kind === 'websocket';
+      if (recorded && foreignPage) m.note ??= "The recording was not used: the connection comes from a web page that is not the app's.";
+      if (recorded && !foreignPage) {
         flow = { route: 'ws-replay', replay: hit.entry, simulated: `Replayed from ${store.name ?? 'a recording'}` };
       } else if (store.fallback === 'fail') {
         flow = { route: 'ws-local', fault: 'dns', simulated: 'Not in the recording (replay: fail)' };
       }
     } else if (m.rule) flow.rule = m.rule;
+    if (flow.route === 'ws-pass' && this.loops(req, url, flow.map?.url)) {
+      flow = { route: 'ws-local', ...(m.rule ? { rule: m.rule } : {}), localError: 'This WebSocket leads back to Flutter Intercept itself, so it was not passed on.' };
+    }
     if (flow.route === 'ws-pass') {
       const refused = this.px.certRefusal(flow.map?.url ?? url, req.headers as HeaderBag);
       if (refused) flow = { route: 'ws-local', ...(m.rule ? { rule: m.rule } : {}), refused };
     }
-    if (flow.route === 'ws-pass') {
+    if (flow.route === 'ws-pass' || flow.route === 'ws-mock') {
       // CONTRACTS §14.4: a throttle rule (or the throttle profile) paces the frames, each direction (watchWebSocket).
-      const t = action?.kind === 'throttle' ? action : this.px.profile.kind === 'throttle' ? this.px.profile : undefined;
+      // A mock has the pace of a throttle rule only: no profile changes what is answered here, as with HTTP mocks.
+      const { profile } = this.px;
+      const t = m.pace ?? (profile.kind === 'throttle' && flow.route === 'ws-pass' ? profile : undefined);
       if (t) {
-        const label = action?.kind === 'throttle' ? throttleLabel(action) : profileLabel(this.px.profile as ThrottleProfile);
+        const label = m.pace ? throttleLabel(m.pace) : profileLabel(profile as ThrottleProfile);
         if ((t.latencyMs ?? 0) > 0 || (t.kbps ?? 0) > 0 || (t.uploadKbps ?? 0) > 0) {
           flow.throttle = { latencyMs: t.latencyMs, kbps: t.kbps, uploadKbps: t.uploadKbps };
           flow.simulated = flow.simulated ? `${label} · ${flow.simulated}` : label;
@@ -193,7 +270,7 @@ export class WsFlow {
     flow.te = req.timingEvents;
     this.px.book.setRequestMs(ex, flow.te, performance.now());
     this.px.book.track(ex, flow);
-    if (flow.route === 'ws-pass') {
+    if (flow.route === 'ws-pass' || flow.route === 'ws-mock') {
       markProxySocket(requestInternals(req).socket); // app side gets the message size limit
       this.watchWebSocket(req, ex);
     }
@@ -231,7 +308,7 @@ export class WsFlow {
       };
       const conn = new WsConnection(this.px, ex, { app: ws as unknown as PacedWs, server: up as unknown as PacedWs | undefined, kill }, this.held);
       st.ws = conn;
-      conn.setBreakpoints(this.px.wsBreakpoints(ex.method, ex.url));
+      conn.setBreakpoints(this.breakpointsFor(ex, live.flow));
       ws.on('message', (data, isBinary) => conn.arrived('send', data, isBinary));
       ws.on('ping', (d) => this.px.book.addFrame(ex, payloadFrame('send', 'ping', toBuffer(d))));
       ws.on('pong', (d) => this.px.book.addFrame(ex, payloadFrame('send', 'pong', toBuffer(d))));
@@ -296,7 +373,7 @@ export class WsFlow {
       );
     }
     this.px.book.addFrame(ex, closeFrame(dir, code === 1005 ? undefined : code, reason));
-    this.px.book.finish(ex, 'completed');
+    this.px.book.finish(ex, live.flow.route === 'ws-mock' ? 'mocked' : 'completed');
   }
 
   /** mockttp's 'websocket-accepted': the 101 and its headers. */
@@ -349,14 +426,56 @@ export class WsFlow {
     });
   }
 
-  /** A response other than 101 to a passed-through upgrade (the server refused it, or mockttp failed). */
+  /** A response other than 101 to a passed-through upgrade (the server refused it, or mockttp failed), or to a mocked one. */
   onWsRefused(res: { id?: string; statusCode?: number; statusMessage?: string; headers?: Record<string, unknown> }): void {
     const live = res.id ? this.px.book.live.get(res.id) : undefined;
-    if (!live || live.ex.kind !== 'websocket' || live.flow.route !== 'ws-pass') return;
+    if (!live || live.ex.kind !== 'websocket' || (live.flow.route !== 'ws-pass' && live.flow.route !== 'ws-mock')) return;
     const { ex } = live;
     ex.status = res.statusCode;
     ex.responseHeaders = cleanHeaders((res.headers ?? {}) as HeaderBag);
     this.px.book.fail(ex, `The WebSocket upgrade was refused: ${res.statusCode ?? '?'} ${res.statusMessage ?? ''}`.trim());
+  }
+
+  /** CONTRACTS §27.1: a wsMock rule accepts the upgrade and is the server. No other server is asked. */
+  onWsMock(req: OngoingRequest, socket: net.Socket, head: Buffer): void {
+    const live = this.px.book.live.get(req.id);
+    const action = live?.flow.action;
+    if (!live || action?.kind !== 'wsMock') {
+      socket.destroy();
+      return;
+    }
+    const { ex } = live;
+    const note = (text: string) => {
+      if (this.px.book.live.get(ex.id)?.ex === ex) this.px.book.addNote(ex, text);
+    };
+    socket.on('error', () => undefined);
+    // The size limit of messages is on the socket already (markProxySocket).
+    const wss = new WebSocket.Server({
+      noServer: true,
+      clientTracking: false,
+      perMessageDeflate: false,
+      // A client refuses a subprotocol it didn't offer: none then.
+      handleProtocols: (offered: Set<string>) => (action.protocol ? offered.has(action.protocol) && action.protocol : (offered.values().next().value ?? false)),
+    });
+    // A bad handshake (no key, another version) is answered 400 by `ws`: watchWsRefusal records it.
+    wss.handleUpgrade(req as unknown as http.IncomingMessage, socket, head, (app) => {
+      if (action.protocol && app.protocol !== action.protocol) note(`The app did not offer the subprotocol "${action.protocol}" of the WebSocket mock: the connection has none.`);
+      const ws = app as unknown as WsLike & PacedWs;
+      const mock = new WsMock(ws, action, note, live.flow.rule?.byAgent ? (text) => this.px.agentView('message', text) : undefined);
+      ws.upstreamWebSocket = mock as unknown as WsLike;
+      // As mockttp's own step does: it announces the 101, and watchWebSocket takes both ends.
+      socket.emit('ws-upgrade', ws);
+      const { stream } = live;
+      if (!stream || this.px.book.live.get(ex.id) !== live) return app.terminate(); // stopped meanwhile
+      stream.mock = mock; // the same object watchWebSocket keeps its state in
+      app.on('message', (data, binary) => mock.send(data, { binary }));
+      app.on('ping', (d) => {
+        mock.emit('pong', d); // `ws` answers it
+        mock.checkBuffered();
+      });
+      app.once('close', () => mock.end());
+      mock.start();
+    });
   }
 
   /** Block / fault rules and the offline profile on an upgrade: answered here, never forwarded. */

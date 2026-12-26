@@ -1,0 +1,33 @@
+{"protocolVersion":"0.1.1","runnerVersion":null,"pid":1,"type":"start","time":0}
+{"suite":{"id":0,"platform":"vm","path":"/work/err_app/integration_test/err_test.dart"},"type":"suite","time":0}
+{"test":{"id":1,"name":"loading /work/err_app/integration_test/err_test.dart","suiteID":0,"groupIDs":[],"metadata":{"skip":false,"skipReason":null},"line":null,"column":null,"url":null},"type":"testStart","time":0}
+{"count":1,"time":2,"type":"allSuites"}
+{"testID":1,"result":"success","skipped":false,"hidden":true,"type":"testDone","time":4874}
+{"group":{"id":2,"suiteID":0,"parentID":null,"name":"","metadata":{"skip":false,"skipReason":null},"testCount":1,"line":null,"column":null,"url":null},"type":"group","time":4875}
+{"test":{"id":3,"name":"failed expect","suiteID":0,"groupIDs":[2],"metadata":{"skip":false,"skipReason":null},"line":174,"column":5,"url":"package:flutter_test/src/widget_tester.dart","root_line":28,"root_column":3,"root_url":"file:///work/err_app/integration_test/err_test.dart"},"type":"testStart","time":4875}
+{"testID":3,"messageType":"print","message":"══╡ EXCEPTION CAUGHT BY FLUTTER TEST FRAMEWORK ╞════════════════════════════════════════════════════","type":"print","time":5201}
+{"testID":3,"messageType":"print","message":"The following TestFailure was thrown running a test:","type":"print","time":5201}
+{"testID":3,"messageType":"print","message":"Expected: exactly one matching candidate","type":"print","time":5201}
+{"testID":3,"messageType":"print","message":"  Actual: _TextWidgetFinder:<Found 0 widgets with text \"nothing\": []>","type":"print","time":5202}
+{"testID":3,"messageType":"print","message":"   Which: means none were found but one was expected","type":"print","time":5202}
+{"testID":3,"messageType":"print","message":"","type":"print","time":5202}
+{"testID":3,"messageType":"print","message":"When the exception was thrown, this was the stack:","type":"print","time":5203}
+{"testID":3,"messageType":"print","message":"#4      main.<anonymous closure> (file:///work/err_app/integration_test/err_test.dart:30:5)","type":"print","time":5203}
+{"testID":3,"messageType":"print","message":"<asynchronous suspension>","type":"print","time":5203}
+{"testID":3,"messageType":"print","message":"#5      testWidgets.<anonymous closure>.<anonymous closure> (package:flutter_test/src/widget_tester.dart:192:15)","type":"print","time":5203}
+{"testID":3,"messageType":"print","message":"<asynchronous suspension>","type":"print","time":5203}
+{"testID":3,"messageType":"print","message":"#6      TestWidgetsFlutterBinding._runTestBody (package:flutter_test/src/binding.dart:1968:5)","type":"print","time":5203}
+{"testID":3,"messageType":"print","message":"<asynchronous suspension>","type":"print","time":5203}
+{"testID":3,"messageType":"print","message":"<asynchronous suspension>","type":"print","time":5203}
+{"testID":3,"messageType":"print","message":"(elided one frame from package:stack_trace)","type":"print","time":5203}
+{"testID":3,"messageType":"print","message":"","type":"print","time":5203}
+{"testID":3,"messageType":"print","message":"This was caught by the test expectation on the following line:","type":"print","time":5203}
+{"testID":3,"messageType":"print","message":"  file:///work/err_app/integration_test/err_test.dart line 30","type":"print","time":5203}
+{"testID":3,"messageType":"print","message":"The test description was:","type":"print","time":5203}
+{"testID":3,"messageType":"print","message":"  failed expect","type":"print","time":5203}
+{"testID":3,"messageType":"print","message":"════════════════════════════════════════════════════════════════════════════════════════════════════","type":"print","time":5203}
+{"testID":3,"error":"Test failed. See exception logs above.\nThe test description was: failed expect","stackTrace":"","isFailure":false,"type":"error","time":5205}
+{"testID":3,"result":"error","skipped":false,"hidden":false,"type":"testDone","time":5205}
+{"test":{"id":4,"name":"(tearDownAll)","suiteID":0,"groupIDs":[2],"metadata":{"skip":false,"skipReason":null},"line":50,"column":5,"url":"package:integration_test/integration_test.dart"},"type":"testStart","time":5206}
+{"testID":4,"result":"success","skipped":false,"hidden":true,"type":"testDone","time":5208}
+{"success":false,"type":"done","time":5214}

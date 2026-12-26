@@ -3,14 +3,17 @@
  */
 import { HELP, parseArgs, UsageError } from './args';
 import { defaultDeps, runCli, SetupError } from './run';
+import type { CliResult } from './types';
 
-/** For the GitHub Action entry (dist/action.js loads this bundle): REVIEW-8 #2. */
+/** For the GitHub Action entry (dist/action.js loads this bundle): REVIEW-8 #2, CONTRACTS §27.6. */
 export { writeRedactedRecordingCopy } from './outputs';
+export { jobSummary } from './jobSummary';
 
 declare const __FI_CLI_VERSION__: string | undefined;
 export const VERSION = typeof __FI_CLI_VERSION__ === 'string' ? __FI_CLI_VERSION__ : 'dev';
 
-export async function main(argv: string[]): Promise<number> {
+/** `onResult`: what a run that got as far as flutter gave (not for help, usage or setup errors). */
+export async function main(argv: string[], onResult?: (r: CliResult) => void): Promise<number> {
   let parsed;
   try {
     parsed = parseArgs(argv);
@@ -31,6 +34,7 @@ export async function main(argv: string[]): Promise<number> {
   }
   try {
     const result = await runCli(parsed.options, defaultDeps(VERSION));
+    onResult?.(result);
     return result.exitCode;
   } catch (e) {
     if (e instanceof SetupError) {

@@ -7,6 +7,8 @@ import * as fs from 'fs';
 import * as http from 'http';
 import * as os from 'os';
 import * as path from 'path';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
 
@@ -140,6 +142,84 @@ describe('dist/sidecar.js', () => {
   }, 60_000);
 });
 
+/** `node sidecar.js` with a plugin that answers every request with `answer` (default null). */
+function startBundle(env: NodeJS.ProcessEnv = {}, answer: (method: string, params: any) => unknown = () => null) {
+  const child = spawn(process.execPath, [bundle], { env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'pipe'] });
+  const exited = new Promise<number | null>((resolve) => child.once('exit', (code) => resolve(code)));
+  child.stdin.on('error', () => undefined);
+  child.stderr.resume();
+  const answers = new Map<number, (m: any) => void>();
+  let buf = '';
+  child.stdout.on('data', (c: Buffer) => {
+    buf += c.toString('utf8');
+    let nl: number;
+    while ((nl = buf.indexOf('\n')) >= 0) {
+      const msg = JSON.parse(buf.slice(0, nl));
+      buf = buf.slice(nl + 1);
+      if (msg.method) child.stdin.write(`${JSON.stringify({ id: msg.id, result: answer(msg.method, msg.params) })}\n`);
+      else answers.get(msg.id)?.(msg);
+    }
+  });
+  let id = 0;
+  const request = (method: string, params?: unknown) =>
+    new Promise<any>((resolve) => {
+      answers.set(++id, resolve);
+      child.stdin.write(`${JSON.stringify({ id, method, params })}\n`);
+    });
+  return { child, exited, request };
+}
+
+/** A Flutter project of an app that the plugin starts in debug mode. */
+function demoApp(dir: string, deviceId: string, deviceKind: string) {
+  const projectRoot = path.join(dir, 'app');
+  fs.mkdirSync(path.join(projectRoot, 'lib'), { recursive: true });
+  fs.writeFileSync(path.join(projectRoot, 'pubspec.yaml'), 'name: app\nenvironment:\n  sdk: ^3.0.0\n');
+  fs.writeFileSync(path.join(projectRoot, 'lib', 'main.dart'), 'void main() {}\n');
+  return { projectRoot, launch: { launchId: 'l1', projectRoot, program: path.join(projectRoot, 'lib', 'main.dart'), deviceId, deviceKind, flutterMode: 'debug', additionalArgs: [] } };
+}
+
+const initParams = (dir: string, projectRoot: string, access: string) => ({
+  dataDir: path.join(dir, 'data'),
+  workspaceFolders: [projectRoot],
+  settings: { enabled: true, port: 0, agent: { access, redactSecrets: true, screenshots: false, mcpPort: 0 } },
+  theme: 'dark',
+  ide: { name: 'Test IDE', version: '1', pluginVersion: '0.17.0' },
+});
+
+// CONTRACTS §27.3: an agent's `hot_restart` → MCP → the plugin's `restartApp`, and back.
+it('hot_restart over MCP restarts the app through the plugin', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fi-restart-'));
+  const asked: unknown[] = [];
+  let token = '';
+  const { child, exited, request } = startBundle({}, (method, params) => {
+    if (method === 'restartApp') asked.push(params);
+    if (method === 'secrets.set') token = params.value;
+    return null;
+  });
+  try {
+    const { projectRoot, launch } = demoApp(dir, 'macos', 'macos');
+    const { mcpUrl } = (await request('init', { ...initParams(dir, projectRoot, 'readWrite'), capabilities: { restart: true } })).result;
+    expect((await request('prepareLaunch', launch)).result.kind).toBe('rewrite');
+    await request('sessionStarted', { launchId: 'l1', sessionId: 's1', deviceId: 'macos' });
+    const client = new Client({ name: 'test', version: '1' });
+    await client.connect(new StreamableHTTPClientTransport(new URL(mcpUrl), { requestInit: { headers: { authorization: `Bearer ${token}` } } }));
+    const call = async (args: Record<string, unknown>) => (await client.callTool({ name: 'hot_restart', arguments: args })) as { isError?: boolean; content: { text: string }[] };
+    const ok = await call({});
+    expect(ok.isError ?? false).toBe(false);
+    expect(ok.content[0].text).toContain('"restarted"');
+    expect(asked).toEqual([{ sessionId: 's1' }]);
+    const no = await call({ sessionId: 'nope' });
+    expect(no.isError).toBe(true);
+    expect(no.content[0].text).toContain('No running intercepted session nope');
+    await client.close();
+    await request('shutdown');
+    expect(await exited).toBe(0);
+  } finally {
+    child.kill();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}, 60_000);
+
 // The IDE is force quit or crashes: no shutdown request, and stdin, stdout and stderr break at the same moment.
 describe.skipIf(process.platform === 'win32')('the IDE disappears during a session', () => {
   it('still removes the adb reverse and exits', async () => {
@@ -153,41 +233,11 @@ describe.skipIf(process.platform === 'win32')('the IDE disappears during a sessi
         `#!/bin/sh\necho "$*" >> '${calls}'\n[ "$1" = devices ] && printf 'List of devices attached\\nPHONE1\\tdevice\\n'\nexit 0\n`,
         { mode: 0o755 },
       );
-      fs.mkdirSync(path.join(dir, 'app', 'lib'), { recursive: true });
-      fs.writeFileSync(path.join(dir, 'app', 'pubspec.yaml'), 'name: app\nenvironment:\n  sdk: ^3.0.0\n');
-      fs.writeFileSync(path.join(dir, 'app', 'lib', 'main.dart'), 'void main() {}\n');
-      const child = spawn(process.execPath, [bundle], { env: { ...process.env, ANDROID_HOME: path.join(dir, 'sdk') }, stdio: ['pipe', 'pipe', 'pipe'] });
-      const exited = new Promise<number | null>((resolve) => child.once('exit', (code) => resolve(code)));
-      child.stdin.on('error', () => undefined);
-      child.stderr.resume();
-      const answers = new Map<number, (m: any) => void>();
-      let buf = '';
-      child.stdout.on('data', (c: Buffer) => {
-        buf += c.toString('utf8');
-        let nl: number;
-        while ((nl = buf.indexOf('\n')) >= 0) {
-          const msg = JSON.parse(buf.slice(0, nl));
-          buf = buf.slice(nl + 1);
-          if (msg.method) child.stdin.write(`${JSON.stringify({ id: msg.id, result: null })}\n`);
-          else answers.get(msg.id)?.(msg);
-        }
-      });
-      const request = (id: number, method: string, params: unknown) =>
-        new Promise<any>((resolve) => {
-          answers.set(id, resolve);
-          child.stdin.write(`${JSON.stringify({ id, method, params })}\n`);
-        });
-      const projectRoot = path.join(dir, 'app');
-      await request(1, 'init', {
-        dataDir: path.join(dir, 'data'),
-        workspaceFolders: [projectRoot],
-        settings: { enabled: true, port: 0, agent: { access: 'readOnly', redactSecrets: true, screenshots: false, mcpPort: 0 } },
-        theme: 'dark',
-        ide: { name: 'Test IDE', version: '1', pluginVersion: '0.17.0' },
-      });
-      const launch = { launchId: 'l1', projectRoot, program: path.join(projectRoot, 'lib', 'main.dart'), deviceId: 'PHONE1', deviceKind: 'android-device', flutterMode: 'debug', additionalArgs: [] };
-      expect((await request(2, 'prepareLaunch', launch)).result.kind).toBe('rewrite');
-      await request(3, 'sessionStarted', { launchId: 'l1', sessionId: 's1', deviceId: 'PHONE1' });
+      const { projectRoot, launch } = demoApp(dir, 'PHONE1', 'android-device');
+      const { child, exited, request } = startBundle({ ANDROID_HOME: path.join(dir, 'sdk') });
+      await request('init', initParams(dir, projectRoot, 'readOnly'));
+      expect((await request('prepareLaunch', launch)).result.kind).toBe('rewrite');
+      await request('sessionStarted', { launchId: 'l1', sessionId: 's1', deviceId: 'PHONE1' });
       expect(fs.readFileSync(calls, 'utf8')).toMatch(/^-s PHONE1 reverse tcp:/m);
 
       child.stdin.destroy();

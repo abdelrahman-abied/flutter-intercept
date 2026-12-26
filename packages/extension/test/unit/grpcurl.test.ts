@@ -2,6 +2,8 @@
 // the panel's copySnippet for gRPC rows, agents' get_request snippet "grpcurl", gRPC-Web (`grpc.web`) in agent views
 // and HAR.
 import { EventEmitter } from 'events';
+import * as fs from 'fs';
+import * as path from 'path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Exchange, Rule } from '@flutter-intercept/proxy';
 import { createAgentApi, type AgentApiDeps } from '../../src/agent/api';
@@ -10,9 +12,13 @@ import { parseToolInput } from '../../src/agent/schema';
 import { AgentToolError, type AppLauncher } from '../../src/agent/types';
 import { toGrpcurl } from '../../src/codegen/grpcurl';
 import { SNIPPET_FORMATS } from '../../src/codegen/snippets';
-import { InterceptController, validateRules, type ControllerHost } from '../../src/ui/controller';
+import { decodeGrpcMessages, decodeHeldMessage, grpcMethodPath } from '../../src/grpc/service';
+import { grpcMockRuleFromExchange, InterceptController, resolveGrpcEdit, validateRules, type ControllerHost } from '../../src/ui/controller';
 import type { HostMsg } from '../../src/ui/protocol';
 import { fakeGrpc, fakeSchema, grpcCall, MESSAGES, METHODS, pb64 } from './grpc.fakes';
+import { cleanUp, problems, setup, tmp } from './v0180.fakes';
+
+afterEach(cleanUp);
 
 const protoSchema = () =>
   fakeSchema(
@@ -153,31 +159,51 @@ describe('copySnippet / get_request snippet with gRPC', () => {
   });
 });
 
-describe('gRPC-Web calls are not resent (owner decision, CONTRACTS §19)', () => {
-  it('the panel and agents refuse with a plain message', async () => {
-    const web = grpcCall({ id: 'w', grpc: { service: 'shop.v1.CartService', method: 'AddItem', statusCode: 0, messagesSent: 1, messagesReceived: 1, web: 'binary' } });
-    const host = new Host();
-    host.exchanges = [web];
-    const sent: unknown[] = [];
-    Object.assign(host, { send: async (r: unknown) => (sent.push(r), { id: 's' }) });
-    const c = new InterceptController({ host, saveRules: () => undefined, getEnabled: () => true, setEnabled: async () => undefined, grpc: fakeGrpc() });
-    const replies: HostMsg[] = [];
-    await c.handle({ type: 'send', request: { method: 'POST', url: web.url }, resentFrom: 'w' }, (m) => replies.push(m));
-    c.dispose();
-    expect((replies[0] as { message: string }).message).toMatch(/Resending gRPC-Web calls comes later: the proxy resends over HTTP\/2/);
-    const api = createAgentApi({
-      host: host as unknown as AgentApiDeps['host'],
-      applyRules: () => undefined,
-      clear: () => undefined,
-      getSettings: () => ({ access: 'readWrite', redactSecrets: true, interceptEnabled: true }),
-      launcher: { launch: vi.fn(), stop: vi.fn(), hotRestart: vi.fn(), sessions: () => [] } as unknown as AppLauncher,
-      projectRoot: () => '/ws/app',
-      grpc: fakeGrpc(),
-    });
-    const e = await api.call('resend_request', { id: 'w', grpc: { messages: ['AA=='] } }).then(() => undefined, (x: unknown) => x);
-    expect(e).toBeInstanceOf(AgentToolError);
-    expect((e as Error).message).toMatch(/resending gRPC-Web calls comes later/);
-    expect(sent).toEqual([]);
+describe('gRPC-Web calls are sent again (CONTRACTS §27.5; agents: agent/api.v0190.test.ts)', () => {
+  const web = (variant: 'binary' | 'text') => grpcCall({ id: 'w', grpc: { service: 'shop.v1.CartService', method: 'AddItem', statusCode: 0, messagesSent: 1, messagesReceived: 1, web: variant } });
+  const message = () => (web('binary').frames ?? []).find((f) => f.dir === 'send')!.base64;
+
+  it('from the panel, as native ones: the messages, and the original by which the proxy knows its kind', async () => {
+    const { host, ask, got } = setup({ grpc: fakeGrpc() });
+    host.push(web('binary'));
+    await ask({ type: 'send', request: { method: 'POST', url: web('binary').url, headers: { 'x-tenant': 'a', 'content-type': 'application/json' } }, resentFrom: 'w' });
+    expect(problems(got)).toEqual([]);
+    expect(host.calls).toEqual([['send', { method: 'POST', url: web('binary').url, headers: { 'x-tenant': 'a' }, grpc: { messages: [message()] }, initiator: 'editor', resentFrom: 'w' }]]);
+  });
+
+  it('below a path (/api/pkg.Service/Method): read with the schema, and sent and mocked with the whole path', async () => {
+    const url = 'https://web.example.com/api/v2/shop.v1.CartService/AddItem';
+    const grpc = fakeGrpc();
+    const call = { ...web('binary'), url };
+    const { host, ask, got } = setup({ grpc });
+    host.push(call);
+    await ask({ type: 'send', request: { method: 'POST', url: `${url}?k=1`, grpc: { messagesJson: [{ sku: 'B2' }] } }, resentFrom: 'w' });
+    expect(problems(got)).toEqual([]);
+    const sent = host.calls[0][1] as { url: string; grpc: { messages: string[] } };
+    expect(sent.url).toBe(`${url}?k=1`);
+    expect(decodeGrpcMessages({ ...call, frames: [{ dir: 'send', at: 1, kind: 'message', size: 4, base64: sent.grpc.messages[0] }] }, grpc)).toMatchObject({ path: '/shop.v1.CartService/AddItem', messages: [{ via: 'schema', json: { sku: 'B2' } }] });
+    expect(grpcMockRuleFromExchange(call, 'r', grpc).match.url).toBe(url);
+
+    // and the message that a breakpoint holds
+    const held = { ...call, id: 'held-below', grpcPause: { kind: 'message' as const, dir: 'send' as const, index: 0, size: 4, base64: sent.grpc.messages[0] } };
+    expect(decodeHeldMessage(held, grpc)).toMatchObject({ via: 'schema', json: { sku: 'B2' } });
+    expect(Buffer.from(resolveGrpcEdit(held, { messageJson: { sku: 'C3' } }, grpc)!.message!, 'base64').equals(Buffer.from(pb64({ sku: 'C3' }), 'base64'))).toBe(true);
+
+    // a native call has no such path, and without its record nobody knows that a call is gRPC-Web
+    expect([grpcMethodPath(url), grpcMethodPath(url, true), grpcMethodPath('https://a.example/AddItem', true), grpcMethodPath('/shop.v1.CartService/AddItem', true)]).toEqual([undefined, '/shop.v1.CartService/AddItem', undefined, '/shop.v1.CartService/AddItem']);
+    await ask({ type: 'send', request: { method: 'POST', url, grpc: { messages: [] } } });
+    expect(problems(got).at(-1)).toMatch(/the URL of a gRPC call ends in/);
+    expect(decodeGrpcMessages({ ...call, grpc: undefined }, grpc).messages[0].via).toBe('raw');
+  });
+
+  it.each([['binary', 'application/grpc-web+proto'], ['text', 'application/grpc-web-text+proto']] as const)('of an opened file (%s): the proxy has no record of it, so the content type says it', async (variant, type) => {
+    const file = path.join(tmp(), 'web.har');
+    fs.writeFileSync(file, JSON.stringify(buildHar([web(variant)], { redact: false })));
+    const { host, ask, got } = setup({ grpc: fakeGrpc(), chooseTrafficFile: async () => file });
+    await ask({ type: 'openTrafficFile' });
+    await ask({ type: 'send', request: { method: 'POST', url: web(variant).url, grpc: { messages: [message()!] } }, resentFrom: 'open-f1-1' });
+    expect(problems(got)).toEqual([]);
+    expect(host.calls).toEqual([['send', { method: 'POST', url: web(variant).url, headers: { 'content-type': type }, grpc: { messages: [message()] }, initiator: 'editor' }]]);
   });
 });
 

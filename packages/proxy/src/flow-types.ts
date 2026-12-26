@@ -13,6 +13,7 @@ import { SseRecorder } from './sse';
 import type { LearnVerdict } from './learn-flow';
 import type { CheckRule } from './check-rule';
 import type { WsConnection } from './ws-messages';
+import type { WsMock } from './ws-mock';
 import { type NetworkProfile } from './network';
 import type {
   Exchange,
@@ -68,8 +69,11 @@ export type Decision =
  * - trace: the trace sink (CONTRACTS §9.2), answered 204 locally, never recorded.
  * - ws-pass / ws-local: WebSocket upgrades (CONTRACTS §11.1), passed through and recorded frame by frame, or
  *   answered locally (block / fault rules, the offline profile).
+ * - ws-mock: a wsMock rule is the server (CONTRACTS §27.1); recorded like ws-pass.
+ * - grpc-web: a gRPC-Web call with a breakpoint, mutate or script rule (CONTRACTS §27.5): streaming passthrough, with
+ *   the gRPC message hooks between the app and the server (grpc-web-relay.ts).
  */
-export type Route = 'plain' | 'h1' | 'h2' | 'denied' | 'trace' | 'ws-pass' | 'ws-local' | 'replay-stream' | 'ws-replay' | 'tunnel' | 'grpc';
+export type Route = 'plain' | 'h1' | 'h2' | 'denied' | 'trace' | 'ws-pass' | 'ws-local' | 'ws-mock' | 'replay-stream' | 'ws-replay' | 'tunnel' | 'grpc' | 'grpc-web';
 
 /** A fault applied to a request: a fault rule, the `offline` profile ('dns'), or a throttle drop ('drop' = reset). */
 export type FlowFault = FaultKind | 'drop';
@@ -145,6 +149,8 @@ export interface Flow {
   learn?: Promise<LearnVerdict | undefined>;
   /** CONTRACTS §20.1: an HTTPS 400 page that may be nginx's "No required SSL certificate was sent". */
   maybeNginx?: boolean;
+  /** CONTRACTS §27.1: the `times` of the mock's rule are used up: the connection goes on when the host removes the rule. */
+  keepMock?: boolean;
   /** REVIEW-14 #1: the server the app's connection goes to (the CONNECT target), for HTTPS requests. */
   dest?: { host: string; port: number };
 }
@@ -166,6 +172,8 @@ export interface StreamState {
   tooBig?: Frame['dir'];
   /** CONTRACTS §26.6: the open connection (messages sent from the panel, message breakpoints). */
   ws?: WsConnection;
+  /** CONTRACTS §27.1: the server of a WebSocket mock. */
+  mock?: WsMock;
 }
 
 export interface MatchOptions {
@@ -178,15 +186,17 @@ export interface MatchOptions {
   /** Treat GraphQL-scoped rules as matching on method + URL alone (preflights). */
   ignoreGraphql?: boolean;
   /**
-   * A WebSocket upgrade: only block / fault / throttle / mapRemote rules and ws:// breakpoints (§26.6) apply,
+   * A WebSocket upgrade: only block / fault / throttle / mapRemote / wsMock rules and ws:// breakpoints (§26.6) apply,
    * GraphQL-scoped rules never do.
    */
   ws?: boolean;
+  /** …asked for by a web page that isn't the app's (WsFlow.foreignPage): no mock answers it. */
+  foreignPage?: boolean;
   /** A TLS passthrough CONNECT (CONTRACTS §14.2): only block and fault rules apply. */
   tunnel?: boolean;
   /** A gRPC call (CONTRACTS §16.2): only grpcMock, block, fault, throttle and sequences of those apply. */
   grpc?: boolean;
-  /** A gRPC-Web call (CONTRACTS §19.1): an HTTP request for which grpcMock rules apply too. */
+  /** A gRPC-Web call (CONTRACTS §19.1): an HTTP request for which grpcMock rules apply too, GraphQL-scoped ones don't. */
   grpcWeb?: boolean;
   /** CONTRACTS §26.9: a request of the app itself while the check runs: this rule is tried before all others. */
   check?: CheckRule;
@@ -206,6 +216,8 @@ export interface MatchResult {
   note?: string;
   /** CONTRACTS §26.9: `rule` is the check's. */
   check?: boolean;
+  /** A WebSocket upgrade: the throttle rule that paces it, also beside a breakpoint or a mock (§26.6, §27.1). */
+  pace?: Extract<RuleAction, { kind: 'throttle' }>;
 }
 
 export interface ReqMeta {
@@ -226,11 +238,35 @@ export interface Paused {
   settle: (d: Decision) => void;
 }
 
-/** One gRPC call through the relay / a local answer (CONTRACTS §16.2). */
-export interface GrpcCall {
+/**
+ * A gRPC call as its hooks see it (grpc-hooks.ts: breakpoints, mutate, scripts), native (GrpcCall) and gRPC-Web
+ * (CONTRACTS §27.5) alike.
+ */
+export interface GrpcHookCall {
   ex: Exchange;
   info: GrpcInfo;
   flow: Flow;
+  /** `/package.Service/Method`: what the codec and the scripts know the call by. */
+  path: string;
+  /** CONTRACTS §17.2: pauses of this call, one at a time (a message per direction, then the end). */
+  pauseChain?: Promise<unknown>;
+  /** What happens to the end of the call (GrpcHooks.grpcPlan). */
+  statusHook?: 'pause' | 'script';
+  /** Hooked links (destroyed with the call, releasing their budget). */
+  transforms?: GrpcMessageTransform[];
+  /** CONTRACTS §18.2: how many messages the call's script has seen. */
+  scriptCalls?: number;
+  /** REVIEW-11 #6: codec work spent on this call by mutate (bytes decoded, ms). */
+  mutateBytes?: number;
+  mutateMs?: number;
+  mutateStopped?: boolean;
+  isLive(): boolean;
+  /** abort(id): end the call for the app and the server. */
+  abort(): void;
+}
+
+/** One gRPC call through the relay / a local answer (CONTRACTS §16.2). */
+export interface GrpcCall extends GrpcHookCall {
   req: OngoingRequest;
   /** The app's stream. */
   stream: http2.ServerHttp2Stream;
@@ -248,20 +284,6 @@ export interface GrpcCall {
   localReset?: boolean;
   /** Response headers time (receiveMs). */
   headAt?: number;
-  /** CONTRACTS §17.2: pauses of this call, one at a time (a message per direction, then the end). */
-  pauseChain?: Promise<unknown>;
-  /** A response-phase breakpoint: the end of the call (its status) is paused too. */
-  statusPause?: boolean;
-  /** Hooked links (destroyed with the call, releasing their budget). */
-  transforms?: GrpcMessageTransform[];
-  /** CONTRACTS §18.2: the script's gRPC hooks for this call, and how many messages it has seen. */
-  scriptStatus?: boolean;
-  scriptCalls?: number;
-  /** REVIEW-11 #6: codec work spent on this call by mutate (bytes decoded, ms). */
-  mutateBytes?: number;
-  mutateMs?: number;
-  mutateStopped?: boolean;
-  isLive(): boolean;
 }
 
 /** On a silent tunnel's raw socket: what its CONNECT said (CONTRACTS §16.2). */

@@ -249,11 +249,10 @@ describe('REVIEW-11 regressions', () => {
     expect(s.message('_B')?.dartClass).toBe('B_');
   });
 
-  it('#1: 32k duplicate names load in under 300 ms, duplicates reported once each (capped) and skipped', () => {
+  it('#1: 32k duplicate names load in under 300 ms, duplicates reported once each (capped) and skipped', async () => {
     const text = `syntax = "proto3"; ${'message X{}'.repeat(32_000)}`;
-    const t = Date.now();
+    await expectWithin(() => one(text), 300);
     const s = one(text);
-    expect(Date.now() - t).toBeLessThan(300 * TIME_SCALE);
     expect(s.messages.filter((m) => m.name === 'X')).toHaveLength(1);
     expect(s.problems[0]).toMatch(/^protos\/x\.proto: X is defined twice; the second one is skipped/);
     // distinct names that collide in Dart stay linear too
@@ -261,9 +260,8 @@ describe('REVIEW-11 regressions', () => {
     const flat = Array.from({ length: 16_000 }, (_, i) => `message A_B${i} {}`).join('');
     const nested = Array.from({ length: 16_000 }, (_, i) => `message B${i} {}`).join('');
     const collide = `syntax = "proto3"; ${flat} message A { ${nested} }`;
-    const t2 = Date.now();
+    await expectWithin(() => one(collide), 300);
     const c = one(collide);
-    expect(Date.now() - t2).toBeLessThan(300 * TIME_SCALE);
     expect(c.message('A.B15999')?.dartClass).toBe('A_B15999_');
   });
 

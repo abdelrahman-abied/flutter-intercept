@@ -15,7 +15,8 @@ export interface FlutterDevice {
 
 export type DeviceKind = 'android-emulator' | 'android-physical' | 'ios-simulator' | 'ios-physical' | 'desktop' | 'web' | 'unknown';
 
-const DESKTOP_IDS = new Set(['macos', 'linux', 'windows']);
+/** `flutter-tester`: Flutter's own headless device on this machine; `flutter devices` doesn't list it. */
+const DESKTOP_IDS = new Set(['macos', 'linux', 'windows', 'flutter-tester']);
 const WEB_IDS = new Set(['chrome', 'edge', 'web-server']);
 
 /** Device kinds we can tell from the id alone (no `flutter devices` call needed), else undefined. */

@@ -246,10 +246,15 @@ describe('the import flow (§24.4)', () => {
     fs.put(`${outside}/shop.swagger2.json`, fixture('shop.swagger2.json'));
     fs.put(`${outside}/shop.insomnia-v5.yaml`, fixture('shop.insomnia-v5.yaml'));
     fs.put(`${outside}/shop/bruno.json`, fixture('shop-bruno/bruno.json'));
+    // §27.7: Bruno's YAML format, a folder and one file (it may hold auth values)
+    fs.put(`${outside}/yml/opencollection.yml`, fixture('shop-opencollection/opencollection.yml'));
+    fs.put(`${outside}/one.yml`, 'opencollection: "1.0.0"\nbundled: true\nitems: []\n');
     for (const [file, text] of [
       ['shop.swagger2.json', /Put the Swagger 2\.0 file in the project/],
       ['shop.insomnia-v5.yaml', /Put the Insomnia file in the project/],
       ['shop/bruno.json', /A Bruno collection is a folder: put the folder in the project/],
+      ['yml/opencollection.yml', /put the folder in the project .* choose its opencollection\.yml/],
+      ['one.yml', /Put the Bruno file in the project/],
     ] as const) {
       vs.errors = [];
       vs.open = `${outside}/${file}`;

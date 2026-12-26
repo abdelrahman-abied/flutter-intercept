@@ -77,6 +77,10 @@
  * are held), "Open file…" and "Open" on a recording, the resilience check (?faultMs=900 per test, ?faultStop=7: it stops by
  * itself after so many), and bodies over 2 KB left out until asked for (?bodies=whole sends them all, ?bodyMs=10 is how long
  * an answer takes). Fixed ids: v18_me, v18_feed, v18_orders, v18_long, v18_chat. ?v18=0 turns the samples off.
+ *
+ * v0.19.0 (CONTRACTS §27, dev/fake-v19.ts), only when asked for: ?apps=2 (to 6) apps, ?wsMock=1 a WebSocket mock with its rule
+ * and connections (v19_prices, v19_prices_over, v19_track; "Mock this" on v19_busy leaves out a lot), ?check=agent a resilience
+ * check that an agent started. With ?apps the second app has an error without a request.
  */
 import type {
   GrpcEdit, AuthFlowSummary, Body, ContractSummary, CorsInfo, Frame, GraphqlInfo, Exchange, HostMsg, NetworkProfile, RequestEdit, ResponseEdit,
@@ -89,6 +93,7 @@ import { describeMutateOps } from '../src/state';
 import { SCRIPT_TEMPLATE } from '../src/scripts';
 import { bodySecretHint, isRecordable, needsApproval, recordingCounts, SHARED_FILE, type RecordingRowSummary, type StepAction } from '../src/scenarios';
 import { createV18, forPanel } from './fake-v18';
+import { createV19 } from './fake-v19';
 import { matches, ruleFromExchange } from '@flutter-intercept/proxy/rules';
 import { describeProfile, presetProfile, type NetworkPresetId } from '@flutter-intercept/proxy/network';
 
@@ -295,7 +300,7 @@ function onViewMsg(msg: ViewMsg) {
       send({ type: 'recordings', recordings });
       send({ type: 'authFlows', flows: authFlows });
       send({ type: 'trafficIssues', issues: trafficIssues });
-      setTimeout(v18.ready, 20); // after the samples of the versions before
+      setTimeout(() => { v18.ready(); v19.ready(); }, 20); // after the samples of the versions before
       break;
     case 'resume': {
       const g = grpcPaused.get(msg.id);
@@ -368,8 +373,9 @@ function onViewMsg(msg: ViewMsg) {
         send({ type: 'rules', rules });
         break;
       }
-      rules = [ruleFromExchange(ex, msg.action, `rule_${Date.now().toString(36)}`), ...rules]; // first, so it wins
-      send({ type: 'rules', rules });
+      const notes: string[] = [];
+      rules = [ruleFromExchange(ex, msg.action, `rule_${Date.now().toString(36)}`, (n) => notes.push(n)), ...rules]; // first, so it wins
+      send({ type: 'rules', rules, ...(notes.length ? { notes } : {}) });
       break;
     }
     case 'send': {
@@ -1876,4 +1882,14 @@ setTimeout(startV17, 0);
 const v18 = createV18({
   params, send, all: () => exchanges, find, update, canRestart: params.get('canRestart') !== '0',
   add: (ex) => record(ex, true),
+  withApp: (c, i) => v19.withApp(c, i),
+  moreErrors: () => v19.errors(),
+});
+
+// ---------------------------------------------------------------- v0.19.0 (CONTRACTS §27)
+
+const v19 = createV19({
+  params, send, all: () => exchanges, update, check: v18.startRun,
+  add: (ex) => { record(ex, true); send({ type: 'exchange', exchange: ex }); },
+  addRule: (r) => { rules = [r, ...rules]; send({ type: 'rules', rules }); },
 });

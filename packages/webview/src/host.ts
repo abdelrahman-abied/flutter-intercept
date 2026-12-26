@@ -39,7 +39,7 @@ const HOST_TYPE_LIST = {
   contract: true, recordings: true, authFlows: true, select: true, exported: true, grpcDecoded: true,
   clientCertificateFile: true, clientCertificateSaved: true, collectionEndpoints: true, collectionExample: true, storeItems: true,
   bodySaved: true, trafficIssues: true,
-  appErrors: true, openedTraffic: true, trafficFileClosed: true, bodies: true, bodyMatches: true, faultEndpoints: true, faultRun: true,
+  appErrors: true, openedTraffic: true, trafficFileClosed: true, bodies: true, bodyMatches: true, faultEndpoints: true, faultRun: true, apps: true,
 } satisfies Record<HostMsg['type'], true>;
 const HOST_TYPES = new Set<string>(Object.keys(HOST_TYPE_LIST));
 

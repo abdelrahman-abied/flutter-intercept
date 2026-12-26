@@ -276,17 +276,24 @@ export function scrubAbsolutePaths(text: string, show: (absPath: string) => stri
 
 // ------------------------------------------------------------------ methods and URLs
 
-/** `/pkg.Service/Method` of a gRPC exchange URL (its path), or undefined. */
-export function grpcMethodPath(url: string): string | undefined {
+/**
+ * `/pkg.Service/Method` of a gRPC URL (its path), or undefined. `web`: a gRPC-Web call, which a gateway may serve below a
+ * path of its own (`/api/pkg.Service/Method`, CONTRACTS §27.5): the last two parts, as `grpcWebPath` in the proxy.
+ */
+export function grpcMethodPath(url: string, web = false): string | undefined {
   let p: string;
   try {
     p = new URL(url).pathname;
   } catch {
     p = url.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/?#]*/i, '').split(/[?#]/)[0];
   }
+  if (web) p = p.slice(Math.max(0, p.lastIndexOf('/', p.lastIndexOf('/') - 1)));
   const m = /^\/([A-Za-z_][A-Za-z0-9_.]*)\/([A-Za-z_][A-Za-z0-9_]*)$/.exec(p);
   return m ? `/${m[1]}/${m[2]}` : undefined;
 }
+
+/** The method of a recorded call. */
+export const grpcMethodOf = (e: Pick<Exchange, 'url' | 'grpc'>): string | undefined => grpcMethodPath(e.url, !!e.grpc?.web);
 
 /**
  * `/pkg.Service/Method` named by a rule URL glob (`https://host/pkg.Svc/Method`, `*\/pkg.Svc/Method`, optionally with a
@@ -371,11 +378,11 @@ function frameBytes(f: Frame): Uint8Array | undefined {
  * `filter` limits which frames are decoded (e.g. the first 20 each way); others are skipped. Never throws.
  */
 export function decodeGrpcMessages(
-  e: Pick<Exchange, 'url' | 'frames'>,
+  e: Pick<Exchange, 'url' | 'frames' | 'grpc'>,
   grpc: Pick<GrpcDeps, 'codec' | 'schema'> | undefined,
   opts: { frames?: readonly Frame[]; filter?: (f: Frame, frameIndex: number) => boolean } = {},
 ): DecodedCall {
-  const methodPath = grpcMethodPath(e.url);
+  const methodPath = grpcMethodOf(e);
   let schema: GrpcSchema | undefined;
   try {
     schema = grpc?.schema();
@@ -460,7 +467,7 @@ export function clearHeldMessageCache(): void {
  * exchange id + pause identity + schema (bounded LRU), and only up to MAX_VIEW_DECODE_BYTES: a larger message comes back
  * `via: 'none'` with an explanation and its first 4 KB as `bytes` (for hex). Undefined when nothing is held.
  */
-export function decodeHeldMessage(e: Pick<Exchange, 'id' | 'url' | 'grpcPause' | 'pausedAt' | 'startedAt'>, grpc: Pick<GrpcDeps, 'codec' | 'schema'> | undefined): DecodedMessage | undefined {
+export function decodeHeldMessage(e: Pick<Exchange, 'id' | 'url' | 'grpc' | 'grpcPause' | 'pausedAt' | 'startedAt'>, grpc: Pick<GrpcDeps, 'codec' | 'schema'> | undefined): DecodedMessage | undefined {
   const p = e.grpcPause;
   if (p?.kind !== 'message' || typeof p.base64 !== 'string') return undefined;
   let schema: GrpcSchema | undefined;
@@ -491,7 +498,7 @@ export function decodeHeldMessage(e: Pick<Exchange, 'id' | 'url' | 'grpcPause' |
       error: `the held message is ${p.size} bytes, over the ${MAX_VIEW_DECODE_BYTES / 1024 / 1024} MB shown decoded; resume it unchanged, drop it, or replace it with message (base64)`,
     };
   } else {
-    decoded = decodeGrpcMessages({ url: e.url, frames: [] }, grpc, { frames: [{ dir: p.dir, at, kind: 'message', base64: p.base64, size: p.size }] }).messages[0];
+    decoded = decodeGrpcMessages({ url: e.url, grpc: e.grpc, frames: [] }, grpc, { frames: [{ dir: p.dir, at, kind: 'message', base64: p.base64, size: p.size }] }).messages[0];
   }
   heldCache.set(key, { schema, decoded });
   while (heldCache.size > HELD_CACHE_ENTRIES) heldCache.delete(heldCache.keys().next().value as string);

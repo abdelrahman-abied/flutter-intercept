@@ -38,6 +38,7 @@ export interface LaunchRecord {
   program: string;
   deviceId?: string;
   deviceKind: DeviceKind;
+  deviceName?: string;
   flutterMode: 'debug' | 'profile';
   /** The proxy port the app was given, and the host it reaches it on. */
   port: number;
@@ -165,7 +166,7 @@ async function prepare(deps: LaunchDeps, p: PrepareLaunchParams): Promise<{ resu
     if (result.webServer || result.webUserProfile) deps.webSkipped?.(`Flutter Intercept: ${result.reason}.`);
     return { result: skip(result.reason) };
   }
-  const base = { launchId: p.launchId, projectRoot: p.projectRoot, deviceId: p.deviceId, deviceKind: p.deviceKind, flutterMode: p.flutterMode as 'debug' | 'profile' };
+  const base = { launchId: p.launchId, projectRoot: p.projectRoot, deviceId: p.deviceId, deviceKind: p.deviceKind, ...(typeof p.deviceName === 'string' ? { deviceName: p.deviceName } : {}), flutterMode: p.flutterMode as 'debug' | 'profile' };
   if (result.kind === 'web') {
     const flags = result.flags;
     deps.log(`[prepareLaunch] Flutter Web device=${result.deviceId} program unchanged, browser proxy ${result.proxyHost}:${result.config[MARKER_KEY]}${flags.some((f) => f.includes('--proxy-pac-url=')) ? ' (PAC, DIRECT fallback)' : ''}`);

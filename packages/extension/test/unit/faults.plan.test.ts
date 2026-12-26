@@ -38,6 +38,11 @@ describe('what is offered', () => {
     expect(Object.keys(c[0]).sort()).toEqual(['count', 'host', 'key', 'method', 'route']);
   });
 
+  it('names the app that called it last, of the calls that say whose they are (CONTRACTS §27.2)', () => {
+    const list = [get('https://api.example.com/a', { app: 'android:1' }), get('https://api.example.com/a', { app: 'ios:2' }), get('https://api.example.com/a'), get('https://api.example.com/b')];
+    for (const l of [list, [...list].reverse()]) expect(faultCandidates(l).map((c) => [c.route, c.app, 'app' in c])).toEqual([['/b', undefined, false], ['/a', 'ios:2', true]]);
+  });
+
   it.each<[string, Partial<Exchange>]>([
     ['POST', { method: 'POST' }],
     ['HEAD', { method: 'HEAD' }],

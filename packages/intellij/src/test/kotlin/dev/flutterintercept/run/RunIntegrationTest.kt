@@ -13,6 +13,10 @@ import dev.flutterintercept.api.DeviceKind
 import dev.flutterintercept.api.InterceptSidecar
 import dev.flutterintercept.api.LaunchPlan
 import dev.flutterintercept.api.LaunchRequest
+import dev.flutterintercept.sidecar.RpcException
+import dev.flutterintercept.sidecar.SidecarProcess
+import dev.flutterintercept.settings.InterceptSettingsState
+import dev.flutterintercept.ui.UiRequestHandler
 import io.flutter.pub.PubRoot
 import io.flutter.run.FlutterDevice
 import io.flutter.run.FlutterLaunchMode
@@ -96,6 +100,7 @@ class RunIntegrationTest : BasePlatformTestCase() {
         assertEquals("emulator-5554", input.request.deviceId)
         assertEquals(DeviceKind.ANDROID_EMULATOR, input.request.deviceKind)
         assertEquals("debug", input.request.flutterMode)
+        assertEquals(emulator.deviceName(), input.request.deviceName)
         assertEquals(listOf("--dart-define=USER=1", "--dart-define=SPACED=a b"), input.request.additionalArgs)
     }
 
@@ -244,7 +249,7 @@ class RunIntegrationTest : BasePlatformTestCase() {
         val calls = CopyOnWriteArrayList<String>()
         project.replaceService(InterceptSidecar::class.java, recordingSidecar(calls), testRootDisposable)
         val handler = NopProcessHandler()
-        SessionWatcher(project, PreparedLaunch("L1", "chrome", "main.dart"), handler).attach()
+        SessionWatcher(project, PreparedLaunch("L1", "chrome", "main.dart", "debug"), handler).attach()
         handler.startNotify()
         handler.notifyTextAvailable("[{\"event\":\"app.webLaunchUrl\",\"params\":{\"url\":\"http://localhost:5/\",\"launched\":true}}]\n", ProcessOutputTypes.STDOUT)
         handler.notifyTextAvailable("[{\"event\":\"app.debugPort\",\"params\":{\"wsUri\":\"ws://127.0.0.1:9/t=/ws\"}}]\n", ProcessOutputTypes.STDOUT)
@@ -261,7 +266,7 @@ class RunIntegrationTest : BasePlatformTestCase() {
         val calls = CopyOnWriteArrayList<String>()
         project.replaceService(InterceptSidecar::class.java, recordingSidecar(calls), testRootDisposable)
         val handler = NopProcessHandler()
-        SessionWatcher(project, PreparedLaunch("L1", "macos", "main.dart"), handler).attach()
+        SessionWatcher(project, PreparedLaunch("L1", "macos", "main.dart", "debug"), handler).attach()
         handler.startNotify()
         handler.notifyTextAvailable("flutter run --machine --dart-define=SECRET\n", ProcessOutputTypes.SYSTEM)
         handler.notifyTextAvailable("[{\"event\":\"app.debugPort\",\"params\":{\"wsUri\":\"ws://127.0.0.1:9/t=/ws\"}}]\n", ProcessOutputTypes.STDOUT)
@@ -280,6 +285,71 @@ class RunIntegrationTest : BasePlatformTestCase() {
             listOf("output $id tool says\nflutter: failed in main()\n", "output $id flutter: later\n", "output $id the last words\n", "ended $id"),
             calls.drop(1),
         )
+    }
+
+    /**
+     * CONTRACTS §27.3, with the Flutter plugin's own class for a running app: the sidecar's `restartApp` becomes the Flutter tool's
+     * `app.restart`, off the UI thread, and is answered with the tool's answer.
+     */
+    fun testRestartAppRestartsTheFlutterAppOfTheSession() {
+        val calls = CopyOnWriteArrayList<String>()
+        project.replaceService(InterceptSidecar::class.java, recordingSidecar(calls), testRootDisposable)
+        val sent = CopyOnWriteArrayList<com.google.gson.JsonObject>()
+        val threads = CopyOnWriteArrayList<Boolean>()
+        val handler = NopProcessHandler()
+        val app = runningFlutterApp(handler) { line ->
+            threads.add(com.intellij.openapi.application.ApplicationManager.getApplication().isDispatchThread)
+            sent.add(com.google.gson.JsonParser.parseString(line).asJsonObject)
+        }
+        SessionWatcher(project, PreparedLaunch("L1", "macos", "main.dart", "debug"), handler).attach() // STARTED already
+        handler.startNotify()
+        waitFor { calls.isNotEmpty() }
+        val id = calls[0].split(" ")[2]
+        fun ask(sessionId: String) = UiRequestHandler.handle("restartApp", com.google.gson.JsonObject().apply { addProperty("sessionId", sessionId) })
+        fun problem(f: CompletableFuture<Any?>): RpcException {
+            waitFor { f.isDone }
+            return try { f.get(); null } catch (e: java.util.concurrent.ExecutionException) { e.cause as RpcException }!!
+        }
+
+        val restarted = ask(id)
+        waitFor { sent.isNotEmpty() }
+        assertEquals("app.restart", sent[0].get("method").asString)
+        val params = sent[0].getAsJsonObject("params")
+        assertEquals("app-1", params.get("appId").asString)
+        assertTrue(params.get("fullRestart").asBoolean)
+        assertEquals(listOf(false), threads.toList())
+        assertFalse(restarted.isDone)
+        app.answer(sent[0], "\"result\":{\"code\":0,\"message\":\"\"}")
+        waitFor { restarted.isDone }
+        assertNull(restarted.get())
+
+        // The code doesn't compile, then the tool throws: a sentence each, nothing of the tool's own text.
+        val broken = ask(id)
+        waitFor { sent.size == 2 }
+        app.answer(sent[1], "\"result\":{\"code\":1,\"message\":\"DevFS synchronization failed\"}")
+        assertEquals(AppRestarts.BUILD, problem(broken).message)
+        val failed = ask(id)
+        waitFor { sent.size == 3 }
+        app.answer(sent[2], "\"error\":\"app 'app-1' not found\"")
+        assertEquals(AppRestarts.FAILED, problem(failed).message)
+        // The Flutter plugin leaves such an app in the state RESTARTING: the next one still goes through.
+        val again = ask(id)
+        waitFor { sent.size == 4 }
+        assertFalse(again.isDone)
+
+        // The process ends: the Flutter plugin never answers what it had open, we do. Nothing is left of the session.
+        handler.destroyProcess()
+        assertEquals(AppRestarts.CLOSED, problem(again).message)
+        assertEquals("not_found", problem(ask(id)).code)
+        assertEquals("not_found", problem(ask("nope")).code)
+        assertEquals("invalid", try { UiRequestHandler.handle("restartApp", null); null } catch (e: RpcException) { e.code })
+        assertEquals(4, sent.size)
+    }
+
+    fun testTheSidecarIsToldThatThisPluginCanRestart() {
+        val params = SidecarProcess.initParams(app.toFile(), listOf(app.toString()), InterceptSettingsState())
+        assertEquals(mapOf("restart" to true), params["capabilities"])
+        assertEquals(setOf("dataDir", "workspaceFolders", "settings", "theme", "ide", "capabilities"), params.keys)
     }
 
     /** Real device: the Flutter plugin's own command line for the patched copy, run with flutter, root library checked. */
@@ -314,7 +384,7 @@ class RunIntegrationTest : BasePlatformTestCase() {
                 if (outputType == ProcessOutputTypes.STDOUT) events.feed(event.text)
             }
         })
-        SessionWatcher(project, PreparedLaunch(input.request.launchId, deviceId, original.name), handler).attach()
+        SessionWatcher(project, PreparedLaunch(input.request.launchId, deviceId, original.name, input.request.flutterMode), handler).attach()
         handler.startNotify()
         try {
             // The plugin's command has --start-paused: the VM service comes first, the app starts once resumed.
@@ -354,6 +424,32 @@ class RunIntegrationTest : BasePlatformTestCase() {
             sdk.flutterRun(PubRoot.forDirectory(root)!!, main, device, RunMode.RUN, FlutterLaunchMode.DEBUG, project, *config.fields.additionalArgsParsed)
                 .createGeneralCommandLine(project)
         }
+
+    /** The Flutter tool behind a [runningFlutterApp]. */
+    private class FlutterTool(private val daemon: io.flutter.run.daemon.DaemonApi) {
+        fun answer(request: com.google.gson.JsonObject, body: String) {
+            val dispatch = daemon.javaClass.getDeclaredMethod("dispatch", com.google.gson.JsonObject::class.java, Class.forName("io.flutter.run.daemon.DaemonEvent\$Listener"))
+            dispatch.isAccessible = true
+            dispatch.invoke(daemon, com.google.gson.JsonParser.parseString("{\"id\":${request.get("id")},$body}").asJsonObject, null)
+        }
+    }
+
+    /** The Flutter plugin's `FlutterApp`, started, as [handler]'s app; [send] gets what it says to `flutter run`. Nothing of this is public. */
+    private fun runningFlutterApp(handler: com.intellij.execution.process.ProcessHandler, send: (String) -> Unit): FlutterTool {
+        val daemon = io.flutter.run.daemon.DaemonApi::class.java.getDeclaredConstructor(java.util.function.Consumer::class.java)
+            .apply { isAccessible = true }.newInstance(java.util.function.Consumer<String> { send(it) })
+        val type = io.flutter.run.daemon.FlutterApp::class.java
+        val flutterApp = type.declaredConstructors.single().apply { isAccessible = true }
+            .newInstance(project, RunMode.DEBUG, emulator, handler, env(config()), daemon, com.intellij.execution.configurations.GeneralCommandLine("flutter"))
+        fun call(name: String, param: Class<*>, value: Any) = type.getDeclaredMethod(name, param).apply { isAccessible = true }.invoke(flutterApp, value)
+        call("setAppId", String::class.java, "app-1")
+        call("changeState", io.flutter.run.daemon.FlutterApp.State::class.java, io.flutter.run.daemon.FlutterApp.State.STARTED)
+        @Suppress("UNCHECKED_CAST")
+        val key = type.getDeclaredField("FLUTTER_APP_KEY").apply { isAccessible = true }.get(null) as com.intellij.openapi.util.Key<Any>
+        handler.putUserData(key, flutterApp)
+        com.intellij.openapi.util.Disposer.register(testRootDisposable, flutterApp as com.intellij.openapi.Disposable)
+        return FlutterTool(daemon)
+    }
 
     private fun recordingSidecar(calls: MutableList<String>) = object : InterceptSidecar {
         override fun isEnabled() = true

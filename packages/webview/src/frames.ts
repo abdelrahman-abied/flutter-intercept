@@ -58,8 +58,9 @@ export function kindTitle(
 export function dirArrow(f: Pick<Frame, 'dir'>): string {
   return f.dir === 'send' ? '↑' : '↓';
 }
-export function dirLabel(f: Pick<Frame, 'dir'>): string {
-  return f.dir === 'send' ? 'Sent by the app' : 'Received from the server';
+/** `mocked`: a WebSocket mock takes the server's place (CONTRACTS §27.1). */
+export function dirLabel(f: Pick<Frame, 'dir'>, mocked = false): string {
+  return f.dir === 'send' ? 'Sent by the app' : mocked ? 'Sent by the mock' : 'Received from the server';
 }
 
 /** Time since the connection opened: "+0.042 s", "+12.4 s", "+3m 02s", "+1h 04m". */

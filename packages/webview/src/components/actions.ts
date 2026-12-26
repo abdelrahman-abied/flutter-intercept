@@ -8,9 +8,10 @@ import { canResend, describeMutateOp, exchangeById, grpcUnsendable, isOpenedId, 
 import { resend as resendExchange } from '../state/composer';
 import { corsRuleFor, isNative, NATIVE_READ_ONLY, routeGlob } from '../coverage';
 import { newId, splitUrl } from '../util';
+import { isWsPattern } from '../ws';
 import { isTunnel, TUNNEL_NO_ACTION } from '../connection';
 import { expireTokenLabel } from '../scenarios';
-import { GRPC_TUNNEL_NO_ACTION, GRPC_WEB_LATER, grpcPath, isGrpc, isGrpcTunnel, isGrpcWeb } from '../grpc';
+import { GRPC_TUNNEL_NO_ACTION, grpcPath, isGrpc, isGrpcTunnel } from '../grpc';
 import type { MenuItem } from './bits';
 
 export interface ExchangeActions {
@@ -32,7 +33,7 @@ export interface ExchangeActions {
   menuItems: MenuItem[];
   resendDisabled?: string; // reason when "Resend" can't be used
   /** Why each intercept action can't be used for this exchange (absent = it can). */
-  off: { mock?: string; block?: string; breakpoint?: string; edit?: string; generate?: string; copy?: string; expire?: string; rules?: string; script?: string };
+  off: { mock?: string; block?: string; breakpoint?: string; edit?: string; generate?: string; copy?: string; expire?: string; rules?: string };
   /** CONTRACTS §18: open the rule editor on a new rewrite / script / map remote rule for this route (unsaved). */
   newRule: (kind: TemplateKind) => void;
   /** The "Rewrite / Script / Map remote for this…" menu items. */
@@ -45,7 +46,8 @@ export interface ExchangeActions {
   compareWithOriginal?: () => void;
 }
 
-const WS_NO_MOCK = 'Mock rules don\'t apply to WebSocket upgrades — block it or add a fault instead';
+/** CONTRACTS §27.1: what "Mock this" makes of a WebSocket. */
+export const MOCK_WS_TITLE = 'A mock that answers this WebSocket like the recorded server did: its first messages, then a reply per message of the app';
 const WS_NO_RESEND = 'A WebSocket connection can\'t be resent';
 
 /** CONTRACTS §16.2 / §16.5 / §18: what doesn't apply to a gRPC call, and why. */
@@ -65,9 +67,7 @@ export function interceptOff(ex: Exchange): ExchangeActions['off'] {
     return { mock: t, breakpoint: t, edit: t, generate: t, copy: t, expire: t, rules: t };
   }
   // A gRPC call: every rule (mock → grpcMock) and resend apply (§18); snippets, generators and the preset don't.
-  // CONTRACTS §19.1: gRPC-Web is an HTTP request (mock → grpcMock, block, HTTP-level breakpoints, rewrite, map remote,
-  // CORS); the message-level tools (and resend) come later.
-  if (isGrpcWeb(ex)) return { ...GRPC_OFF, edit: GRPC_WEB_LATER, script: GRPC_WEB_LATER };
+  // CONTRACTS §27.5: gRPC-Web too.
   if (isGrpc(ex)) return canResend(ex) ? { ...GRPC_OFF } : { ...GRPC_OFF, edit: 'Wait until the call has finished' };
   // CONTRACTS §14.2: a TLS passthrough tunnel has no request to mock, pause, copy or resend — only Block applies.
   if (isTunnel(ex)) {
@@ -75,7 +75,7 @@ export function interceptOff(ex: Exchange): ExchangeActions['off'] {
   }
   const off: ExchangeActions['off'] = {};
   if (ex.kind === 'websocket') {
-    off.mock = WS_NO_MOCK;
+    if (!isWsPattern(ex.url)) off.mock = 'Its address doesn\'t start with ws:// or wss://, which a WebSocket mock needs';
     off.edit = WS_NO_RESEND;
     off.rules = 'Rewrite, script and map remote rules are for HTTP requests and gRPC calls — not WebSocket connections';
   } else if (!canResend(ex)) {
@@ -118,8 +118,6 @@ export function useExchangeActions(ex: Exchange): ExchangeActions {
     ? NATIVE_READ_ONLY
     : isGrpcTunnel(ex)
       ? GRPC_TUNNEL_NO_ACTION
-    : isGrpcWeb(ex)
-      ? GRPC_WEB_LATER
     : isGrpc(ex)
       ? (!canResend(ex) ? 'Wait until the call has finished'
         : grpcUnsendable(ex) ? `${grpcUnsendable(ex)} Use “Edit and resend”.` : undefined)
@@ -140,8 +138,8 @@ export function useExchangeActions(ex: Exchange): ExchangeActions {
   };
   const createRule = (requested: RuleAction['kind']) => {
     if (isNative(ex) || (requested !== 'block' && isTunnel(ex))) return;
-    // CONTRACTS §16.4: "Mock this" on a gRPC call makes a gRPC mock answering with this call's messages and status.
-    const kind = isGrpc(ex) && requested === 'mock' ? 'grpcMock' : requested;
+    // CONTRACTS §16.4 / §27.1: "Mock this" on a gRPC call or a WebSocket makes a mock with what was recorded of it.
+    const kind = requested !== 'mock' ? requested : isGrpc(ex) ? 'grpcMock' : ex.kind === 'websocket' ? 'wsMock' : 'mock';
     dispatch({ type: 'awaitRule', kind });
     post({ type: 'createRuleFromExchange', id: ex.id, action: kind });
   };
@@ -190,12 +188,11 @@ export function useExchangeActions(ex: Exchange): ExchangeActions {
     { label: 'Generate test fixture', onSelect: generateFixture, disabled: !!fixtureOff, title: fixtureOff ?? 'A JSON fixture and a test that mocks this request' },
   ];
   const newRule = (kind: TemplateKind) => {
-    if (off.rules || (kind === 'script' && off.script)) return;
+    if (off.rules) return;
     dispatch({ type: 'newRuleFrom', rule: ruleTemplateFor(ex, kind) });
   };
   const ruleItems: MenuItem[] = (Object.keys(TEMPLATE_LABEL) as TemplateKind[]).map((k) => {
-    const why = off.rules ?? (k === 'script' ? off.script : undefined);
-    return { label: TEMPLATE_LABEL[k], onSelect: () => newRule(k), ...(why ? { disabled: true, title: why } : { title: TEMPLATE_TITLE[k] }) };
+    return { label: TEMPLATE_LABEL[k], onSelect: () => newRule(k), ...(off.rules ? { disabled: true, title: off.rules } : { title: TEMPLATE_TITLE[k] }) };
   });
   // CONTRACTS §25.5: the older one is the left side of the diff.
   const compare = (a: string, b: string) => post({ type: 'compareExchanges', a, b });
@@ -215,7 +212,7 @@ export function useExchangeActions(ex: Exchange): ExchangeActions {
     ...(picked ? [{ label: 'Cancel compare', title: `Forget ${shortRouteLabel(picked)}`, onSelect: () => dispatch({ type: 'selectForCompare' }) }] : []),
     ...(compareWithOriginal ? [{ label: 'Compare with original', title: 'Open this request and the one it was resent from in the editor\'s diff', onSelect: compareWithOriginal }] : []),
   ];
-  const mock: MenuItem = { label: 'Mock this', onSelect: () => createRule('mock'), separatorBefore: true, disabled: !!off.mock, title: off.mock };
+  const mock: MenuItem = { label: 'Mock this', onSelect: () => createRule('mock'), separatorBefore: true, disabled: !!off.mock, title: off.mock ?? (ex.kind === 'websocket' ? MOCK_WS_TITLE : undefined) };
   const last: MenuItem[] = [
     { ...compareItems[0], separatorBefore: true },
     ...compareItems.slice(1),

@@ -23,6 +23,13 @@
  * at least 1 s more for it.
  *
  * `unauthorized` comes last for all endpoints: an app that signs the user out would not call the others any more.
+ *
+ * **Started by an agent** (§27.3) the clock alone moves the check on: each test has the same 3 s + 2.5 s, whatever the links of an error say.
+ * They depend on the error's full text, which an agent can have a hand in: the time of the next test would confirm its guess of a secret.
+ *
+ * **With `app`** (§27.2) only that app is tested: its requests, its errors, its restarts and its stops. The proxy leaves the requests
+ * it knows to be another app's alone. A new app or isolate is only known once its first trace is in: when that names another
+ * app, the test is done again and none of its tries is used up. A request that never names an app counts as this one's.
  */
 import type { Exchange, Rule } from '@flutter-intercept/proxy';
 import type { AppError } from '../errors/types';
@@ -46,6 +53,8 @@ export const RESTART_LIMIT_MS = 90_000;
 /** A request that has the rule but no answer after this (a server that hangs) wasn't a test. */
 export const ANSWER_LIMIT_MS = TIMEOUT_ANSWER_MS + 25_000;
 export const MAX_ATTEMPTS = 3;
+/** Requests of another app that took a test's rule: more than this is somebody playing, and they count as tries. */
+export const MAX_FOREIGN = 10;
 /** `offline`: a browser resends within milliseconds of the closed connection. */
 export const RESEND_MS = 500;
 /** `durationMs` is taken a moment after the answer went out. */
@@ -56,14 +65,16 @@ export interface FaultRunnerDeps {
   exchanges(): readonly Exchange[];
   /**
    * `InterceptProxy.setCheckRule`: before all other rules, for the app's own requests only (no `send()`, no preflight), and its
-   * answers are never cached. So every request with this rule's id is the app's.
+   * answers are never cached. So every request with this rule's id is the app's. `app`: not for requests known to be another one's.
    */
-  setCheckRule(rule: Rule | undefined): void;
-  /** VS Code: a hot restart, resolved when the app has started again. Absent = not offered. */
-  restartApp?(): Promise<void>;
+  setCheckRule(rule: Rule | undefined, app?: string): void;
+  /** A hot restart of `app`, else of all in debug mode; resolved when it has started again. Absent = not offered. */
+  restartApp?(app?: string): Promise<void>;
   errors(): readonly AppError[];
-  /** The debugger has stopped the app. Absent = not known here. */
-  appStopped?(): boolean;
+  /** The debugger has stopped the app (`app`, else any). Absent = not known here. */
+  appStopped?(app?: string): boolean;
+  /** `app` and the processes it had before on the same device: their answers show what an endpoint sends. Absent = only itself. */
+  processesOf?(app: string): ReadonlySet<string>;
   /** `InterceptProxy.abort`: ends a request that still waits for its made-up answer (`timeout`) when the check ends before it. */
   release?(exchangeId: string): void;
   log?(m: string): void;
@@ -72,11 +83,20 @@ export interface FaultRunnerDeps {
   clearTimeout?(t: unknown): void;
 }
 
+export interface FaultStart {
+  endpoints: string[];
+  cases: FaultCase[];
+  restart: boolean;
+  /** `Exchange.app`: only this one is tested. */
+  app?: string;
+  by?: 'agent';
+}
+
 export interface FaultRunner {
   /** What the user can choose from. */
   candidates(): FaultCandidate[];
   /** Throws a readable error when it can't start; no rule is set then. */
-  start(o: { endpoints: string[]; cases: FaultCase[]; restart: boolean }): void;
+  start(o: FaultStart): void;
   /** By the user, or because interception, the proxy or the traffic is gone. */
   stop(): void;
   /** A copy of the running or last check. */
@@ -88,6 +108,8 @@ export interface FaultRunner {
   /** `appStopped()` changed. */
   onAppStopped(): void;
   sessionEnded(): void;
+  /** CONTRACTS §27.2: a second running app has the id of the one that is checked: it would get the bad answers too. */
+  twinStarted(): void;
   dispose(): void;
   onDidChange(l: () => void): { dispose(): void };
 }
@@ -96,6 +118,8 @@ interface Test {
   endpoint: PlannedEndpoint;
   case: FaultCase;
   attempts: number;
+  /** Requests of another app that took its rule. */
+  foreign: number;
 }
 
 interface Active {
@@ -116,6 +140,8 @@ interface Active {
   oldRun?: string;
   /** 20 s without a call: another endpoint may have the turn. */
   idle?: boolean;
+  /** Nobody had called this endpoint in the check before. */
+  firstCall?: boolean;
 }
 
 const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
@@ -130,6 +156,7 @@ export const PROBLEMS = {
   traffic: 'The recorded traffic could not be read.',
   errors: "The app's errors could not be read.",
   session: 'The app was closed before the check was done.',
+  twins: 'Another app with the same process number started, so the check could not tell the two apart.',
   other: 'Something went wrong in the check itself; the log says what.',
 } as const;
 type ProblemText = (typeof PROBLEMS)[keyof typeof PROBLEMS];
@@ -166,6 +193,8 @@ export function createFaultRunner(deps: FaultRunnerDeps): FaultRunner {
   let answered = new Set<string>();
   /** When the app last called each endpoint, while a test waits. */
   let lastCall = new Map<string, number>();
+  /** The tests that have a result, by their requests: the trace that says whose a request was can still come. */
+  let tested = new Map<string, Test>();
   /** Requests of the `timeout` test the app still waits on. */
   const held = new Set<string>();
   /** A hot restart on its way, also one of a check that was stopped: never two at once. */
@@ -238,7 +267,7 @@ export function createFaultRunner(deps: FaultRunnerDeps): FaultRunner {
 
   function setRule(rule: Rule): void {
     ruleSet = true; // before the call: one that throws may have set it all the same
-    need(PROBLEMS.set, () => deps.setCheckRule(rule));
+    need(PROBLEMS.set, () => deps.setCheckRule(rule, run!.app));
     // over already: the host stopped the check, or passed the request on, from inside that call
     if (active?.rule !== rule || active.exchangeId !== undefined) {
       ruleSet = true;
@@ -276,7 +305,7 @@ export function createFaultRunner(deps: FaultRunnerDeps): FaultRunner {
 
   /** The debugger has stopped the app, or it runs again. */
   function appStopped(): void {
-    const on = run?.state === 'running' && deps.appStopped?.() === true;
+    const on = run?.state === 'running' && deps.appStopped?.(run.app) === true;
     if (on === (stoppedAt !== undefined)) return;
     const t = now();
     if (on) {
@@ -340,13 +369,7 @@ export function createFaultRunner(deps: FaultRunnerDeps): FaultRunner {
     queue = [];
     run.state = state;
     if (problem) run.problem = ruleSet ? PROBLEMS.left : problem;
-    for (const id of held) {
-      try {
-        deps.release?.(id);
-      } catch (e) {
-        log(`Resilience check: a waiting request could not be ended: ${message(e)}`);
-      }
-    }
+    for (const id of held) release(id);
     held.clear();
     changed();
   }
@@ -397,7 +420,7 @@ export function createFaultRunner(deps: FaultRunnerDeps): FaultRunner {
     a.oldRun = newestRun();
     setRule(a.rule);
     if (active !== a) return; // the host stopped the check from inside
-    const p = need(PROBLEMS.restart, () => deps.restartApp!());
+    const p = need(PROBLEMS.restart, () => deps.restartApp!(run!.app));
     const over = () => {
       if (restart === p) restart = undefined;
     };
@@ -428,10 +451,26 @@ export function createFaultRunner(deps: FaultRunnerDeps): FaultRunner {
     });
   }
 
-  /** `Exchange.run` of the newest request that has one. */
+  /** §27.3: nothing an error says may change when the next test begins. */
+  const steady = (): boolean => run?.by === 'agent';
+  /** From the end of the 3 s on, for the links. The user's own check only waits when there is an error without one. */
+  const settling = (): number => (steady() ? LINK_WAIT_MS : 0);
+
+  /** Known to be from another app than the one that is tested. */
+  const isForeign = (e: Exchange): boolean => run?.app !== undefined && e.app !== undefined && e.app !== run.app;
+
+  /** What may show how the endpoints of `app` answer. */
+  function trafficOf(app: string | undefined): readonly Exchange[] {
+    const all = deps.exchanges();
+    if (app === undefined) return all;
+    const own = deps.processesOf?.(app) ?? new Set([app]);
+    return all.filter((e) => e.app === undefined || own.has(e.app));
+  }
+
+  /** `Exchange.run` of the app's newest request that has one. */
   function newestRun(): string | undefined {
     let best: Exchange | undefined;
-    for (const e of need(PROBLEMS.traffic, () => deps.exchanges())) if (e.run && (!best || e.startedAt >= best.startedAt)) best = e;
+    for (const e of need(PROBLEMS.traffic, () => deps.exchanges())) if (e.run && !isForeign(e) && (!best || e.startedAt >= best.startedAt)) best = e;
     return best?.run;
   }
 
@@ -483,6 +522,11 @@ export function createFaultRunner(deps: FaultRunnerDeps): FaultRunner {
     if (held.size && isFinal(e)) held.delete(e.id);
     const a = active;
     if (!a || run?.state !== 'running') return;
+    if (isForeign(e) && !(a.exchangeId === undefined && e.matchedRuleId === a.rule.id)) {
+      if (a.ids.includes(e.id)) foreign(a);
+      else notAfterAll(e.id);
+      return;
+    }
     if (a.exchangeId !== undefined) {
       if (e.id === a.exchangeId) followed(a, e);
       else if (e.matchedRuleId === a.rule.id && !a.ids.includes(e.id)) resent(a, e);
@@ -504,7 +548,7 @@ export function createFaultRunner(deps: FaultRunnerDeps): FaultRunner {
    */
   function gaveWay(a: Active): void {
     const { endpoint } = a.test;
-    endpoint.changed = need(PROBLEMS.traffic, () => changedFromRecorded(deps.exchanges(), endpoint.key));
+    endpoint.changed = need(PROBLEMS.traffic, () => changedFromRecorded(trafficOf(run!.app), endpoint.key));
     const tests = [a.test, ...queue];
     queue = tests.filter((t) => t.endpoint !== endpoint || caseApplies(endpoint, t.case));
     for (const t of tests) if (!queue.includes(t)) setResult(t, { state: 'not-applicable' });
@@ -518,12 +562,13 @@ export function createFaultRunner(deps: FaultRunnerDeps): FaultRunner {
     a.exchangeId = e.id;
     a.ids.push(e.id);
     answered.add(e.id);
+    a.firstCall = !calledKeys.has(a.test.endpoint.key);
     calledKeys.add(a.test.endpoint.key);
     if (a.test.case === 'timeout' && !isFinal(e)) held.add(e.id);
     const restarting = a.phase === 'restarting';
     a.phase = 'answering';
     startTimer(ANSWER_LIMIT_MS, () => failedAttempt(a));
-    if (restarting && a.oldRun !== undefined && e.run === a.oldRun) return again(a);
+    if (restarting && ((a.oldRun !== undefined && e.run === a.oldRun) || isForeign(e))) return again(a);
     setResult(a.test, { state: 'testing', exchangeId: e.id });
     changed();
     if (active === a) followed(a, e);
@@ -535,7 +580,8 @@ export function createFaultRunner(deps: FaultRunnerDeps): FaultRunner {
     if (active !== a) return;
     a.ids.push(e.id);
     answered.add(e.id);
-    if (a.phase !== 'watching' || a.errorId !== undefined) return; // two calls at once, or the app has said it already
+    if (a.phase !== 'watching' || (a.errorId !== undefined && !steady())) return; // two calls at once, or the app has said it already
+    a.errorId = undefined; // found again with the new answer
     a.exchangeId = e.id;
     a.phase = 'answering';
     startTimer(ANSWER_LIMIT_MS, () => failedAttempt(a));
@@ -544,9 +590,9 @@ export function createFaultRunner(deps: FaultRunnerDeps): FaultRunner {
     if (active === a) followed(a, e);
   }
 
-  /** The app from before the restart took the rule: a new one, for the app that is on its way. */
+  /** The app from before the restart, or another one, took the rule: a new one, for the app that is on its way. */
   function again(a: Active): void {
-    for (const id of a.ids) answered.delete(id);
+    forgetCalls(a);
     a.ids = [];
     a.exchangeId = undefined;
     a.rule = newRule(a.test);
@@ -556,10 +602,48 @@ export function createFaultRunner(deps: FaultRunnerDeps): FaultRunner {
     restartLimit();
   }
 
+  /** Its requests were no test. One that still waits for the made-up answer needn't any longer. */
+  function forgetCalls(a: Active): void {
+    for (const id of a.ids) {
+      answered.delete(id);
+      if (held.delete(id)) release(id);
+    }
+  }
+
+  function release(id: string): void {
+    try {
+      deps.release?.(id);
+    } catch (e) {
+      log(`Resilience check: a waiting request could not be ended: ${message(e)}`);
+    }
+  }
+
+  /** §27.2: the request with the bad answer is another app's: that was no test of this one, whatever it looked like so far. */
+  function foreign(a: Active): void {
+    const { test } = a;
+    if (test.foreign++ >= MAX_FOREIGN) return failedAttempt(a);
+    forgetCalls(a);
+    if (a.firstCall) calledKeys.delete(test.endpoint.key);
+    queue.unshift(test);
+    next();
+  }
+
+  /** The same, known only once the test had its result. */
+  function notAfterAll(id: string): void {
+    const test = tested.get(id);
+    if (!test || test.foreign++ >= MAX_FOREIGN) return;
+    tested.delete(id);
+    answered.delete(id);
+    setResult(test, { state: 'waiting' });
+    queue.unshift(test); // before the ones of `unauthorized`
+    changed();
+  }
+
   const isFinal = (e: Exchange) => e.state !== 'pending' && e.state !== 'paused-request' && e.state !== 'paused-response';
 
   /** News of the request that has the bad answer. */
   function followed(a: Active, e: Exchange): void {
+    if (isForeign(e)) return foreign(a);
     // its trace arrived and says that the app before the restart sent it
     if (a.oldRun !== undefined && e.run === a.oldRun) return failedAttempt(a);
     if (a.phase !== 'answering' || !isFinal(e)) return;
@@ -587,7 +671,7 @@ export function createFaultRunner(deps: FaultRunnerDeps): FaultRunner {
     a.phase = 'watching';
     a.answeredAt = at;
     a.until = at + WATCH_MS;
-    const rest = () => startTimer(Math.max(0, a.until! - now()), () => closeWindow(a), AFTER_STOP_MS);
+    const rest = () => startTimer(Math.max(0, a.until! + settling() - now()), () => closeWindow(a), AFTER_STOP_MS + settling());
     if (ruleSet) {
       startTimer(Math.max(0, at + RESEND_MS - now()), () => {
         clearRule();
@@ -597,7 +681,7 @@ export function createFaultRunner(deps: FaultRunnerDeps): FaultRunner {
     judge(a);
   }
 
-  const appErrors = () => need(PROBLEMS.errors, () => deps.errors());
+  const appErrors = () => need(PROBLEMS.errors, () => deps.errors().filter((e) => run?.app === undefined || e.app === undefined || e.app === run.app));
 
   type Verdict = 'ours' | 'open' | 'no';
 
@@ -625,7 +709,7 @@ export function createFaultRunner(deps: FaultRunnerDeps): FaultRunner {
     a.errorId = err.id;
     setResult(a.test, { state: 'error', exchangeId: a.exchangeId, errorId: err.id });
     // The app gave up on its own (`Future.timeout` leaves the connection open): that is its answer.
-    if (a.phase === 'answering') watch(a, now());
+    if (a.phase === 'answering' && !steady()) watch(a, now());
     changed();
   }
 
@@ -635,7 +719,7 @@ export function createFaultRunner(deps: FaultRunnerDeps): FaultRunner {
     if (a.errorId === undefined) {
       const t = now();
       const open = appErrors().filter((e) => verdict(a, e) === 'open');
-      const settled = open.find((e) => t - e.lastAt >= LINK_WAIT_MS);
+      const settled = open.find((e) => steady() || t - e.lastAt >= LINK_WAIT_MS);
       if (settled) decided(a, settled);
       else if (open.length) {
         const first = Math.min(...open.map((e) => e.lastAt));
@@ -646,12 +730,13 @@ export function createFaultRunner(deps: FaultRunnerDeps): FaultRunner {
         changed();
       }
     }
+    for (const id of a.ids) tested.set(id, a.test);
     if (active === a) next();
   }
 
   // ---- from outside
 
-  function start(o: { endpoints: string[]; cases: FaultCase[]; restart: boolean }): void {
+  function start(o: FaultStart): void {
     if (disposed) throw new Error('The resilience check is not available any more.');
     if (run?.state === 'running') throw new Error('A resilience check is already running. Stop it first.');
     const cases = FAULT_CASES.filter((c) => Array.isArray(o?.cases) && o.cases.includes(c));
@@ -660,22 +745,27 @@ export function createFaultRunner(deps: FaultRunnerDeps): FaultRunner {
     if (!cases.length) throw new Error('Choose at least one test.');
     if (keys.length > MAX_FAULT_ENDPOINTS) throw new Error(`Choose at most ${MAX_FAULT_ENDPOINTS} endpoints.`);
     const restart = o.restart === true;
+    const { app } = o;
     if (restart && !deps.restartApp) throw new Error("The app can't be restarted from here. Run the check without restarts.");
     let planned: PlannedEndpoint[];
     let startedAt: number;
     try {
-      planned = planEndpoints(need(PROBLEMS.traffic, () => deps.exchanges()), keys);
+      planned = planEndpoints(need(PROBLEMS.traffic, () => trafficOf(app)), keys);
       startedAt = now();
     } catch (e) {
       throw notStarted(e);
     }
-    if (planned.length < keys.length) throw new Error('A chosen endpoint is not in the recorded traffic any more. Use the app for a moment and choose again.');
+    if (planned.length < keys.length) {
+      throw new Error(`A chosen endpoint is not in the recorded traffic${app === undefined ? ' any more' : ' of this app'}. Use the app for a moment and choose again.`);
+    }
 
     const before = run;
     run = {
       state: 'running',
       restart,
       startedAt,
+      ...(app !== undefined ? { app } : {}),
+      ...(o.by === 'agent' ? { by: 'agent' as const } : {}),
       endpoints: planned.map((p) => ({
         key: p.key,
         method: p.method,
@@ -684,11 +774,12 @@ export function createFaultRunner(deps: FaultRunnerDeps): FaultRunner {
         cases: Object.fromEntries(cases.map((c) => [c, { state: caseApplies(p, c) ? 'waiting' : 'not-applicable' } satisfies FaultResult])),
       })),
     };
-    const tests = planned.flatMap((endpoint) => cases.filter((c) => caseApplies(endpoint, c)).map((c): Test => ({ endpoint, case: c, attempts: 0 })));
+    const tests = planned.flatMap((endpoint) => cases.filter((c) => caseApplies(endpoint, c)).map((c): Test => ({ endpoint, case: c, attempts: 0, foreign: 0 })));
     queue = [...tests.filter((t) => t.case !== 'unauthorized'), ...tests.filter((t) => t.case === 'unauthorized')];
     calledKeys = new Set();
     answered = new Set();
     lastCall = new Map();
+    tested = new Map();
     try {
       appStopped();
       next();
@@ -720,6 +811,7 @@ export function createFaultRunner(deps: FaultRunnerDeps): FaultRunner {
     onAppErrors: () => void (active && guard(() => judge(active!))),
     onAppStopped: () => void guard(appStopped),
     sessionEnded: () => finish('stopped', PROBLEMS.session),
+    twinStarted: () => finish('stopped', PROBLEMS.twins),
     dispose() {
       finish('stopped');
       disposed = true;

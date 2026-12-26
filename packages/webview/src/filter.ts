@@ -12,6 +12,8 @@
  *                       plus `simulated`, `resent`, `sent` (sent from the editor or an agent)
  *   src:api.dart        a source frame's uri contains it
  *   screen:/cart        CONTRACTS §26.5: the name of the screen the app showed contains it
+ *   app:shop            CONTRACTS §27.2: the app's name, its device or its process (`android:4711`) contains it;
+ *                       app:"Pixel 9"; comma = any of
  *   contract:error      model check result (CONTRACTS §10.5): error | warning (worst is a warning) | ok |
  *                       unchecked (no result, or the host could not check it); prefix ok, comma = any of
  *   kind:ws             CONTRACTS §11: ws (websocket) | sse | http (plain) | tunnel (TLS passthrough, §14.2) |
@@ -48,11 +50,11 @@ const STATES: readonly ExchangeState[] = [
 /** Extra `state:` values that are not ExchangeState names. */
 const STATE_EXTRAS = ['simulated', 'resent', 'sent'] as const;
 
-export const FILTER_KEYS = ['m', 's', 't', 'body', 'h', 'state', 'src', 'screen', 'contract', 'kind', 'op', 'cors', 'captured', 'browser', 'grpc'] as const;
+export const FILTER_KEYS = ['m', 's', 't', 'body', 'h', 'state', 'src', 'screen', 'app', 'contract', 'kind', 'op', 'cors', 'captured', 'browser', 'grpc'] as const;
 type Key = (typeof FILTER_KEYS)[number];
 const ALIASES: Record<string, Key> = {
   m: 'm', method: 'm', s: 's', status: 's', t: 't', type: 't', body: 'body', h: 'h', header: 'h',
-  state: 'state', is: 'state', src: 'src', source: 'src', screen: 'screen', contract: 'contract', model: 'contract',
+  state: 'state', is: 'state', src: 'src', source: 'src', screen: 'screen', app: 'app', contract: 'contract', model: 'contract',
   kind: 'kind', op: 'op', operation: 'op', gql: 'op', cors: 'cors', captured: 'captured', browser: 'browser', grpc: 'grpc',
 };
 
@@ -67,7 +69,7 @@ const kindOf = (e: Exchange): KindValue =>
 export const FILTER_HINT =
   'Filter: words match the URL · m:POST · s:404 s:4xx s:error · t:json|html|image|text|xml|binary|other · ' +
   'body:token body:"a phrase" · h:name h:name=value · state:paused|mocked|blocked|error|simulated|resent · ' +
-  'src:file.dart · screen:/cart · contract:error|warning|ok|unchecked · kind:ws|sse|http|tunnel|grpc · op:getUser (GraphQL) · ' +
+  'src:file.dart · screen:/cart · app:name app:"Pixel 9" · contract:error|warning|ok|unchecked · kind:ws|sse|http|tunnel|grpc · op:getUser (GraphQL) · ' +
   't:grpc · grpc:ok|unavailable|14|error|pending|stream|web · ' +
   'cors:problem|ok|preflight · captured:native · browser:internal|app · -token negates';
 
@@ -78,7 +80,7 @@ export const BODY_TEXT_MAX = 1000;
 export type BodyMatches = ReadonlyMap<string, { seq: number; ids: ReadonlySet<string> }>;
 
 /** What a filter can see besides the exchange itself. */
-export interface FilterContext { contracts?: Record<string, ContractSummary>; bodies?: BodyMatches }
+export interface FilterContext { contracts?: Record<string, ContractSummary>; bodies?: BodyMatches; /** `appTexts`. */ apps?: ReadonlyMap<string, string> }
 type Pred = (e: Exchange, ctx: FilterContext) => boolean;
 interface Term { pred: Pred; negate: boolean; cost: number }
 
@@ -375,6 +377,16 @@ function compileToken(t: RawToken): { pred: Pred; cost: number } | string | unde
     case 'screen': {
       const v = value.toLowerCase();
       return { pred: (e) => !!e.screen && e.screen.toLowerCase().includes(v), cost: 1 };
+    }
+    case 'app': {
+      const vs = value.toLowerCase().split(',').map((v) => v.trim()).filter(Boolean);
+      return {
+        pred: (e, x) => {
+          const text = e.app && (x.apps?.get(e.app) ?? e.app.toLowerCase());
+          return !!text && vs.some((v) => text.includes(v));
+        },
+        cost: 1,
+      };
     }
     case 'contract': {
       const p = contractPred(value);

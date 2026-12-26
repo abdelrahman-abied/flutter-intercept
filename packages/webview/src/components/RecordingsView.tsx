@@ -83,8 +83,8 @@ function SaveForm({ onDone }: { onDone: () => void }) {
   const [onlyShown, setOnlyShown] = useState(true);
   const all = useMemo(() => state.exchanges.filter(isRecordable), [state.exchanges]);
   const shown = useMemo(
-    () => (filtered ? filterExchanges(state.exchanges, filters, state.contracts, state.bodies.found).filter(isRecordable) : all),
-    [filtered, state.exchanges, filters, state.contracts, state.bodies.found, all],
+    () => (filtered ? filterExchanges(state.exchanges, filters, state.contracts, state.bodies.found, state.insight.apps).filter(isRecordable) : all),
+    [filtered, state.exchanges, filters, state.contracts, state.bodies.found, state.insight.apps, all],
   );
   const useShown = filtered && onlyShown;
   const picked = useShown ? shown : all;

@@ -1,8 +1,8 @@
 /**
  * Collections for a headless CLI run (CONTRACTS §21.11, §22.11, §24): runs the host's own `MockCollectionsCore`
  * headless over the shared rules file's collections (skipped under `--no-rules`) plus any `--collection <file>`
- * arguments, so every format (Postman, OpenAPI 3, Swagger 2.0, Insomnia v4/v5, Bruno `bruno.json`) and the full
- * answer pipeline (auth gate → query example → body example → store → default example → dynamic values) behave
+ * arguments, so every format (Postman, OpenAPI 3, Swagger 2.0, Insomnia v4/v5, Bruno `bruno.json` or `opencollection.yml`)
+ * and the full answer pipeline (auth gate → query example → body example → store → default example → dynamic values) behave
  * identically to the IDE.
  *
  * Environment and variable values resolve URL variables only and never appear in problems or logs.
@@ -255,7 +255,7 @@ interface CliCollectionInfo {
   name?: string;
 }
 
-/** Resolves a `--collection` CLI argument: a file (Postman, OpenAPI, Swagger, Insomnia, `bruno.json`) or a Bruno folder. */
+/** Resolves a `--collection` CLI argument: a file (Postman, OpenAPI, Swagger, Insomnia, `bruno.json`, `opencollection.yml`) or a Bruno folder. */
 async function inspectCliCollection(rawFile: string, cwd: string, files: RulesFs, seenIds: ReadonlySet<string>): Promise<CliCollectionInfo> {
   let abs = path.resolve(cwd, rawFile);
   let label = rawFile;
@@ -267,25 +267,24 @@ async function inspectCliCollection(rawFile: string, cwd: string, files: RulesFs
     throw new Error(`collection file ${rawFile} can't be read (${errno(e) ?? (e as Error).message})`);
   }
   if (!st.isFile()) {
-    // Allow passing a Bruno collection folder directly (e.g. `api/shop-bruno/` → `api/shop-bruno/bruno.json`).
-    const brunoCandidate = path.join(abs, 'bruno.json');
-    let brunoSt: Awaited<ReturnType<RulesFs['stat']>> | undefined;
-    try {
-      brunoSt = await files.stat(brunoCandidate);
-    } catch {
-      brunoSt = undefined;
-    }
-    if (brunoSt?.isFile()) {
-      abs = brunoCandidate;
+    // Allow passing a Bruno collection folder directly (e.g. `api/shop-bruno/` → `api/shop-bruno/bruno.json`). With both files in it
+    // Bruno reads the YAML one (CONTRACTS §27.7).
+    const folder = abs;
+    let found = false;
+    for (const name of ['opencollection.yml', 'bruno.json']) {
+      const brunoSt = await files.stat(path.join(folder, name)).catch(() => undefined);
+      if (!brunoSt?.isFile()) continue;
+      abs = path.join(folder, name);
       st = brunoSt;
-      label = path.join(rawFile, 'bruno.json');
-    } else {
-      throw new Error(`collection file ${rawFile} is not a regular file`);
+      label = path.join(rawFile, name);
+      found = true;
+      break;
     }
+    if (!found) throw new Error(`collection file ${rawFile} is not a regular file`);
   }
   if (st.size > COLLECTION_LIMITS.fileBytes) throw new Error(`collection file ${label} is larger than 20 MB`);
   if (isBrunoLinkFile(path.basename(abs))) {
-    // CONTRACTS §24.10: a symlinked bruno.json is refused (Bruno collections are only read as plain files).
+    // CONTRACTS §24.10: a symlinked bruno.json / opencollection.yml is refused (Bruno collections are only read as plain files).
     const folderPath = files.realpathSync(path.dirname(abs));
     const rel = path.basename(abs);
     const real = files.realpathSync(abs);
@@ -293,11 +292,9 @@ async function inspectCliCollection(rawFile: string, cwd: string, files: RulesFs
       throw new Error(`${label} goes through a symbolic link; a Bruno collection is only read as plain files in the project`);
     }
     const text = decodeWorkspaceFile(await files.readFile(real), label, COLLECTION_FILE_SPEC);
-    const r = parseJsonText(text, label);
-    const brunoName =
-      r.problem === undefined && r.value && typeof r.value === 'object' && typeof (r.value as { name?: unknown }).name === 'string'
-        ? (r.value as { name: string }).name.trim()
-        : undefined;
+    const doc = parseDoc(text, label).value as { name?: unknown; info?: { name?: unknown } | null } | null | undefined;
+    const rawName = isYamlFile(rel) ? doc?.info?.name : doc?.name;
+    const brunoName = typeof rawName === 'string' ? rawName.trim() : undefined;
     const id = slugId(brunoName || path.basename(folderPath) || 'bruno', seenIds);
     return { id, rawFile: label, folderPath, rel, format: 'bruno', name: brunoName };
   }
@@ -316,7 +313,7 @@ async function inspectCliCollection(rawFile: string, cwd: string, files: RulesFs
     const src = collectionParsers.parseInsomniaDoc?.(r.value, {});
     name = src?.name?.trim() || (typeof doc.name === 'string' ? doc.name.trim() : undefined);
   } else {
-    const raw = detected.format === 'postman' ? doc.info?.name : doc.info?.title;
+    const raw = detected.format === 'postman' || detected.format === 'bruno' ? doc.info?.name : doc.info?.title;
     if (typeof raw === 'string' && raw.trim()) name = raw.trim();
   }
   const stem = path.basename(rel).replace(/\.(postman_collection\.)?(json|ya?ml)$/i, '');

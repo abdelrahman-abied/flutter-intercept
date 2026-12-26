@@ -13,10 +13,16 @@
  *   `user:pass@` in URLs, and any non-placeholder value under a credential name (JSON key, form field, query
  *   parameter, header such as authorization / cookie / x-api-key). Placeholders ("fake-token", "<token>", "xxx",
  *   "[redacted]", "changeme", "${TOKEN}", anything under 4 characters, globs) stay allowed.
+ *   Names: this file's own list, and the one that the agents' redaction uses (`mocks/secrets.ts`: otp, cvv, verificationCode …).
+ *   Under such a name a number counts too (`namedSecret`).
+ * - CONTRACTS §27.1: a `wsMock` is like `mock`, no approval, but one made from a recorded connection has its messages as they
+ *   were: every text in it is looked at, and a binary message that nobody can read is refused (`wsMessageSecret`).
  */
-import type { Rule, RuleAction } from '@flutter-intercept/proxy';
+import type { MutateOp, Rule, RuleAction, WsMockMessage } from '@flutter-intercept/proxy';
 import { isLoopbackHostname } from '@flutter-intercept/proxy/grpc-meta';
+import { parsePath } from '@flutter-intercept/proxy/jsonpath';
 import { isOpaqueToken, isSensitiveHeader, redactSecretValues } from '../agent/redact';
+import { fieldWords, isSecretField, isSecretName } from '../mocks/secrets';
 
 type AnyAction = RuleAction | { kind: 'passthrough' };
 
@@ -189,15 +195,42 @@ export function isPlaceholder(value: string): boolean {
   return /(fake|test|dummy|example|sample|placeholder|mock|demo|change[-_ ]?me|redacted|your[-_ ]|xxx|todo|not[-_ ]?a[-_ ]?real)/i.test(t);
 }
 
-/** JSON keys / form fields / query parameters whose values are credentials. */
+const METADATA = /(type|expires|expiresin|expiresat|ttl|count|length|url|uri|endpoint|hint|policy|required|label|name|enabled|format|scopes?|algorithm|kind|version)$/;
+
+/** JSON keys / form fields / query parameters whose values are credentials: the rule of this file alone (see `namedSecret`). */
 export function isSensitiveKey(key: string): boolean {
   const k = key.toLowerCase();
   // metadata about a credential, not the credential (token_type, tokenExpiresIn, password_hint, api_key_name …)
-  if (/(type|expires|expiresin|expiresat|ttl|count|length|url|uri|endpoint|hint|policy|required|label|name|enabled|format|scopes?|algorithm|kind|version)$/.test(k.replace(/[-_.]/g, ''))) return false;
+  if (METADATA.test(k.replace(/[-_.]/g, ''))) return false;
   return (
-    /(password|passwd|passphrase|secret|token|api[-_]?key|apikey|private[-_]?key|access[-_]?key|credential|jwt)/.test(k) ||
+    /(password|passwd|passphrase|passcode|secret|token|api[-_]?key|apikey|private[-_]?key|access[-_]?key|credential|jwt)/.test(k) ||
     /^(pass|pwd|pin|session|session[-_]?(id|key)|sid|auth|authorization|cookie)$/.test(k)
   );
+}
+
+/** Last words of names that tell about a credential, or only share a word with one: authProvider, cookieConsent, otpChannel. */
+const ABOUT = new Set(['at', 'attempts', 'banner', 'channel', 'consent', 'date', 'delivery', 'digits', 'error', 'issuer', 'length', 'message', 'method', 'methods', 'mode', 'path', 'provider', 'providers', 'reason', 'resend', 'retries', 'screen', 'state', 'status', 'step', 'text', 'time', 'timeout', 'title', 'valid', 'verified']);
+/** Credentials that are several words. */
+const PHRASE = /mnemonic|phrase|answer/i;
+/** Nobody's code or card: 0000, 123456, 987654, 4242 4242 4242 4242, 4111111111111111. */
+const obviousDigits = (v: string): boolean => /^(\d{1,4})\1+$/.test(v) || '01234567890123456789'.includes(v) || '98765432109876543210'.includes(v) || /^41{15}$/.test(v);
+
+/** Whether `value`, a string or a number, stands under a name that makes it a credential. */
+function namedSecret(name: string, value: unknown): boolean {
+  if (typeof value === 'number') {
+    // `tokens: 1520`, `passwordChangedAt: 1735200000`, `tokenId: 4821`: counts, times and ids of rows, not the thing itself.
+    if (!Number.isInteger(value) || value < 1000 || obviousDigits(String(value))) return false;
+    const words = fieldWords(name);
+    const last = words.at(-1) ?? '';
+    if (/^(?:tokens|cookies|sessions|passes|used|left|remaining|limit|size|age|days|hours|minutes|seconds|ms|max|min)$/.test(last) || ABOUT.has(last) || METADATA.test(words.join(''))) return false;
+    if (last === 'id' && words.at(-2) !== 'session') return false;
+    return (isSensitiveKey(name) || isSecretName(name)) && isSecretField(name, value);
+  }
+  if (typeof value !== 'string' || isPlaceholder(value)) return false;
+  if (isSensitiveKey(name)) return true;
+  if (!isSecretName(name) || METADATA.test(name.toLowerCase().replace(/[-_.]/g, '')) || ABOUT.has(fieldWords(name).at(-1) ?? '')) return false;
+  const v = value.trim();
+  return !obviousDigits(v) && !/^[*x•.\s-]+\d{0,4}$/i.test(v) && (!/\s/.test(v) || PHRASE.test(name) || /^[\d\s-]+$/.test(v));
 }
 
 /** Headers whose values are credentials (authorization, cookie, x-api-key, x-auth-token …). */
@@ -222,7 +255,7 @@ export function secretKind(value: string, headerName?: string): string | undefin
       const name = eq < 0 ? '' : pair.slice(0, eq).trim();
       const v = eq < 0 ? pair.trim() : pair.slice(eq + 1).trim();
       if (isOpaqueToken(v) || /^[0-9a-f]{32,}$/i.test(v)) return 'a credential';
-      if (name && isSensitiveKey(name) && !isPlaceholder(v)) return 'a credential';
+      if (name && namedSecret(name, v)) return 'a credential';
     }
     return undefined;
   }
@@ -245,10 +278,11 @@ export function textSecretKind(text: string): string | undefined {
 
 function walkJson(v: unknown, key: string | undefined, depth: number): string | undefined {
   if (depth > 200) return undefined;
+  if (typeof v === 'number') return key !== undefined && namedSecret(key, v) ? `a credential (in ${q(key, 40)})` : undefined;
   if (typeof v === 'string') {
     const k = secretKind(v);
     if (k) return k;
-    if (key !== undefined && isSensitiveKey(key) && !isPlaceholder(v)) return `a credential (in ${q(key, 40)})`;
+    if (key !== undefined && namedSecret(key, v)) return `a credential (in ${q(key, 40)})`;
     return undefined;
   }
   if (Array.isArray(v)) {
@@ -269,7 +303,7 @@ function formSecretKind(text: string): string | undefined {
   for (const [k, v] of new URLSearchParams(text)) {
     const kind = secretKind(v);
     if (kind) return kind;
-    if (isSensitiveKey(k) && !isPlaceholder(v)) return `a credential (in ${q(k, 40)})`;
+    if (namedSecret(k, v)) return `a credential (in ${q(k, 40)})`;
   }
   return undefined;
 }
@@ -293,8 +327,8 @@ export function bodySecretKind(text: string): string | undefined {
     if (r) return r;
   }
   // JSON-like text: "key": "value" pairs
-  for (const m of text.matchAll(/"([^"\\]{1,100})"\s*:\s*"([^"\\]*)"/g)) {
-    if (isSensitiveKey(m[1]) && !isPlaceholder(m[2])) return `a credential (in ${q(m[1], 40)})`;
+  for (const m of text.matchAll(/"([^"\\]{1,100})"\s*:\s*(?:"([^"\\]*)"|(\d{4,20})(?![\d.eE]))/g)) {
+    if (namedSecret(m[1], m[2] ?? Number(m[3]))) return `a credential (in ${q(m[1], 40)})`;
   }
   return textSecretKind(text);
 }
@@ -312,9 +346,8 @@ export function scriptSecretKind(code: string): string | undefined {
   if (k) return k;
   for (const m of code.matchAll(JS_PAIR)) {
     const key = m[1] ?? m[3];
-    if (!isSensitiveKey(key) && !isCredentialHeader(key)) continue;
     const value = m[5].replace(/^(bearer|basic|token|digest|apikey|api-key)\s+/i, '');
-    if (value.includes('${') || isPlaceholder(value)) continue;
+    if (value.includes('${') || isPlaceholder(value) || !(isCredentialHeader(key) || namedSecret(key, value))) continue;
     return `a credential (in ${q(key, 40)})`;
   }
   return undefined;
@@ -339,6 +372,113 @@ export function urlSecretKind(url: string): string | undefined {
     if (k) return k;
   }
   return undefined;
+}
+
+/** `passcode:hunter2`, `Authorization: Bearer …`: the lines of STOMP and other protocols with headers. */
+const HEADER_LINE = /^[ \t]*([A-Za-z][\w.-]{0,60})[ \t]*[:=][ \t]*(\S.*)$/gm;
+/** `PASS oauth:…`, `AUTH secret`: what an app says to a server that isn't asked in JSON. */
+const LOGIN_COMMAND = /^[ \t]*(?:auth|authenticate|pass|login|token)[ \t]+(\S.*)$/im;
+/** A text message can carry another one (`innerMessages`). */
+const MAX_NESTED = 3;
+
+/** The JSON in a message that has something in front of it: a letter or a number, a line, the headers of STOMP (which ends with a NUL). */
+function jsonIn(text: string): unknown[] {
+  let end = text.length;
+  while (end > 0 && text.charCodeAt(end - 1) <= 32) end--;
+  const body = text.indexOf('\n\n');
+  const starts = [0, ...(body < 0 ? [] : [body])].map((from) => from + text.slice(from).search(/["{[]/)).filter((at, i, all) => text[at] !== undefined && /["{[]/.test(text[at]) && all.indexOf(at) === i);
+  for (const at of starts) {
+    try {
+      return [JSON.parse(text.slice(at, end))];
+    } catch {
+      // not from here
+    }
+  }
+  return [];
+}
+
+/** Messages inside a message: SockJS `a["{\"token\":…}"]`, Socket.IO `42["send","{…}"]`. Linear. */
+function innerMessages(text: string): string[] {
+  const todo = jsonIn(text);
+  const out: string[] = [];
+  while (todo.length) {
+    const v = todo.pop();
+    if (typeof v === 'string') {
+      if (v.length >= 10 && /[{[\n]/.test(v)) out.push(v); // `pin:1234` and a line end
+    } else if (v && typeof v === 'object') for (const x of Object.values(v)) todo.push(x);
+  }
+  return out;
+}
+
+/** What a WebSocket text message contains that looks like a credential. */
+function wsTextSecretKind(text: string, depth = 0): string | undefined {
+  const k = bodySecretKind(text);
+  if (k) return k;
+  for (const [, name, value] of text.matchAll(HEADER_LINE)) {
+    const v = value.trim();
+    const kind = secretKind(v, name) ?? (!/\s/.test(v) && namedSecret(name, v) ? 'a credential' : undefined);
+    if (kind) return `${kind} (in ${q(name, 40)})`;
+  }
+  if (depth >= MAX_NESTED) return undefined;
+  for (const inner of innerMessages(text)) {
+    const kind = wsTextSecretKind(inner, depth + 1);
+    if (kind) return kind;
+  }
+  return undefined;
+}
+
+/** `contains`, or the text of a WebSocket breakpoint: a part of what the app sends, maybe cut in the middle of a value. */
+function wsPartSecretKind(part: string): string | undefined {
+  const login = LOGIN_COMMAND.exec(part);
+  if (login && !isPlaceholder(login[1])) return 'a credential';
+  const inner = part.replace(/\\[rn]/g, '\n').replace(/\\"/g, '"'); // a message in a message, cut
+  return wsTextSecretKind(part) ?? wsTextSecretKind(`${part}"`) ?? wsTextSecretKind(`${inner}"`);
+}
+
+/** `token=hunter2` in a short text for people. `token=expired` is only what happened. */
+function reasonSecretKind(text: string): string | undefined {
+  for (const [, name, value] of text.matchAll(/([A-Za-z][\w.-]{0,60})=([^\s&;,]+)/g)) {
+    if (namedSecret(name, value) && !/^(?:expired|invalid|missing|required|revoked|failed|denied|unknown)$/i.test(value)) return `a credential (in ${q(name, 40)})`;
+  }
+  return textSecretKind(text);
+}
+
+/** A binary message up to this size is a signal, not a place for a credential. */
+const SMALL_BINARY = 16;
+
+/** Why a message of a WebSocket mock can't be shared. Binary ones only when they are text after all, or tiny. */
+function wsMessageSecret(m: WsMockMessage): string | undefined {
+  let { text } = m;
+  if (text === undefined) {
+    const bytes = Buffer.from(m.base64 ?? '', 'base64');
+    if (bytes.length < SMALL_BINARY) return undefined;
+    const readable = bytes.toString('utf8');
+    // STOMP ends its frames with a NUL. Any other control character: protobuf, MessagePack… with who knows what in it.
+    if (/[\u0001-\u0008\u000b\u000c\u000e-\u001f\u007f\ufffd]|\u0000(?!\s*$)/.test(readable)) return `is binary (${bytes.length} bytes), so it can't be checked for credentials`;
+    text = readable;
+  }
+  const k = wsTextSecretKind(text);
+  return k && `contains what looks like ${k}`;
+}
+
+/** What an op of a `mutate` rule writes into the app's answers. */
+function mutateSecret(o: MutateOp): string | undefined {
+  if (o.op !== 'set') return undefined;
+  let v = o.value;
+  if (o.valueJson !== undefined) {
+    try {
+      v = JSON.parse(o.valueJson);
+    } catch {
+      v = o.valueJson;
+    }
+  }
+  let key: string | undefined;
+  try {
+    for (const s of parsePath(o.path)) if ('key' in s) key = s.key; // `$.tokens[0]`: an entry has its list's name
+  } catch {
+    // the rule doesn't work; its value is looked at all the same
+  }
+  return walkJson(v, key, 0) ?? (typeof v === 'string' ? bodySecretKind(v) : undefined);
 }
 
 function headersSecret(h: Record<string, string> | undefined, where: string): string | undefined {
@@ -379,14 +519,67 @@ function actionSecret(a: AnyAction, bodyFileText: (path: string) => string | und
       if (k) return typeof a.file === 'string' ? `the script file ${cleanText(a.file, 120)} contains what looks like ${k}` : `the script contains what looks like ${k}`;
       return undefined;
     }
+    case 'grpcMock': {
+      const h = headersSecret(a.headers, 'gRPC mock') ?? headersSecret(a.trailers, 'gRPC mock trailer');
+      if (h) return h;
+      const m = textSecretKind(a.message ?? '') ?? bodySecretKind(JSON.stringify(a.messagesJson ?? []));
+      if (m) return `the gRPC mock contains what looks like ${m}`;
+      for (const [i, message] of (a.messages ?? []).entries()) {
+        // Protobuf keeps a string's bytes as they are: a token in one stands between other characters, names are not there.
+        const text = Buffer.from(message, 'base64').toString('utf8');
+        const k = textSecretKind(text.replace(/[\u0000-\u001f\u007f\ufffd]/g, '\n'));
+        if (k) return `message ${i + 1} of the gRPC mock contains what looks like ${k}`;
+      }
+      return undefined;
+    }
+    case 'wsMock': {
+      const lists: [string, WsMockMessage[] | undefined][] = [
+        ['at the start', a.onOpen],
+        ...(a.replies ?? []).map((r, i): [string, WsMockMessage[]] => [`of reply ${i + 1}`, r.messages]),
+        ['of repeat', a.repeat?.messages],
+      ];
+      for (const [i, r] of (a.replies ?? []).entries()) {
+        const k = r.contains ? wsPartSecretKind(r.contains) : undefined;
+        if (k) return `the text that reply ${i + 1} of the WebSocket mock looks for contains what looks like ${k}`;
+      }
+      for (const [where, messages] of lists) {
+        for (const [i, m] of (messages ?? []).entries()) {
+          const why = wsMessageSecret(m);
+          if (why) return `message ${i + 1} ${where} of the WebSocket mock ${why}`;
+        }
+      }
+      const k = reasonSecretKind(`${a.close?.reason ?? ''}\n${a.protocol ?? ''}`);
+      return k ? `the close reason or subprotocol of the WebSocket mock contains what looks like ${k}` : undefined;
+    }
+    case 'mutate':
+      for (const [i, o] of (a.ops ?? []).entries()) {
+        const k = mutateSecret(o);
+        if (k) return `change ${i + 1} of the JSON contains what looks like ${k}`;
+      }
+      return undefined;
+    case 'handler': // a collection's, never in the file
+      return a.fallback && actionSecret(a.fallback, bodyFileText);
     case 'sequence':
       for (const [i, step] of (a.steps ?? []).entries()) {
         const r = actionSecret(step.action, bodyFileText);
         if (r) return `step ${i + 1}: ${r}`;
       }
       return undefined;
-    default:
+    case 'passthrough':
+    case 'block':
+    case 'breakpoint': // its message filter: `secretProblem`
+    case 'throttle':
+    case 'fault':
       return undefined;
+    case 'cors': {
+      const k = urlSecretKind(a.allowOrigin ?? '');
+      return k && `the allowed origin contains what looks like ${k}`;
+    }
+    default: {
+      const unknown: never = a; // a new kind has to say here where a credential could be in it
+      void unknown;
+      return undefined;
+    }
   }
 }
 
@@ -399,7 +592,14 @@ const PLACEHOLDER_HINT = 'Replace it with a placeholder (for example "test-token
 export function secretProblem(rule: Rule, bodyFileText: (path: string) => string | undefined = () => undefined): string | undefined {
   const n = typeof rule.name === 'string' ? textSecretKind(rule.name) : undefined;
   const u = urlSecretKind(rule.match.url);
-  const what = n ? `its name contains what looks like ${n}` : u ? `its URL pattern contains what looks like ${u}` : actionSecret(rule.action, bodyFileText);
+  const t = rule.match.message ? wsPartSecretKind(rule.match.message) : undefined; // CONTRACTS §26.6
+  const what = n
+    ? `its name contains what looks like ${n}`
+    : u
+      ? `its URL pattern contains what looks like ${u}`
+      : t
+        ? `its message filter contains what looks like ${t}`
+        : actionSecret(rule.action, bodyFileText);
   if (!what) return undefined;
   const label = n ? 'a rule' : `rule ${ruleLabel(rule)}`;
   return `Not shared: ${label} — ${what}. Shared rules are committed with the code, so a real credential would end up in the repository. ${PLACEHOLDER_HINT}, or keep this rule personal.`;

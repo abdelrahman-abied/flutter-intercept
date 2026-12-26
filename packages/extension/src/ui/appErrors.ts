@@ -73,6 +73,8 @@ export interface AppErrors extends Omit<AppErrorService, 'dispose' | 'quoting'> 
   readonly enabled: boolean;
   /** The debugger has stopped a running app: what it does next, its error too, comes after Continue. */
   readonly appStopped: boolean;
+  /** The same for one app (`Exchange.app`): another one that is stopped doesn't count. */
+  isStopped(app: string): boolean;
   onDidChangeAppStopped(l: () => void): { dispose(): void };
   /** CONTRACTS §26.12: what both hosts give the agent API; with the setting off agents get nothing. */
   readonly forAgents: AgentAppErrorDeps;
@@ -101,8 +103,8 @@ export function createAppErrors(deps: AppErrorsDeps): AppErrors {
   const stoppedListeners = new Set<() => void>();
   const stoppedSessions = new Set<string>();
   const occurrenceListeners = new Set<(e: AppErrorOccurrence | undefined) => void>();
-  /** Running sessions, and whether their VM service is read: for a service that is turned on in the middle of one. */
-  const sessions = new Map<string, boolean>();
+  /** Running sessions: whether their VM service is read, and their app's process. Also for a service that is turned on in the middle of one. */
+  const sessions = new Map<string, { structured: boolean; app?: string }>();
   let service: AppErrorService | undefined;
   let disposed = false;
 
@@ -116,11 +118,14 @@ export function createAppErrors(deps: AppErrorsDeps): AppErrors {
       }
     }
   };
+  const isStopped = (app: string) => [...stoppedSessions].some((id) => sessions.get(id)?.app === app);
   const setStopped = (id: string, on: boolean) => {
-    const before = stoppedSessions.size > 0;
+    const app = sessions.get(id)?.app;
+    const state = () => `${stoppedSessions.size > 0} ${app !== undefined && isStopped(app)}`;
+    const before = state();
     if (on) stoppedSessions.add(id);
     else stoppedSessions.delete(id);
-    if (stoppedSessions.size > 0 !== before) fire(stoppedListeners);
+    if (state() !== before) fire(stoppedListeners);
   };
   /** Kept when the setting is turned off and on: a result of an earlier check must not open another error. */
   const ids = { next: 1 };
@@ -135,8 +140,9 @@ export function createAppErrors(deps: AppErrorsDeps): AppErrors {
     });
     service = s;
     s.onDidChange(() => fire(listeners));
-    for (const [id, structured] of sessions) {
+    for (const [id, { structured, app }] of sessions) {
       s.sessionStarted(id);
+      if (app !== undefined) s.appIs(id, app);
       if (structured) s.structured(id, true);
     }
   };
@@ -150,6 +156,7 @@ export function createAppErrors(deps: AppErrorsDeps): AppErrors {
     get appStopped() {
       return stoppedSessions.size > 0;
     },
+    isStopped,
     onDidChangeAppStopped(l) {
       stoppedListeners.add(l);
       return { dispose: () => void stoppedListeners.delete(l) };
@@ -178,17 +185,23 @@ export function createAppErrors(deps: AppErrorsDeps): AppErrors {
       fire(enabledListeners);
     },
     sessionStarted(id) {
-      sessions.set(id, false);
+      sessions.set(id, { structured: false });
       service?.sessionStarted(id);
     },
     sessionEnded(id) {
-      sessions.delete(id);
       service?.sessionEnded(id);
       setStopped(id, false);
+      sessions.delete(id);
     },
     structured(id, on) {
-      if (sessions.has(id)) sessions.set(id, on);
+      const s = sessions.get(id);
+      if (s) s.structured = on;
       service?.structured(id, on);
+    },
+    appIs(id, app) {
+      const s = sessions.get(id);
+      if (s && app !== undefined) s.app = app;
+      service?.appIs(id, app);
     },
     stopped(id, why) {
       service?.stopped(id, why);

@@ -93,3 +93,12 @@ describe.each(['vscode-light', 'vscode-dark', 'vscode-high-contrast'])('contrast
     expect(ratio(rgb(colorOf(selector), all), rgb(under, all))).toBeGreaterThanOrEqual(4.5);
   });
 });
+
+// CONTRACTS §15.1: the colours come from the IDE; its grey for help texts is mixed until it reads.
+describe.each([['light', ['\nbody.fi-ide']], ['dark', ['\nbody.fi-ide', '\nbody.fi-ide.ide-dark']]] as const)('Android Studio / IntelliJ, %s', (_name, blocks) => {
+  it('help texts on the background', () => {
+    const ide = read('dev/ide-theme.css');
+    const all = new Map([...blocks.flatMap((b) => [...vars(block(ide, b))]), ...vars(block(css, '\nbody')), ...vars(block(css, '\nbody.fi-ide'))]);
+    expect(ratio(rgb('var(--fi-muted)', all), rgb('var(--fi-bg)', all))).toBeGreaterThanOrEqual(4.5);
+  });
+});

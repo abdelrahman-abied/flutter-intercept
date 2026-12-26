@@ -50,6 +50,7 @@ import { collectionParsers } from './mocks/parsers';
 import { toOpenApi, toPostman } from './export';
 import { registerNotifications } from './notify';
 import { createAppErrors, printedText } from './ui/appErrors';
+import { createAppList, createCheckRestart } from './ui/apps';
 import { saveBytesAs } from './ui/bodyFiles';
 import { clientCertHosts, loadClientCertificates, PASSPHRASE_SECRET_PREFIX, passphraseSecretKey } from './ui/clientCerts';
 import { createVscodeClientCertUi, registerAddClientCertificateCommand } from './ui/clientCertVscode';
@@ -556,6 +557,7 @@ export function activate(context: vscode.ExtensionContext): FlutterInterceptApi 
       if (e.affectsConfiguration('flutterIntercept.appErrors')) appErrors.settingChanged();
     }),
   );
+  const apps = createAppList(log); // CONTRACTS §27.2
   // CONTRACTS §11.4: background-isolate warnings and read-only native-client traffic from the app's HTTP profile.
   const vm = createVmWatcher({
     ...proxyHost.vmHostDeps(log),
@@ -572,6 +574,11 @@ export function activate(context: vscode.ExtensionContext): FlutterInterceptApi 
     onStructuredErrors: (id, on) => appErrors.structured(id, on),
     onStopped: (id, why) => appErrors.stopped(id, why),
     appErrors: () => appErrors.enabled,
+    // CONTRACTS §27.2
+    onApp: (id, app) => {
+      appErrors.appIs(id, app); // first: a check on this app ends when the list says that it is gone
+      apps.onApp(id, app);
+    },
   });
   context.subscriptions.push(vm, appErrors.onDidChangeEnabled(() => vm.appErrorsChanged()));
   const contractCheckEnabled = () => vscode.workspace.getConfiguration('flutterIntercept').get<boolean>('contractCheck', true);
@@ -703,11 +710,9 @@ export function activate(context: vscode.ExtensionContext): FlutterInterceptApi 
       return picked?.[0]?.fsPath;
     },
     withProgress: (title, task) => Promise.resolve(vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: `Flutter Intercept: ${title}` }, task)),
-    canRestartApp: () => launcher.sessions().some((s) => s.mode === 'debug'),
-    restartApp: async () => {
-      const r = await launcher.hotRestart();
-      if (r.errors?.length) throw new Error(r.errors.join('; '));
-    },
+    canRestartApp: (app) => checkRestart.canRestart(app),
+    restartApp: (app) => checkRestart.restart(app),
+    apps, // CONTRACTS §27.2
   });
   void shared.ready.then(async () => {
     await shared.setPersonalRules(controller.personalRules()); // REVIEW-7 #1: personal script files need approval too
@@ -779,6 +784,7 @@ export function activate(context: vscode.ExtensionContext): FlutterInterceptApi 
   };
   const launcher = createAppLauncher({});
   context.subscriptions.push({ dispose: () => launcher.dispose() });
+  const checkRestart = createCheckRestart({ sessions: () => launcher.sessions(), restart: (id) => launcher.hotRestart(id), appOf: (id) => apps.appOf(id) });
   const agentApi = createAgentApi({
     host: proxyHost,
     grpc,
@@ -792,6 +798,8 @@ export function activate(context: vscode.ExtensionContext): FlutterInterceptApi 
     recordingsChanged: () => void controller.refreshRecordings(),
     collections, // CONTRACTS §21.10
     ...appErrors.forAgents, // CONTRACTS §26.12
+    apps: () => apps.list(), // CONTRACTS §27.2
+    ...(controller.agentCheck ? { check: controller.agentCheck } : {}), // CONTRACTS §27.3
     analyzeAuth: (ex) => analyzeAuth(ex),
     contract,
     contractResult: (id) => controller.contractResult(id),
@@ -987,6 +995,10 @@ export function activate(context: vscode.ExtensionContext): FlutterInterceptApi 
         proxyHost.setWebSessionActive(true); // tags the browser's own traffic (CONTRACTS §11.3)
         return;
       }
+      // CONTRACTS §27.2: a plain Dart program runs on this computer, whatever device is chosen in the status bar.
+      const onDevice = debuggerTypeName(conf.debuggerType) === 'Flutter';
+      const text = (v: unknown) => (typeof v === 'string' && v ? v : undefined);
+      apps.sessionStarted(session.id, { program: conf[ORIGINAL_PROGRAM_KEY], deviceId: onDevice ? text(conf.deviceId) : 'host', deviceName: onDevice ? text(conf.deviceName) : undefined });
       // CONTRACTS §11.4 (dart:io sessions only): isolate warnings + native-client traffic from the HTTP profile.
       void vm.attach({ sessionId: session.id }).catch((e: unknown) => log(`vm attach failed: ${String(e)}`));
       if (debuggerTypeName(conf.debuggerType) !== 'Flutter') return; // host VM program: nothing to reverse
@@ -1050,6 +1062,7 @@ export function activate(context: vscode.ExtensionContext): FlutterInterceptApi 
       lanLife.ended(session.id); // also on crash / app killed: closes the LAN listener after the last iPhone session
       if (webSessions.delete(session.id) && webSessions.size === 0) proxyHost.setWebSessionActive(false);
       vm.detach(session.id);
+      apps.sessionEnded(session.id);
       appErrors.sessionEnded(session.id);
       proxyHost.setWarnings(session.id, []);
       if (!intercepted.delete(session.id)) return;

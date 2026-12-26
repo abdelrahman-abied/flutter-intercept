@@ -9,7 +9,7 @@
  * Any chunking, linear in the input: a line is kept up to MAX_LINE, a block up to MAX_LINES. Each Android process (and log level) has
  * its own block, so two processes never mix.
  */
-import { stripAnsi, widgetName, builtWidget } from './text';
+import { builtWidget, stripAnsi, thrownClass, widgetName, withClass } from './text';
 
 export interface CapturedError {
   /** Host epoch ms of the first line. */
@@ -28,6 +28,8 @@ export interface ConsoleOptions {
   now?(): number;
   setTimeout?(fn: () => void, ms: number): unknown;
   clearTimeout?(handle: unknown): void;
+  /** Default IDLE_MS. More where the output comes in bursts: half an error is read wrong. */
+  idleMs?: number;
 }
 
 export const MAX_LINE = 4096;
@@ -47,6 +49,8 @@ interface Block extends CapturedError {
   last: number;
   /** The framework's first sentence, up to 5 lines. */
   head?: string;
+  /** The class that sentence names. */
+  thrown?: string;
   /** The framework's block has its stack: later ones ("the ticker was created by") are not the error's. */
   hasStack?: boolean;
 }
@@ -91,8 +95,11 @@ export class ConsoleErrors {
   private readonly ownPids = new Set<string>();
   private timer: unknown;
   private armed = false;
+  private readonly idleMs: number;
 
-  constructor(private readonly opts: ConsoleOptions) {}
+  constructor(private readonly opts: ConsoleOptions) {
+    this.idleMs = opts.idleMs ?? IDLE_MS;
+  }
 
   feed(text: string, stream: 'stdout' | 'stderr' = 'stdout'): void {
     const now = this.now();
@@ -107,7 +114,7 @@ export class ConsoleErrors {
       this.line(line, now);
       from = nl + 1;
     }
-    if (this.blocks.size && !this.armed) this.arm(IDLE_MS);
+    if (this.blocks.size && !this.armed) this.arm(this.idleMs);
   }
 
   /** The session is over: what is open is all there will be. */
@@ -139,11 +146,11 @@ export class ConsoleErrors {
       const now = this.now();
       let wait = 0;
       for (const [key, b] of [...this.blocks]) {
-        const left = b.last + IDLE_MS - now;
+        const left = b.last + this.idleMs - now;
         if (left <= 0) this.close(key);
         else wait = wait ? Math.min(wait, left) : left;
       }
-      if (this.blocks.size && !this.armed) this.arm(wait || IDLE_MS);
+      if (this.blocks.size && !this.armed) this.arm(wait || this.idleMs);
     }, ms);
   }
 
@@ -189,7 +196,7 @@ export class ConsoleErrors {
     const b = this.blocks.get(key);
     if (!b) return;
     this.blocks.delete(key);
-    this.report(key, { at: b.at, source: b.source, message: b.message, stack: b.stack, ...(b.library ? { library: b.library } : {}), ...(b.widget ? { widget: b.widget } : {}) });
+    this.report(key, { at: b.at, source: b.source, message: withClass(b.thrown, b.message), stack: b.stack, ...(b.library ? { library: b.library } : {}), ...(b.widget ? { widget: b.widget } : {}) });
   }
 
   private report(key: string, e: CapturedError): void {
@@ -232,6 +239,7 @@ export class ConsoleErrors {
         b.head = b.head ? `${b.head} ${t}` : t;
         if ((t.endsWith(':') && b.head.split('(').length === b.head.split(')').length) || b.lines > 5) {
           b.phase = 'message';
+          b.thrown = thrownClass(b.head);
           const w = builtWidget(b.head);
           if (w) b.widget = w;
         }

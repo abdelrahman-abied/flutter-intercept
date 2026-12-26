@@ -23,5 +23,5 @@ export function useApp(): Ctx {
 export function useShown(): Exchange[] {
   const { state, shown } = useApp();
   const all = shownExchanges(state);
-  return useMemo(() => shown ?? filterExchanges(all, state.filters, state.contracts, state.bodies.found), [shown, all, state.filters, state.contracts, state.bodies.found]);
+  return useMemo(() => shown ?? filterExchanges(all, state.filters, state.contracts, state.bodies.found, state.insight.apps), [shown, all, state.filters, state.contracts, state.bodies.found, state.insight.apps]);
 }

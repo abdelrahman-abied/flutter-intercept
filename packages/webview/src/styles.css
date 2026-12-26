@@ -325,6 +325,11 @@ input:disabled, textarea:disabled { opacity: 0.6; }
   .toggle { padding: 0 5px; }
   .tb-word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 }
+/* A button per app takes the room of some words (CONTRACTS §27.2). */
+@container toolbar (max-width: 1500px) {
+  .tb-filter:has(.app-chips) .toggle { padding: 0 5px; }
+  .tb-filter:has(.app-chips) .wf-toggle .tb-word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+}
 @container toolbar (max-width: 640px) {
   .tb-row > .spacer { display: none; }
   .views { flex-wrap: wrap; max-width: 100%; }
@@ -754,11 +759,12 @@ textarea.code-input {
 .rule-editor { flex: 1; min-width: 0; overflow: auto; padding: 6px 12px 12px; }
 .re-head { display: flex; align-items: center; }
 .re-head h3 { margin: 4px 0; font-size: 13px; }
-.rule-editor fieldset { border: 1px solid var(--fi-line); border-radius: var(--fi-radius); margin: 8px 0; padding: 4px 8px 8px; }
+.rule-editor fieldset { min-width: 0; border: 1px solid var(--fi-line); border-radius: var(--fi-radius); margin: 8px 0; padding: 4px 8px 8px; }
 .rule-editor legend { padding: 0 4px; color: var(--fi-muted); font-size: 12px; }
 .field { display: flex; flex-direction: column; gap: 2px; margin: 4px 0; }
 .field > span, .field-label { font-size: 12px; color: var(--fi-muted); margin-top: 4px; }
 .field-row { display: flex; gap: 8px; align-items: flex-end; }
+.rule-editor .field, .rule-editor .field input { min-width: 0; }
 .field.grow { flex: 1; }
 .method-field { width: 100px; }
 .small-field { width: 110px; }
@@ -1402,7 +1408,11 @@ textarea.script-code { width: 100%; min-height: 160px; tab-size: 2; white-space:
 
 /* Android Studio / IntelliJ: the sidecar page adds `fi-ide` to <body> and a stylesheet defining the same --vscode-*
    variables from the IDE theme. The tool window behaves like the editor-tab mode (no fi-panel class): full height. */
-body.fi-ide { --fi-bg: var(--vscode-editor-background); }
+body.fi-ide {
+  --fi-bg: var(--vscode-editor-background);
+  /* The IDE's grey for help texts is 4.2 to 4.4 : 1 on its editor background. */
+  --fi-muted: color-mix(in srgb, var(--vscode-descriptionForeground) 85%, var(--vscode-foreground));
+}
 /* VS Code-only affordances (e.g. "Open in its own window") are not rendered under fi-ide (Toolbar inIde()). */
 
 /* WebSocket host lost the sidecar: a clear bar while it reconnects. */
@@ -2057,6 +2067,41 @@ button.check-cell:hover { text-decoration-color: currentColor; }
 .ws-send .re-actions { margin-top: 4px; }
 .injected-badge { --c: var(--vscode-charts-green); font-family: var(--vscode-font-family); margin: 0 4px 0 0; }
 .message-badge { --c: var(--fi-info); }
+
+/* ------------------------------------------------------------------ several apps (CONTRACTS §27.2) */
+
+.app-chip { max-width: 240px; }
+.app-chip-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.app-chip .muted, .app-chip.ended .app-chip-name { color: var(--fi-soft); }
+.app-chip[aria-pressed='true'] .muted, .app-chip.ended[aria-pressed='true'] .app-chip-name { color: inherit; }
+/* A ring where the running ones have a disc: not the colour alone says it. */
+.dot.ended { background: none; box-shadow: inset 0 0 0 1.5px var(--fi-muted); }
+.app-chip[aria-pressed='true'] .dot.ended { box-shadow: inset 0 0 0 1.5px currentColor; }
+.app-chips .menu-anchor .btn { height: 22px; padding: 0 5px; font-size: 12px; }
+.check-apps { display: flex; flex-wrap: wrap; gap: 2px 14px; }
+
+/* ------------------------------------------------------------------ WebSocket mock (CONTRACTS §27.1) */
+
+.kind-wsMock { --c: var(--vscode-charts-purple); }
+.rule-notes ul { margin: 0; padding-left: 18px; }
+.ws-messages { display: flex; flex-direction: column; gap: 6px; }
+.ws-message textarea.code-input { min-height: 0; display: block; }
+.ws-message-set { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 14px; margin-top: 2px; font-size: 12px; color: var(--fi-muted); }
+.ws-message-set input:not([type]) { width: 62px; height: 20px; text-align: right; }
+.ws-message-more { display: flex; flex-wrap: wrap; gap: 0 14px; }
+.ws-mock .field-row { flex-wrap: wrap; }
+.ws-replies { list-style: none; margin: 4px 0; padding: 0; }
+.ws-reply { padding: 4px 0 8px; border-bottom: 1px solid var(--fi-line); }
+.ws-reply + .ws-reply { padding-top: 6px; }
+.ws-reply-head { display: flex; align-items: center; gap: 2px; min-width: 0; }
+.ws-reply-name { flex: none; font-weight: 600; }
+.ws-reply-sum { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.ws-toggle { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; padding: 2px 4px 2px 0; border: none; background: none; cursor: pointer; text-align: left; }
+.ws-toggle:hover .ws-reply-name { text-decoration: underline; }
+.ws-toggle:disabled { cursor: default; opacity: 1; }
+.ws-toggle:disabled .icon { visibility: hidden; }
+.ws-toggle .icon { width: 12px; height: 12px; flex: none; }
+.ws-more { margin-top: 8px; }
 
 body.vscode-high-contrast .err-count, body.vscode-high-contrast .file-bar, body.vscode-high-contrast .check-scroll,
 body.vscode-high-contrast .ws-send { border: 1px solid var(--fi-hc-border); }

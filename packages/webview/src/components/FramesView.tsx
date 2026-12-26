@@ -17,6 +17,7 @@ import { copyText, type TreeFieldActions } from './Viewers';
 import { DROPPED_TITLE, EDITED_TITLE, GrpcMessageDetail, useDecodeDeadline } from './GrpcViews';
 import { WsSendForm } from './WsMessages';
 import { canSendWs } from '../ws';
+import { wsPeer } from '../wsMock';
 
 export const FRAME_ROW_HEIGHT = 20;
 const OVERSCAN = 10;
@@ -36,6 +37,7 @@ export function FramesView({ ex, fields }: { ex: Exchange; fields?: TreeFieldAct
   const now = useDecodeDeadline(entry?.requestedAt, !!entry?.decoded);
   const note = grpc ? decodeNote(entry, now) : undefined;
   const unit = sse ? 'event' : 'message';
+  const peer = wsPeer(ex);
   const [text, setText] = useState('');
   const [dir, setDir] = useState<DirFilter>('all');
   /** Selected frame by its stable number (framesDropped + index). */
@@ -118,7 +120,7 @@ export function FramesView({ ex, fields }: { ex: Exchange; fields?: TreeFieldAct
     const f = frames[i];
     const n = dropped + i;
     rows.push(
-      <FrameRow key={n} id={`fr-${ex.id}-${n}`} f={f} n={n} ws={ws} preview={grpc ? grpcPreview(f, decoded[i]) : cache.preview(n, f)} start={ex.startedAt}
+      <FrameRow key={n} id={`fr-${ex.id}-${n}`} f={f} n={n} ws={ws} mocked={peer === 'mock'} preview={grpc ? grpcPreview(f, decoded[i]) : cache.preview(n, f)} start={ex.startedAt}
         selected={n === selected} onSelect={() => select(n)} />,
     );
   }
@@ -142,7 +144,7 @@ export function FramesView({ ex, fields }: { ex: Exchange; fields?: TreeFieldAct
         {live && <span class="badge live-badge" title={`The ${sse ? 'stream' : 'connection'} is open — new ${unit}s appear as they arrive`}>live</span>}
         {close && (
           <span class={`frames-close${close.closeCode === 1000 || close.closeCode === 1001 ? '' : ' warn-text'}`}>
-            Closed by the {close.dir === 'send' ? 'app' : 'server'}: {closeCodeText(close.closeCode)}
+            Closed by the {close.dir === 'send' ? 'app' : peer}: {closeCodeText(close.closeCode)}
           </span>
         )}
         {!close && !live && ex.state === 'error' && <span class="warn-text">Ended abnormally{ex.error ? `: ${ex.error}` : ''}</span>}
@@ -153,7 +155,7 @@ export function FramesView({ ex, fields }: { ex: Exchange; fields?: TreeFieldAct
         {canSend && (
           <span ref={sendBtn} class="ws-send-toggle">
             <Button expanded={sending} onClick={() => (sending ? closeSend() : dispatch({ type: 'patchWsDraft', patch: { open: true } }))}
-              title="Send a message to the server or to the app on this open connection">
+              title={`Send a message to the ${peer} or to the app on this open connection`}>
               <Icon name="send" /> Send a message…
             </Button>
           </span>
@@ -177,7 +179,7 @@ export function FramesView({ ex, fields }: { ex: Exchange; fields?: TreeFieldAct
           <div class="seg small" role="group" aria-label="Direction">
             {(['all', 'send', 'receive'] as const).map((d) => (
               <button key={d} type="button" class="seg-btn" aria-pressed={dir === d} onClick={() => setDir(d)}
-                title={d === 'all' ? 'Both directions' : d === 'send' ? 'Sent by the app' : 'Received from the server'}>
+                title={d === 'all' ? 'Both directions' : dirLabel({ dir: d }, peer === 'mock')}>
                 {d === 'all' ? 'All' : d === 'send' ? '↑ Sent' : '↓ Received'}
               </button>
             ))}
@@ -206,7 +208,7 @@ export function FramesView({ ex, fields }: { ex: Exchange; fields?: TreeFieldAct
       {selected !== undefined && (
         sel ? (grpc
           ? <GrpcMessageDetail key={selected} f={sel} n={selected} start={ex.startedAt} m={decoded[selected - dropped]} fields={fields} />
-          : <FrameDetail key={selected} f={sel} n={selected} ws={ws} start={ex.startedAt} />)
+          : <FrameDetail key={selected} f={sel} n={selected} ws={ws} mocked={peer === 'mock'} start={ex.startedAt} />)
           : <div class="muted pad">That {unit} was dropped (only the newest {frames.length} are kept).</div>
       )}
     </div>
@@ -239,13 +241,13 @@ function FrameMarks({ f, ws, mini }: { f: Frame; ws: boolean; mini?: boolean }) 
   );
 }
 
-function FrameRow({ f, n, ws, preview, start, selected, onSelect, id }: {
-  f: Frame; n: number; ws: boolean; preview: string; start: number; selected: boolean; onSelect: () => void; id?: string;
+function FrameRow({ f, n, ws, mocked, preview, start, selected, onSelect, id }: {
+  f: Frame; n: number; ws: boolean; mocked: boolean; preview: string; start: number; selected: boolean; onSelect: () => void; id?: string;
 }) {
   return (
     <div id={id} role="option" aria-selected={selected} data-n={n}
       class={`frame-row dir-${f.dir} fk-${f.kind}${f.dropped ? ' fr-dropped' : ''}${selected ? ' selected' : ''}`} onClick={onSelect}>
-      <span class="fr-dir" title={dirLabel(f)}>{dirArrow(f)}</span>
+      <span class="fr-dir" title={dirLabel(f, mocked)}>{dirArrow(f)}</span>
       <span class="fr-time" title={formatTime(f.at)}>{formatRelative(f.at, start)}</span>
       <span class="fr-size" title={frameSizeTitle(f)}>{frameSizeText(f)}{f.truncated && !f.sizeUnknown ? '+' : ''}</span>
       <span class="fr-preview">
@@ -258,7 +260,7 @@ function FrameRow({ f, n, ws, preview, start, selected, onSelect, id }: {
   );
 }
 
-function FrameDetail({ f, n, ws, start }: { f: Frame; n: number; ws: boolean; start: number }) {
+function FrameDetail({ f, n, ws, mocked, start }: { f: Frame; n: number; ws: boolean; mocked: boolean; start: number }) {
   // Keyed by the frame's identity, not the object: a re-sent window must not re-format a 64 KB message.
   const same = [n, f.at, f.size, f.truncated];
   const pretty = useMemo(() => framePrettyJson(f), same);
@@ -268,7 +270,7 @@ function FrameDetail({ f, n, ws, start }: { f: Frame; n: number; ws: boolean; st
   return (
     <div class="frame-detail" aria-label={`${f.kind === 'event' ? 'Event' : 'Message'} ${n + 1}`}>
       <div class="body-meta">
-        <span class="meta-item">{dirArrow(f)} {dirLabel(f)}</span>
+        <span class="meta-item">{dirArrow(f)} {dirLabel(f, mocked)}</span>
         <span class="meta-item">{f.kind}</span>
         <span class="meta-item" title={formatTime(f.at)}>{formatRelative(f.at, start)}</span>
         <span class="meta-item" title={frameSizeTitle(f)}>{frameSizeText(f)}</span>

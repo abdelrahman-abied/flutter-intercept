@@ -8,6 +8,7 @@
  */
 import { appTools } from './tools/app';
 import { assertTools } from './tools/assert';
+import { checkTools } from './tools/check';
 import { contractTools } from './tools/contract';
 import { errorTools } from './tools/errors';
 import { exportTools } from './tools/export';
@@ -18,6 +19,7 @@ import { collectionsTools } from './tools/collections';
 import { storeTools } from './tools/store';
 import { rulesTools } from './tools/rules';
 import { trafficTools } from './tools/traffic';
+import { wsTools } from './tools/ws';
 import type { ToolHandler } from './tools/types';
 import { AgentAccess, AgentTools, AgentToolError, isWriteTool, ToolName, ToolResult } from './types';
 import { AgentViews } from './views';
@@ -40,6 +42,8 @@ const HANDLERS: { [T in ToolName]: ToolHandler<T> } = {
   ...storeTools,
   ...exportTools,
   ...errorTools,
+  ...checkTools,
+  ...wsTools,
   ...grpcTools,
   ...appTools,
 } as { [T in ToolName]: ToolHandler<T> };

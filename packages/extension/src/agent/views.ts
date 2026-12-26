@@ -3,24 +3,27 @@
  */
 import * as path from 'path';
 import { fileURLToPath } from 'url';
-import type { Body, Exchange, Rule, RuleAction, StackFrame } from '@flutter-intercept/proxy';
+import type { Body, Exchange, MutateOp, Rule, RuleAction, StackFrame, WsMockMessage } from '@flutter-intercept/proxy';
+import { parsePath } from '@flutter-intercept/proxy/jsonpath';
 import { describeProfile, type NetworkProfile } from '@flutter-intercept/proxy/network';
+import type { WsMockAction } from '@flutter-intercept/proxy/rules';
 import { toSnippet } from '../codegen/snippets';
 import { toGrpcurl } from '../codegen/grpcurl';
 import { readOnlyReason, tunnelReason } from '../ui/controller';
-import { isSensitiveHeader, REDACTED, redactBody, redactBodyText, redactGrpcMetadata, redactLogLine, redactFrameText, redactHeaders, redactSecretValues, redactText, redactUrl } from './redact';
-import { decodeGrpcMessages, decodeHeldMessage, grpcCodeName, grpcMethodFromGlob, grpcMethodPath, type DecodedMessage, type GrpcDeps } from '../grpc/service';
+import { isSensitiveField, isSensitiveHeader, REDACTED, redactBody, redactBodyText, redactGrpcMetadata, redactLogLine, redactFrameText, redactHeaders, redactJsonLikeText, redactJsonText, redactMockFrameText, redactSecretValues, redactText, redactUrl, redactWebSocketProtocols } from './redact';
+import { decodeGrpcMessages, decodeHeldMessage, grpcCodeName, grpcMethodFromGlob, grpcMethodOf, type DecodedMessage, type GrpcDeps } from '../grpc/service';
 import type { GrpcSchema, ProtoFieldType, ProtoMessage } from '../grpc/types';
 import { analyzeTraffic, type TrafficIssue } from '../analysis/issues';
 import { COLLECTION_RULE_PREFIX } from '../mocks/types';
 import { redactJsonValue } from './samples';
 import type { ToolInput } from './schema';
 import { AgentToolError } from './types';
-import { GRPC_MESSAGES_PER_DIR, MAX_GRPC_MESSAGES_JSON, MAX_ISSUE_IDS, MAX_ISSUES, OUTSIDE_PROJECT, agentState, bodyBytes, isAgentPaused, streamingLabel, protoTypeLabel, restoreRedactedJson } from './shared';
+import { GRPC_MESSAGES_PER_DIR, MAX_GRPC_MESSAGES_JSON, MAX_ISSUE_IDS, MAX_ISSUES, OUTSIDE_PROJECT, agentState, bodyBytes, isAgentPaused, streamingLabel, protoTypeLabel, restoreRedactedJson, isWsMocked, wsTemplate } from './shared';
 import type { AgentApiDeps, Frame, ResolvedFrame } from './shared';
 import { LEARNED_SHOWN_MAX } from '@flutter-intercept/proxy/learned-meta';
 import { AgentContext } from './context';
 import { AgentAppErrors } from './appErrors';
+import { AgentCheckView } from './checkView';
 
 /** CONTRACTS §20.2: how many learned passthrough hosts get_status lists (the proxy keeps up to LEARNED_MAX). */
 export const AGENT_MAX_LEARNED = LEARNED_SHOWN_MAX;
@@ -30,13 +33,25 @@ export const AGENT_MAX_LEARNED = LEARNED_SHOWN_MAX;
  * decoded (or summarised), so a view action is not a RuleAction the proxy could use.
  */
 type GrpcMockView = Omit<Extract<RuleAction, { kind: 'grpcMock' }>, 'messages'> & { messages?: unknown[] };
+type WsMockView = Omit<WsMockAction, 'onOpen' | 'replies' | 'repeat'> & { onOpen?: unknown[]; replies?: unknown[]; repeat?: unknown };
 type StepView = { action: ActionView; count?: number };
-type ActionView = Exclude<RuleAction, { kind: 'grpcMock' } | { kind: 'sequence' }> | { kind: 'passthrough' } | GrpcMockView | (Omit<Extract<RuleAction, { kind: 'sequence' }>, 'steps'> & { steps: StepView[] });
+type ActionView = Exclude<RuleAction, { kind: 'grpcMock' } | { kind: 'sequence' } | { kind: 'wsMock' }> | { kind: 'passthrough' } | GrpcMockView | WsMockView | (Omit<Extract<RuleAction, { kind: 'sequence' }>, 'steps'> & { steps: StepView[] });
 export type RuleView = Omit<Rule, 'action'> & { action: ActionView };
+
+/** Whether a JSON path goes through a field whose value agents see redacted. A path that can't be read counts as one. */
+export function namesSecret(path: string): boolean {
+  try {
+    return parsePath(path).some((s) => 'key' in s && isSensitiveField(s.key));
+  } catch {
+    return true;
+  }
+}
 
 export class AgentViews extends AgentContext {
   /** CONTRACTS §26.12 */
   readonly appErrors = new AgentAppErrors(this);
+  /** CONTRACTS §27.3 */
+  readonly checkView = new AgentCheckView(this);
 
   bodyView(b: Body | undefined, headers: Exchange['requestHeaders'] | undefined, maxChars: number): Record<string, unknown> | undefined {
     if (!b) return undefined;
@@ -127,6 +142,8 @@ export class AgentViews extends AgentContext {
       state: agentState(e),
       ...(e.durationMs !== undefined ? { durationMs: e.durationMs } : {}),
       startedAt: e.startedAt,
+      // CONTRACTS §27.2
+      ...(e.app !== undefined && this.severalApps() ? { app: e.app } : {}),
       ...(e.responseBody ? { responseBytes: bodyBytes(e.responseBody) } : {}),
       // CONTRACTS §26.12
       ...(e.screen ? { screen: this.screen(e.screen) } : {}),
@@ -164,12 +181,28 @@ export class AgentViews extends AgentContext {
     };
   }
 
+  /** CONTRACTS §27.2: two or more apps by their names; with one there is nothing to tell apart. `place` stays here. */
+  appsView(): { apps?: Record<string, unknown>[] } {
+    const apps = this.apps();
+    return apps.length ? { apps: apps.map((a) => ({ app: a.app, name: a.name, device: a.device, running: a.running })) } : {};
+  }
+
+  /** CONTRACTS §27.4: the mock that answered this WebSocket. Only its id when the rule is gone. */
+  private mockedBy(e: Exchange): { mockedBy?: { ruleId: string; name?: string } } {
+    if (!isWsMocked(e) || !e.matchedRuleId) return {};
+    const name = this.deps.host.getRules().find((r) => r.id === e.matchedRuleId)?.name;
+    return { mockedBy: { ruleId: e.matchedRuleId, ...(name ? { name } : {}) } };
+  }
+
   detail(e: Exchange, includeBodies: boolean, maxBodyChars: number): Record<string, unknown> {
     const redactH = e.kind === 'grpc' ? redactGrpcMetadata : redactHeaders;
     const reqH = this.redact ? redactH(e.requestHeaders) : e.requestHeaders;
     const resH = this.redact ? redactH(e.responseHeaders) : e.responseHeaders;
+    const app = e.app === undefined ? undefined : this.apps().find((a) => a.app === e.app);
     return {
       ...this.summary(e),
+      ...(app ? { appName: app.name } : {}),
+      ...this.mockedBy(e),
       requestHeaders: reqH ?? {},
       ...(resH ? { responseHeaders: resH } : {}),
       ...(includeBodies && e.requestBody ? { requestBody: this.bodyView(e.requestBody, e.requestHeaders, maxBodyChars) } : {}),
@@ -312,7 +345,7 @@ export class AgentViews extends AgentContext {
   /** get_request's gRPC part: call info, trailers, and the first messages each way decoded (≤ 64 KB of JSON). */
   grpcDetail(e: Exchange, includeMessages: boolean): Record<string, unknown> {
     const info = e.grpc;
-    const path = grpcMethodPath(e.url);
+    const path = grpcMethodOf(e);
     const schemaMethod = path ? this.grpcSchema()?.method(path) : undefined;
     const trailers = this.redact ? redactGrpcMetadata(e.responseTrailers) : e.responseTrailers;
     const out: Record<string, unknown> = {
@@ -504,11 +537,67 @@ export class AgentViews extends AgentContext {
           return { ...a, ...(a.request ? { request: spec(a.request) } : {}), ...(a.response ? { response: spec(a.response) } : {}) };
         case 'sequence':
           return { ...a, steps: a.steps.map((s) => ({ ...s, action: action(s.action) })) };
-        default:
+        case 'mutate':
+          return { ...a, ops: a.ops.map((o) => this.mutateOpView(o)) };
+        case 'wsMock':
+          return this.wsMockView(a);
+        case 'block':
+        case 'breakpoint':
+        case 'cors':
+        case 'fault':
+        case 'passthrough':
+        case 'throttle':
+        case 'script': // without its code by now
           return a;
+        case 'handler': // a collection's (§22.1), never in the user's list
+          return { kind: a.kind } as ActionView;
+        default: {
+          // A kind without a view of its own shows its name only: nobody has looked at what is in it (as wsMock was).
+          const unknown: never = a;
+          return { kind: (unknown as RuleAction).kind } as ActionView;
+        }
       }
     };
     return { ...rule, action: action(rule.action) };
+  }
+
+  /** What a mutation writes into a secret field is a secret; elsewhere it is redacted like a body. */
+  private mutateOpView(o: MutateOp): MutateOp {
+    const secret = namesSecret(o.path);
+    const json = (text: string) => {
+      try {
+        return redactJsonText(text);
+      } catch {
+        return redactJsonLikeText(text);
+      }
+    };
+    return {
+      ...o,
+      ...(o.value !== undefined ? { value: secret ? REDACTED : redactJsonValue(o.value) } : {}),
+      ...(o.valueJson !== undefined ? { valueJson: secret ? `"${REDACTED}"` : json(o.valueJson) } : {}),
+    };
+  }
+
+  /** CONTRACTS §27.4: "Mock this" keeps a connection's messages as they were, tokens too: shown as get_frames shows them. */
+  private wsMockView(a: WsMockAction): WsMockView {
+    const list = (messages: readonly WsMockMessage[]) =>
+      messages.map(({ text, base64, ...rest }) =>
+        text !== undefined ? { text: this.wsTemplate(text), ...rest } : { text: `[binary ${Buffer.from(base64 ?? '', 'base64').length} bytes]`, binary: true, ...rest },
+      );
+    return {
+      ...a,
+      ...(a.onOpen ? { onOpen: list(a.onOpen) } : {}),
+      ...(a.replies ? { replies: a.replies.map((r) => ({ ...r, ...(r.contains !== undefined ? { contains: redactFrameText(r.contains) } : {}), messages: list(r.messages) })) } : {}),
+      ...(a.repeat ? { repeat: { ...a.repeat, messages: list(a.repeat.messages) } } : {}),
+      ...(a.close?.reason !== undefined ? { close: { ...a.close, reason: redactFrameText(a.close.reason) } } : {}),
+      ...(a.protocol !== undefined ? { protocol: redactWebSocketProtocols(a.protocol) } : {}),
+    };
+  }
+
+  private wsTemplate(text: string): string {
+    const { pieces, filled, mark } = wsTemplate(text);
+    if (pieces.length === 1) return redactFrameText(text);
+    return redactFrameText(filled).replace(new RegExp(`${mark}(\\d{3})`, 'g'), (_all, n: string) => `{{${pieces[Number(n) * 2 + 1]}}}`);
   }
 
   /** CONTRACTS §9.5: the snippet is built from the redacted view (secrets stay "[redacted]"). */
@@ -630,15 +719,15 @@ export class AgentViews extends AgentContext {
     };
   }
 
-  /** One frame as agents see it: redacted text (cut at maxChars), binary summarised, absolute `index`. */
-  wsFrameView(f: Frame, index: number, maxChars: number): Record<string, unknown> {
+  /** One frame as agents see it: redacted text (cut at maxChars), binary summarised, absolute `index`. `mocked`: on a connection that a mock answers. */
+  wsFrameView(f: Frame, index: number, maxChars: number, mocked = false): Record<string, unknown> {
     let text: string | undefined;
     let binary = false;
     if (f.base64 !== undefined && f.text === undefined) {
       text = `[binary ${f.size} bytes]`;
       binary = true;
     } else if (f.text !== undefined) {
-      text = this.redact ? redactFrameText(f.text) : f.text;
+      text = !this.redact ? f.text : mocked && f.dir === 'receive' && f.kind === 'text' ? redactMockFrameText(f.text) : redactFrameText(f.text);
     }
     const cut = text !== undefined && !binary && text.length > maxChars;
     return {

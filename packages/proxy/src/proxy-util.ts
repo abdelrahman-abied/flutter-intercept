@@ -1,5 +1,6 @@
 // Constants and pure helpers shared by the proxy and its flow modules.
 
+import * as http from 'http';
 import { requestInternals } from './mockttp-internals';
 import { generateCACertificate } from 'mockttp/dist/util/certificates';
 import type { CompletedBody, OngoingRequest } from 'mockttp';
@@ -393,3 +394,11 @@ export const REPLAY_GRPC_DROPPED = new Set([
   'date',
 ]);
 
+/**
+ * Sends a response's head before its first body byte. HTTP/1's flushHeaders() writes it as UTF-8, so a Latin-1 header value is
+ * encoded twice; before a Buffer, even an empty one, Node writes it as it is.
+ */
+export function flushHead(res: http.ServerResponse): void {
+  if (String(res.req?.httpVersion ?? '').startsWith('1')) (http.OutgoingMessage.prototype.write as (...a: unknown[]) => unknown).call(res, Buffer.alloc(0));
+  else res.flushHeaders();
+}

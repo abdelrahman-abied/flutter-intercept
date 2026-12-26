@@ -1,4 +1,5 @@
 import * as http from 'http';
+import type * as net from 'net';
 import { shapeUpload } from './pace';
 import { hasUpgradeHeader, watchRequest, type TimingSink } from './timing';
 
@@ -21,6 +22,8 @@ export interface RequestPlan {
   timings?: TimingSink;
   /** Pace the request body to the server (kbit/s). */
   uploadKbps?: number;
+  /** The connection an upgrade goes out on, before it is connected. */
+  onUpgradeSocket?: (socket: net.Socket) => void;
 }
 
 export const RETRY_METHODS: ReadonlySet<string> = new Set(['GET', 'HEAD', 'OPTIONS', 'TRACE', 'PUT', 'DELETE']);
@@ -54,6 +57,7 @@ interface RequestOptions {
 
 function prepare(agent: http.Agent, view: http.Agent, req: http.ClientRequest, options: RequestOptions, plan: RequestPlan): void {
   const upgrade = hasUpgradeHeader(options.headers);
+  if (upgrade && plan.onUpgradeSocket) req.once('socket', plan.onUpgradeSocket);
   const watch = plan.timings ? watchRequest(req, plan.timings, upgrade) : undefined;
   if (plan.uploadKbps && plan.uploadKbps > 0 && !upgrade) shapeUpload(req, plan.uploadKbps);
   const method = String(options.method ?? 'GET').toUpperCase();

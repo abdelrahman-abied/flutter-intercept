@@ -2,6 +2,7 @@
 // Dependency-free except node's zlib / stream; bounded everywhere (frames keep ≤ 64 KB, decompression is capped).
 import * as zlib from 'zlib';
 import { Transform, type TransformCallback } from 'stream';
+import { ByteList } from './byte-list';
 import type { Frame } from './types';
 import { FRAME_PAYLOAD_CAP, lazyPayloadFrame } from './frames';
 import { HOP_BY_HOP_HEADERS } from './grpc-meta';
@@ -141,7 +142,7 @@ export class GrpcMessageParser {
   private remaining = -1;
   private size = 0;
   private compressed = false;
-  private parts: Buffer[] = [];
+  private readonly parts = new ByteList();
   private keptBytes = 0;
   private keepLimit = 0;
   private broken = false;
@@ -167,7 +168,7 @@ export class GrpcMessageParser {
         this.size = this.header.readUInt32BE(1);
         this.remaining = this.size;
         this.headerFill = 0;
-        this.parts = [];
+        this.parts.take();
         this.keptBytes = 0;
         this.keepLimit = Math.min(this.size, this.compressed ? GRPC_COMPRESSED_KEEP_BYTES : FRAME_PAYLOAD_CAP);
         if (this.remaining === 0) this.emit();
@@ -177,7 +178,7 @@ export class GrpcMessageParser {
       const want = this.keepLimit - this.keptBytes;
       if (want > 0) {
         const keep = chunk.subarray(off, off + Math.min(want, take));
-        this.parts.push(Buffer.from(keep));
+        this.parts.add(Buffer.from(keep));
         this.keptBytes += keep.length;
       }
       off += take;
@@ -187,8 +188,7 @@ export class GrpcMessageParser {
   }
 
   private emit(): void {
-    const kept = this.parts.length === 1 ? this.parts[0] : Buffer.concat(this.parts, this.keptBytes);
-    this.parts = [];
+    const kept = this.parts.join();
     this.remaining = -1;
     const m: GrpcWireMessage = { compressed: this.compressed, size: this.size, kept, complete: kept.length === this.size };
     try {
@@ -436,41 +436,60 @@ export interface HookedMessage {
 
 export type HookOutcome = { kind: 'forward' } | { kind: 'replace'; payload: Buffer } | { kind: 'drop' };
 
+export interface GrpcTransformOptions {
+  cap: () => number;
+  /** Reserve bytes of the global held budget for a message about to be collected (false = over budget). */
+  reserve: (n: number) => boolean;
+  release: (n: number) => void;
+  onMessage: (m: HookedMessage) => HookOutcome | Promise<HookOutcome>;
+  /** Bytes of a message streamed through unhooked (its header first, then its payload as it streams). */
+  onOversize: (bytes: Buffer, start?: { index: number; size: number; reason: 'cap' | 'budget' }) => void;
+}
+
+const NOTHING = Buffer.alloc(0);
+
 /**
  * Re-frames one direction of a call message by message (CONTRACTS §17.1). Each whole message (≤ the hook cap) goes
  * to `onMessage`, which may forward it, replace it (sent uncompressed, flag 0) or drop it; until its promise settles
  * the transform holds the rest of the stream (its callback isn't called, so HTTP/2 flow control pushes back on the
  * sender). Larger messages stream through unchanged, shown to `onOversize` as raw bytes (header first). Bytes that
  * aren't gRPC framing (a bad flag byte) pass through unchanged from there on.
+ * gRPC-Web's framing (a trailer frame, base64) is a subclass (GrpcWebTransform): `accepts`, `special` and `out`.
  */
 export class GrpcMessageTransform extends Transform {
   private readonly header = Buffer.alloc(5);
   private fill = 0;
-  private mode: 'header' | 'payload' | 'stream' | 'raw' = 'header';
+  protected mode: 'header' | 'payload' | 'special' | 'stream' | 'raw' = 'header';
   private remaining = 0;
-  private parts: Buffer[] = [];
-  private index = 0;
+  private readonly parts = new ByteList();
+  protected index = 0;
   /** Budget bytes reserved for the message being collected / hooked (REVIEW-11 #4). */
   private reserved = 0;
 
-  constructor(
-    private readonly o: {
-      cap: () => number;
-      /** Reserve bytes of the global held budget for a message about to be collected (false = over budget). */
-      reserve: (n: number) => boolean;
-      release: (n: number) => void;
-      onMessage: (m: HookedMessage) => HookOutcome | Promise<HookOutcome>;
-      /** Bytes of a message streamed through unhooked (its header first, then its payload as it streams). */
-      onOversize: (bytes: Buffer, start?: { index: number; size: number; reason: 'cap' | 'budget' }) => void;
-    },
-  ) {
+  constructor(private readonly o: GrpcTransformOptions) {
     super();
     grpcTransformStats.created++;
   }
 
+  /** What a frame with this flag byte is; `raw` = no framing we read, from here on. */
+  protected accepts(flag: number, _size: number): 'message' | 'special' | 'raw' {
+    return flag === 0 || flag === 1 ? 'message' : 'raw';
+  }
+
+  /** A whole frame that is no message. */
+  protected special(header: Buffer, payload: Buffer): void | Promise<void> {
+    this.out(header, false);
+    this.out(payload, true);
+  }
+
+  /** Bytes for the other side; `end`: a message (or what is left of the stream) ends with them. */
+  protected out(b: Buffer, _end: boolean): void {
+    if (b.length) this.push(b);
+  }
+
   override _destroy(err: Error | null, cb: (e: Error | null) => void): void {
     this.releaseReserved();
-    this.parts = [];
+    this.parts.take();
     cb(err);
   }
 
@@ -487,23 +506,28 @@ export class GrpcMessageTransform extends Transform {
   }
 
   override _flush(cb: TransformCallback): void {
-    // A stream that ended mid-message: pass what there is on unchanged (the peer sees the same truncation).
-    if (this.mode === 'header' && this.fill) this.push(Buffer.from(this.header.subarray(0, this.fill)));
-    if (this.mode === 'payload') {
-      this.push(Buffer.from(this.header));
-      for (const p of this.parts) this.push(p);
-    }
-    this.parts = [];
-    this.releaseReserved();
+    this.outPartial();
     cb();
   }
 
-  private async work(chunk: Buffer): Promise<void> {
+  /** The stream stops mid-message: what there is goes on unchanged (the peer sees the same truncation). */
+  protected outPartial(): void {
+    if (this.mode === 'header' && this.fill) this.out(Buffer.from(this.header.subarray(0, this.fill)), false);
+    if (this.mode === 'payload' || this.mode === 'special') {
+      this.out(Buffer.from(this.header), false);
+      for (const p of this.parts.take()) this.out(p, false);
+    }
+    this.out(NOTHING, true);
+    this.fill = 0;
+    this.releaseReserved();
+  }
+
+  protected async work(chunk: Buffer): Promise<void> {
     let off = 0;
     while (off < chunk.length) {
       if (this.destroyed) return;
       if (this.mode === 'raw') {
-        this.push(chunk.subarray(off));
+        this.out(chunk.subarray(off), true);
         return;
       }
       if (this.mode === 'header') {
@@ -513,26 +537,27 @@ export class GrpcMessageTransform extends Transform {
         off += take;
         if (this.fill < 5) return;
         this.fill = 0;
-        const flag = this.header[0];
-        if (flag !== 0 && flag !== 1) {
-          this.mode = 'raw';
-          this.push(Buffer.from(this.header));
-          continue;
-        }
         this.remaining = this.header.readUInt32BE(1);
-        const overCap = this.remaining > this.o.cap();
-        if (overCap || !this.o.reserve(this.remaining)) {
-          this.mode = 'stream';
-          const h = Buffer.from(this.header);
-          this.push(h);
-          this.o.onOversize(h, { index: this.index++, size: this.remaining, reason: overCap ? 'cap' : 'budget' });
-          if (this.remaining === 0) this.mode = 'header';
+        const what = this.accepts(this.header[0], this.remaining);
+        if (what === 'raw') {
+          this.mode = 'raw';
+          this.out(Buffer.from(this.header), true);
           continue;
         }
-        this.reserved = this.remaining;
-        this.mode = 'payload';
-        this.parts = [];
-        if (this.remaining === 0) await this.message();
+        if (what === 'message') {
+          const overCap = this.remaining > this.o.cap();
+          if (overCap || !this.o.reserve(this.remaining)) {
+            this.mode = 'stream';
+            const h = Buffer.from(this.header);
+            this.out(h, this.remaining === 0);
+            this.o.onOversize(h, { index: this.index++, size: this.remaining, reason: overCap ? 'cap' : 'budget' });
+            if (this.remaining === 0) this.mode = 'header';
+            continue;
+          }
+          this.reserved = this.remaining;
+          this.mode = 'payload';
+        } else this.mode = 'special';
+        if (this.remaining === 0) await this.whole();
         continue;
       }
       const take = Math.min(this.remaining, chunk.length - off);
@@ -540,21 +565,23 @@ export class GrpcMessageTransform extends Transform {
       off += take;
       this.remaining -= take;
       if (this.mode === 'stream') {
-        this.push(part);
+        this.out(part, this.remaining === 0);
         this.o.onOversize(part);
         if (this.remaining === 0) this.mode = 'header';
         continue;
       }
-      this.parts.push(part);
-      if (this.remaining === 0) await this.message();
+      this.parts.add(part);
+      if (this.remaining === 0) await this.whole();
     }
   }
 
-  private async message(): Promise<void> {
+  /** The frame being collected is complete. */
+  private async whole(): Promise<void> {
     const header = Buffer.from(this.header);
-    const payload = this.parts.length === 1 ? this.parts[0] : Buffer.concat(this.parts);
-    this.parts = [];
+    const payload = this.parts.join();
+    const special = this.mode === 'special';
     this.mode = 'header';
+    if (special) return this.special(header, payload);
     const m: HookedMessage = { index: this.index++, compressed: header[0] === 1, payload };
     let out: HookOutcome;
     try {
@@ -565,8 +592,8 @@ export class GrpcMessageTransform extends Transform {
     this.releaseReserved(); // the message leaves the transform now (pushed downstream or dropped)
     if (this.destroyed) return;
     if (out.kind === 'forward') {
-      this.push(header);
-      if (payload.length) this.push(payload);
-    } else if (out.kind === 'replace') this.push(frameMessage(out.payload));
+      this.out(header, false);
+      this.out(payload, true);
+    } else if (out.kind === 'replace') this.out(frameMessage(out.payload), true);
   }
 }

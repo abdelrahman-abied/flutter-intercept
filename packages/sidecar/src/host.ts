@@ -46,6 +46,7 @@ import { createRecordingService } from '../../extension/src/recordings/store';
 import { takeScreenshot } from '../../extension/src/screenshot';
 import { checkSourcePath, packageRootsFor, resolveFrames } from '../../extension/src/source/resolve';
 import { createAppErrors, type AppErrors } from '../../extension/src/ui/appErrors';
+import { createAppList } from '../../extension/src/ui/apps';
 import { saveBytesAs } from '../../extension/src/ui/bodyFiles';
 import { loadClientCertificates } from '../../extension/src/ui/clientCerts';
 import { createClientCertUi } from '../../extension/src/ui/clientCertUi';
@@ -59,11 +60,12 @@ import { createSidecarClientCertPlatform } from './clientCerts';
 import { createSidecarCollections, type SidecarCollections } from './collections';
 import { createNodeContractService, DONT_CHECK, type NodeContractService } from './contract';
 import { prepareLaunch, type LaunchRecord } from './launch';
+import { createRestarter, type Restarter } from './restart';
 import { RpcFailure } from './rpc';
 import { normalizeSettings, normalizeTheme, type EffectiveSidecarSettings } from './settings';
 import { createNodeSharedRules, type NodeSharedRules } from './sharedRules';
 import { JsonStateStore } from './state';
-import type { InitParams, InitResult, PrepareLaunchParams, SessionEndedParams, SessionStartedParams } from './types';
+import type { InitParams, InitResult, PluginCapabilities, PrepareLaunchParams, SessionEndedParams, SessionStartedParams } from './types';
 import { UiServer } from './uiServer';
 import { createSidecarVm, type SidecarVm } from './vm';
 
@@ -239,6 +241,7 @@ export class SidecarHost {
   private folders: string[] = [];
   private dataDir = '';
   private ide = { name: '', version: '', pluginVersion: '' };
+  private capabilities: PluginCapabilities = {};
   private uiVisible = false;
   private readonly secrets = new Set<string>();
   private readonly disposers: (() => unknown)[] = [];
@@ -274,7 +277,10 @@ export class SidecarHost {
   private lanWatcher!: LanNetworkWatcher;
   private webPac!: PacServer;
   private notifications!: Notifications;
+  private restarter!: Restarter;
   private appErrors!: AppErrors;
+  /** CONTRACTS §27.2. */
+  private readonly apps = createAppList((line) => this.log(line));
   /** Of the projects' pubspecs, for the frames of an app error. */
   private appPackages: string[] = [];
   private ca!: CaStore;
@@ -393,6 +399,8 @@ export class SidecarHost {
     this.theme = normalizeTheme(p.theme);
     const ide = p.ide && typeof p.ide === 'object' ? (p.ide as Record<string, unknown>) : {};
     this.ide = { name: String(ide.name ?? '').slice(0, 100), version: String(ide.version ?? '').slice(0, 100), pluginVersion: String(ide.pluginVersion ?? '').slice(0, 100) };
+    const can = p.capabilities && typeof p.capabilities === 'object' ? (p.capabilities as Record<string, unknown>) : {};
+    this.capabilities = { restart: can.restart === true };
     this.initialized = true;
     this.compose();
     const uiUrl = await this.ui.start();
@@ -575,6 +583,13 @@ export class SidecarHost {
       log,
     });
     this.disposers.push(() => this.appErrors.dispose());
+    this.restarter = createRestarter({
+      available: this.capabilities.restart === true,
+      ide: () => this.ide.name,
+      sessions: () => [...this.sessions].map(([id, s]) => ({ id, mode: s.record.flutterMode })),
+      appOf: (sessionId) => this.apps.appOf(sessionId),
+      request: (sessionId) => this.ask('restartApp', { sessionId }),
+    });
     this.controller = new InterceptController({
       host: this.proxyHost,
       grpc,
@@ -591,8 +606,11 @@ export class SidecarHost {
         if (!frame) throw new Error('No source location was recorded for this request.');
         await this.openStackFrame(frame);
       },
-      // CONTRACTS §26. No `restartApp`: only VS Code can restart the app between the tests of a resilience check.
+      // CONTRACTS §26
       appErrors: this.appErrors,
+      apps: this.apps, // CONTRACTS §27.2
+      // CONTRACTS §27.3: a plugin that can't restart an app gets no "Restart the app between tests".
+      ...(this.capabilities.restart ? { restartApp: (app?: string) => this.restarter.restartAll(app), canRestartApp: (app?: string) => this.restarter.canRestart(app) } : {}),
       openStackFrame: (frame) => this.openStackFrame(frame),
       chooseTrafficFile: () => this.chooseTrafficFile(),
       copyToClipboard: (text) => this.ask('ui.clipboard', { text }),
@@ -683,6 +701,11 @@ export class SidecarHost {
       onStructuredErrors: (id, on) => this.appErrors.structured(id, on),
       onStopped: (id, why) => this.appErrors.stopped(id, why),
       appErrors: () => this.settings.appErrors,
+      // CONTRACTS §27.2
+      onApp: (id, app) => {
+        this.appErrors.appIs(id, app); // first: a check on this app ends when the list says that it is gone
+        this.apps.onApp(id, app);
+      },
       ...(this.o.webSocket !== undefined ? { webSocket: this.o.webSocket } : {}),
     });
     this.disposers.push(() => this.vm.dispose());
@@ -702,6 +725,8 @@ export class SidecarHost {
       recordingsChanged: () => void this.controller.refreshRecordings(),
       collections: this.collections, // CONTRACTS §21.10
       ...this.appErrors.forAgents, // CONTRACTS §26.12
+      apps: () => this.apps.list(), // CONTRACTS §27.2
+      ...(this.controller.agentCheck ? { check: this.controller.agentCheck } : {}), // CONTRACTS §27.3
       analyzeAuth: (ex) => analyzeAuth(ex),
       contract: this.contract,
       contractResult: (id) => this.controller.contractResult(id),
@@ -814,13 +839,13 @@ export class SidecarHost {
     };
   }
 
-  /** launch_app / stop_app / hot_restart belong to the IDE's run configurations; the session list is ours. */
+  /** launch_app / stop_app belong to the IDE's run configurations; the session list is ours, a hot restart is the plugin's (CONTRACTS §27.3). */
   private launcher(): AppLauncher {
     const unavailable = (what: string) => Promise.reject(new AgentToolError(`${what} is not available in ${this.ide.name || 'this IDE'} yet: use the IDE's Run / Stop buttons (sessions it starts are intercepted automatically)`, 'state'));
     return {
       launch: () => unavailable('launch_app'),
       stop: () => unavailable('stop_app'),
-      hotRestart: () => unavailable('hot_restart'),
+      hotRestart: (sessionId) => this.restarter.hotRestart(sessionId),
       sessions: () =>
         [...this.sessions.entries()].map(([id, s]) => ({
           id,
@@ -912,9 +937,9 @@ export class SidecarHost {
     const prev = this.settings;
     this.settings = next;
     const changed = (k: keyof EffectiveSidecarSettings) => JSON.stringify(prev[k]) !== JSON.stringify(next[k]);
-    // CONTRACTS §26.2, §26.9: at once; the password store below may let us wait
+    // CONTRACTS §26.2, §26.9, §27.3: at once; the password store below may let us wait
     if (changed('appErrors')) this.appErrors.settingChanged();
-    if (changed('enabled')) this.controller.broadcastStatus();
+    if (changed('enabled') || changed('agent')) this.controller.broadcastStatus();
     if (changed('upstreamProxy') || changed('upstreamProxyIgnoreCertErrors') || changed('ideHttpProxy')) {
       this.upstreamProblemShown = undefined;
       this.applyUpstreamProxy();
@@ -1231,6 +1256,7 @@ export class SidecarHost {
       this.log(`web session started: device=${deviceId ?? '-'}`);
       return { intercepted: true };
     }
+    this.apps.sessionStarted(p.sessionId, { program: record.program, deviceId, deviceType: record.deviceKind, deviceName: record.deviceName });
     if (vmServiceUri) void this.vm.attach({ sessionId: p.sessionId, vmServiceUri }).catch((e: unknown) => this.log(`vm attach failed: ${String(e)}`));
     else this.log('session started without a VM service URI: background isolates, native clients and screenshots via the VM are off for it');
     this.log(`session started: ${record.deviceKind} device=${deviceId ?? '-'} proxyHost=${record.lan ? 'LAN' : record.host}`);
@@ -1296,6 +1322,7 @@ export class SidecarHost {
     void removeLanDefines(this.sessions.get(id)?.record.lanDefinesFile);
     if (this.webSessions.delete(id) && this.webSessions.size === 0) this.proxyHost.setWebSessionActive(false);
     this.vm.detach(id);
+    this.apps.sessionEnded(id);
     this.appErrors.sessionEnded(id);
     this.proxyHost.setWarnings(id, []);
     if (!this.sessions.delete(id)) return;

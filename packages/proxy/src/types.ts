@@ -101,6 +101,8 @@ export interface Exchange {
   screen?: string;
   /** Which start of the app's main isolate made it (the trace id's prefix): new after every launch and hot restart. */
   run?: string;
+  /** CONTRACTS §27.2: the app's process, `<os>:<pid>` as the generated entry says it. Which device that is, the host knows. */
+  app?: string;
   /** kind `websocket`, while `paused-*`: the message a breakpoint holds. */
   wsPause?: WsPause;
 }
@@ -325,7 +327,34 @@ export type RuleAction =
       /** Answered when no handler is registered or it returns undefined (0.15 behaviour for collections). */
       fallback?: { kind: 'mock'; status: number; headers?: Record<string, string>; body: string; delayMs?: number };
       /** Default 10 000, 1–60 000. */
-      timeoutMs?: number };
+      timeoutMs?: number }
+  // CONTRACTS §27.1 (v0.19.0)
+  /** A `ws://` / `wss://` connection answered here; no server is asked. */
+  | { kind: 'wsMock';
+      /** Sent in order once the connection is open. */
+      onOpen?: WsMockMessage[];
+      replies?: WsMockReply[];
+      repeat?: { messages: WsMockMessage[]; everyMs: number; times?: number };
+      close?: { afterMs: number; code?: number; reason?: string };
+      /** Subprotocol; default: the first one the app offers. */
+      protocol?: string };
+
+/** CONTRACTS §27.1: a message a made-up WebSocket server sends. Exactly one of `text` / `base64`. */
+export interface WsMockMessage {
+  text?: string;
+  base64?: string;
+  delayMs?: number;
+}
+
+/** CONTRACTS §27.1: what answers a message of the app. */
+export interface WsMockReply {
+  /** Only text messages that contain this (≤ 200 chars, case-sensitive); absent = any message. */
+  contains?: string;
+  /** `{{$.id}}` in a `text` is the value at that path of the app's message. */
+  messages: WsMockMessage[];
+  /** Answers the first N messages that fit, then the next reply that fits does. */
+  times?: number;
+}
 
 /** CONTRACTS §22.1: what a `handler` rule's function receives. */
 export interface HandlerRequest {
@@ -366,7 +395,7 @@ export type RequestHandler = (
 
 export interface SequenceStep {
   /** Any action except `sequence`, `breakpoint` and `script`; `{kind:'passthrough'}` = the real server. */
-  action: Exclude<RuleAction, { kind: 'sequence' } | { kind: 'breakpoint' } | { kind: 'script' } | { kind: 'handler' }> | { kind: 'passthrough' };
+  action: Exclude<RuleAction, { kind: 'sequence' } | { kind: 'breakpoint' } | { kind: 'script' } | { kind: 'handler' } | { kind: 'wsMock' }> | { kind: 'passthrough' };
   /** How many matching requests this step answers (default 1). */
   count?: number;
 }
@@ -409,9 +438,20 @@ export interface Rule {
   expiresAt?: number;
   /** CONTRACTS §12.1: comes from the shared `.vscode/flutter-intercept.json` (read-only in place; edit the file). */
   shared?: true;
+  /**
+   * CONTRACTS §27.4: an agent added it. Only the host sets it, on its way to the proxy; refused in a rule from the panel, a file or an agent.
+   * Such a rule is compared with what agents see of the traffic (`setAgentView`), or which rule was used would tell them the rest.
+   */
+  byAgent?: true;
   /** Read-only, set by the host for rules with `times`: matching requests so far. Never persisted; ignored by setRules. */
   used?: number;
 }
+
+/**
+ * CONTRACTS §27.4: a URL, or a WebSocket message of the app, as agents see it (redacted while the user's setting says so). Synchronous and
+ * bounded. Undefined: not to be compared at all.
+ */
+export type AgentView = (what: 'url' | 'message', text: string) => string | undefined;
 
 /** CONTRACTS §13.4: what a script's `onRequest(request, context)` receives and may return (edited). */
 export interface ScriptRequest {

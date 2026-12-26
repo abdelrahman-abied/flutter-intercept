@@ -18,8 +18,8 @@ import { packagedSmoke } from './packaged';
  * PERF-2 #4: the MCP server through this bundle, where the SDK's Zod 3 paths are stubs that throw — every real tool
  * schema converts to JSON Schema, validates good input and rejects bad input on the Zod 4 paths.
  */
-/** CONTRACTS §22.11, §23.5 and §26.12 (list_app_errors). */
-const EXPECTED_TOOLS = 53;
+/** CONTRACTS §22.11, §23.5, §26.12 (list_app_errors), §27.3 and §27.4. */
+const EXPECTED_TOOLS = 57;
 
 async function mcpSmoke(): Promise<string> {
   const calls: string[] = [];

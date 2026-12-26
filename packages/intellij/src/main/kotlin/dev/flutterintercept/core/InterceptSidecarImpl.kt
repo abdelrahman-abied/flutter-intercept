@@ -52,6 +52,7 @@ class InterceptSidecarImpl(private val project: Project) : InterceptSidecar, Dis
             "additionalArgs" to request.additionalArgs,
         )
         request.deviceId?.let { params["deviceId"] = it }
+        request.deviceName?.let { params["deviceName"] = it }
         return try {
             val result = conn.rpc.request("prepareLaunch", params, remaining()).get(remaining() + 100, TimeUnit.MILLISECONDS)
             parsePlan(result as? JsonObject)

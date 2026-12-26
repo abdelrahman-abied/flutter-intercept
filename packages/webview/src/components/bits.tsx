@@ -6,6 +6,7 @@ import { gqlLabel, gqlTitle, isNative, NATIVE_READ_ONLY } from '../coverage';
 import { KIND_BADGE, kindTitle } from '../frames';
 import { TUNNEL_LABEL } from '../connection';
 import { GRPC_TUNNEL_HINT, grpcStatusView, isGrpcStreaming } from '../grpc';
+import { isWsMocked } from '../wsMock';
 import { Icon } from './Icon';
 
 const STATE_LABEL: Record<ExchangeState, string> = {
@@ -40,12 +41,21 @@ export function isHeldKey(e: KeyboardEvent): boolean {
   return true;
 }
 
-export function StateBadge({ ex, gaveUp }: { ex: Pick<Exchange, 'state' | 'error'>; gaveUp?: boolean }) {
+export function StateBadge({ ex, gaveUp }: { ex: Pick<Exchange, 'state' | 'error'> & Partial<Pick<Exchange, 'kind' | 'simulated'>>; gaveUp?: boolean }) {
   if (gaveUp) {
     return (
       <span class="badge state state-error state-gave-up" title={`${ex.error ?? 'Client closed the connection while paused'} — it can no longer be resumed`}>
         gave up
       </span>
+    );
+  }
+  // CONTRACTS §27.1: a mocked WebSocket says so from the start; "pending" is every open connection.
+  if (isWsMocked(ex) && (ex.state === 'pending' || isPaused(ex))) {
+    return (
+      <>
+        <span class="badge state state-mocked" title="Answered by a WebSocket mock — the server was not contacted. The connection is open.">mocked</span>
+        {isPaused(ex) && <span class={`badge state state-${ex.state}`} title="A message is held at a breakpoint">{STATE_LABEL[ex.state]}</span>}
+      </>
     );
   }
   const label = STATE_LABEL[ex.state];

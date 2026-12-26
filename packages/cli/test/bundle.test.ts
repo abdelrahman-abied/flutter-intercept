@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { beforeAll, describe, expect, it } from 'vitest';
+import { fixture } from './flutterOutput';
 
 const root = path.join(__dirname, '..');
 const bundle = path.join(root, 'dist', 'cli.js');
@@ -50,7 +51,7 @@ describe('dist/cli.js', () => {
       fs.writeFileSync(path.join(dir, 'integration_test', 'app_test.dart'), 'void main() {}\n');
       fs.writeFileSync(path.join(dir, 'expect.json'), JSON.stringify([{ name: 'never', url: 'http://never.test/*', expect: {} }]));
       fs.mkdirSync(path.join(dir, 'sdk', 'bin'), { recursive: true });
-      fs.writeFileSync(path.join(dir, 'sdk', 'bin', 'flutter'), '#!/bin/sh\necho "fake flutter $*" > "$FAKE_LOG"\nexit 0\n', { mode: 0o755 });
+      fs.writeFileSync(path.join(dir, 'sdk', 'bin', 'flutter'), `#!/bin/sh\necho "fake flutter $*" > "$FAKE_LOG"\ncat "$FAKE_OUTPUT"\necho "to stderr" >&2\nexit 0\n`, { mode: 0o755 });
       const outFile = path.join(dir, 'github_output');
       const r = spawnSync(process.execPath, [action], {
         cwd: dir,
@@ -59,6 +60,8 @@ describe('dist/cli.js', () => {
           PATH: process.env.PATH,
           FLUTTER_ROOT: path.join(dir, 'sdk'),
           FAKE_LOG: path.join(dir, 'flutter.log'),
+          FAKE_OUTPUT: path.join(__dirname, 'fixtures', 'flutter-test', 'widget-and-uncaught.github.txt'),
+          GITHUB_STEP_SUMMARY: path.join(dir, 'summary.md'),
           GITHUB_OUTPUT: outFile,
           FI_INPUT_DEVICE: 'macos',
           FI_INPUT_HAR: 'build/t.har',
@@ -74,6 +77,12 @@ describe('dist/cli.js', () => {
       const outputs = fs.readFileSync(outFile, 'utf8');
       expect(outputs).toMatch(/^exit-code<<(\S+)\n1\n\1$/m);
       expect(outputs).toContain(`${path.join(dir, 'build', 't.har')}\n${path.join(dir, 'build', 'j.xml')}`);
+      // CONTRACTS §27.6: flutter's output byte for byte, its errors in the summary and the report
+      expect(r.stdout).toContain(fixture('widget-and-uncaught.github.txt').toString('utf8'));
+      expect(r.stderr).toContain('to stderr\n');
+      expect(r.stdout).toContain('\nAPP ERRORS (2)\n');
+      expect(fs.readFileSync(path.join(dir, 'summary.md'), 'utf8')).toContain('0 requests, 0 of 1 expectation passed, 2 app errors, exit code 1');
+      expect(fs.readFileSync(path.join(dir, 'build', 'j.xml'), 'utf8')).toContain('<testsuite name="App errors" tests="2" failures="0"');
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }

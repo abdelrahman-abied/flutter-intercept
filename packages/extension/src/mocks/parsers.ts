@@ -8,6 +8,7 @@ import { detectFormat } from './detect';
 import { mergeCollectionVars, parsePostmanEnvironment } from './environment';
 import { parseInsomniaDoc } from './insomnia';
 import { parseOpenApi } from './openapi';
+import { parseOpenCollectionDoc } from './openCollection';
 import { parsePostman, postmanCollectionVariables } from './postman';
 import { sanitisePostman } from './sanitise';
 import { parseSwagger2Doc } from './swagger2';
@@ -23,4 +24,5 @@ export const collectionParsers: CollectionParsers = {
   parseSwagger2Doc,
   parseInsomniaDoc,
   parseBruno,
+  parseOpenCollectionDoc,
 };

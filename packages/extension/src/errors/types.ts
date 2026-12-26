@@ -10,6 +10,8 @@ export interface AppError {
   /** The same error again (same source, message and top app frame) in the same run of the app. */
   count: number;
   sessionId: string;
+  /** CONTRACTS §27.2: `Exchange.app` of its session, when that is known. */
+  app?: string;
   /** Reported by the Flutter framework (build, layout, gesture…) | uncaught async. */
   source: 'flutter' | 'unhandled';
   /** ≤ 2 000 chars, control characters removed. App-controlled text. */

@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.19.0 (preview)
+
+- **WebSocket mock**: a rule that answers a WebSocket in place of its server, written by hand or made with **Mock this** from a
+  recorded connection.
+- **Resilience check: Restart the app between tests** now works here too, for what the app loads when it starts (debug mode).
+  Agents can use `hot_restart`.
+- **Several apps at once**: a button for each app in the filter row, `app:shop` in the filter box, and the app's name on
+  restarts and app errors.
+- **gRPC-Web**: breakpoints on single messages, **Mutate JSON**, scripts and **Resend** work as for gRPC.
+- **Collections**: `PATCH` with a JSON Patch changes remembered data; Bruno's YAML format (`opencollection.yml`) can be linked.
+- **Agents (MCP)**: `add_ws_mock`, `send_ws_message`, `run_resilience_check` and `get_resilience_check`.
+- **Fixed**
+  - Fields of the rule editor ran out of the pane when it was narrow.
+
 ## 0.18.0 (preview)
 
 - **App errors**: the errors your app didn't catch, each with the request that caused it and why, the line of code, and

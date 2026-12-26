@@ -51,3 +51,18 @@ export function builtWidget(sentence: string): string | undefined {
   const end = sentence.indexOf('(', from);
   return end > from ? cleanLine(sentence.slice(from, end), 200) || undefined : undefined;
 }
+
+/** The class in "The following FormatException was thrown building X(dirty):"; undefined for `assertion` and `message`, which are no names. */
+export function thrownClass(sentence: string): string | undefined {
+  const name = /^The following (.{1,200}?)(?: object)? was thrown\b/.exec(sentence)?.[1];
+  return name === undefined || name === 'assertion' || name === 'message' || name.startsWith('_') ? undefined : name;
+}
+
+/**
+ * Flutter takes `FormatException: ` off the message it shows, because its first sentence names the class: without it the message no
+ * longer says what went wrong. Put back, unless it is there (`DioException [bad response]: …`).
+ */
+export function withClass(name: string | undefined, message: string): string {
+  if (name === undefined || !message.trim() || (message.startsWith(name) && !/[\w$]/.test(message[name.length] ?? ''))) return message;
+  return `${name}: ${message}`;
+}

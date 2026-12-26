@@ -38,6 +38,10 @@ export {
   wsOutgoingProblem,
   WS_HOLD_MAX_BYTES,
   WS_SEND_MAX_BYTES,
+  // v0.19.0 (CONTRACTS §27.1)
+  WS_MOCK_LIMITS,
+  wsMockProblem,
+  wsMockRuleProblem,
 } from './rules';
 export type { PickedStep, StepAction } from './rules';
 export { requestBodyHash, grpcMessageHash } from './replay';
@@ -56,6 +60,7 @@ export type { CorsOptions } from './cors';
 export { isBrowserInternal, BROWSER_SERVICE_HOSTS } from './browser';
 export type { RuleFromExchangeErrorCode } from './rules';
 export type {
+  AgentView,
   Body,
   BodyEncoding,
   Exchange,
@@ -95,6 +100,8 @@ export type {
   HandlerResponse,
   RequestHandler,
   WsEdit,
+  WsMockMessage,
+  WsMockReply,
   WsOutgoing,
   WsPause,
 } from './types';

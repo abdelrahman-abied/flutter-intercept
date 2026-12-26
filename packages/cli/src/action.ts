@@ -8,6 +8,7 @@ import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import { displayCommand } from './command';
+import { APP_ERRORS_MODES, type CliResult } from './types';
 
 /** Inputs the CLI step reads (`upload-recording` by this entry itself); `working-directory`, `artifact-name` and
  * `upload-artifacts` are used by action.yml. */
@@ -26,6 +27,7 @@ export const CLI_INPUTS = [
   'grpc',
   'grpc-decrypt-hosts',
   'flutter-args',
+  'app-errors',
   'upload-recording',
 ] as const;
 export type CliInput = (typeof CLI_INPUTS)[number];
@@ -134,6 +136,11 @@ export function actionPlan(inputs: ActionInputs): ActionPlan {
     if (h.startsWith('-') || !/^[A-Za-z0-9.*:[\]_-]+$/.test(h)) throw new ActionInputError(`grpc-decrypt-hosts: "${h}" isn't a host name or glob`);
     argv.push(`--grpc-decrypt-host=${h}`);
   }
+  const appErrors = inputs['app-errors'];
+  if (appErrors !== undefined) {
+    if (!(APP_ERRORS_MODES as readonly string[]).includes(appErrors)) throw new ActionInputError(`app-errors must be report, fail or off, got "${appErrors}"`);
+    argv.push(`--app-errors=${appErrors}`);
+  }
   const flutterArgs = splitList(inputs['flutter-args']);
   if (flutterArgs.length) argv.push('--', ...flutterArgs);
   const artifacts: ActionPlan['artifacts'] = {};
@@ -166,7 +173,8 @@ export function escapeCommandData(s: string): string {
 }
 
 export interface CliModule {
-  main(argv: string[]): Promise<number>;
+  main(argv: string[], onResult?: (r: CliResult) => void): Promise<number>;
+  jobSummary(r: CliResult): string;
   writeRedactedRecordingCopy(src: string, dest: string): number;
 }
 
@@ -202,7 +210,15 @@ export async function runAction(env: NodeJS.ProcessEnv, deps: ActionDeps): Promi
   const cli = deps.loadCli();
   // a copy left from an earlier run must not be uploaded as this run's
   if (plan.artifacts.recordRedacted) fs.rmSync(abs(plan.artifacts.recordRedacted), { force: true });
-  const code = await cli.main(plan.argv);
+  const code = await cli.main(plan.argv, (r) => {
+    // CONTRACTS §27.6. The run counts, not its summary.
+    if (!env.GITHUB_STEP_SUMMARY) return;
+    try {
+      fs.appendFileSync(env.GITHUB_STEP_SUMMARY, cli.jobSummary(r));
+    } catch (e) {
+      deps.log(`::warning title=flutter-intercept::${escapeCommandData(`no job summary: ${(e as Error).message}`)}`);
+    }
+  });
   if (plan.record && plan.artifacts.recordRedacted && fs.existsSync(abs(plan.record))) {
     try {
       const n = cli.writeRedactedRecordingCopy(abs(plan.record), abs(plan.artifacts.recordRedacted));

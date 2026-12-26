@@ -1,11 +1,13 @@
 // CONTRACTS §26.9: the resilience check. A button next to Issues opens it: first what to test, then the results. While it runs
 // a bar in every tab says so and can stop it.
-import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { useApp } from '../context';
 import { FAULT_CASES, type FaultCase, type FaultEndpoint, type FaultRun } from '../protocol';
 import { APP_STOPPED, CASE_TITLE, caseLabel, cellView, faultCurrent, faultProgress, faultReport } from '../faults';
 import { clipName } from '../collections';
-import { exchangeById } from '../state';
+import { appLabel, endpointsOf, likelyApp, runningApps } from '../apps';
+import { checkedApp, exchangeById } from '../state';
+import { useApps } from './Apps';
 import { Button } from './bits';
 import { Flyout, focusFilter } from './Flyout';
 import { Icon } from './Icon';
@@ -19,7 +21,9 @@ export function FaultBar() {
 }
 
 function RunningBar({ run }: { run: FaultRun }) {
-  const { dispatch, post } = useApp();
+  const { state, dispatch, post } = useApp();
+  const app = checkedApp(state, run);
+  const agent = run.by === 'agent';
   const ref = useRef<HTMLDivElement>(null);
   // The bar goes away by itself: the keyboard must not be left nowhere.
   useLayoutEffect(() => () => {
@@ -31,7 +35,7 @@ function RunningBar({ run }: { run: FaultRun }) {
     <div ref={ref} class="replay-bar fault-bar" role="group" aria-label="Resilience check">
       <Icon name="shield" />
       <span class="replay-text">
-        <strong role="status">Resilience check: the app is getting bad answers on purpose</strong>
+        <strong role="status">Resilience check{agent && <> started by an agent</>}: {app ? <bdi>{appLabel(app)}</bdi> : 'the app'} is getting bad answers on purpose</strong>
         <span class="fault-progress"> · {done} of {total} done{now && <> · now <span dir="auto" title={now}>{clipName(now, 90)}</span></>}</span>
         <span class="fault-stopped-now" role="status">{run.appStopped && <strong> · {APP_STOPPED}</strong>}</span>
       </span>
@@ -92,14 +96,23 @@ function CheckSetup({ onBack }: { onBack?: () => void }) {
   const [restart, setRestart] = useState(false);
   const ask = () => post({ type: 'getFaultEndpoints' });
   useEffect(ask, []);
-  const endpoints = known?.endpoints ?? [];
+  // CONTRACTS §27.2: with two apps running the check is for one of them, and so is the list of endpoints.
+  const apps = useApps();
+  const running = runningApps(apps);
+  const [choice, setChoice] = useState<string>();
+  const app = running.length < 2 ? undefined
+    : running.find((g) => g.key === choice) ?? likelyApp(running, apps, state.exchanges, state.filters.apps);
+  // The choice made for the user stays when the other app is heard meanwhile.
+  useEffect(() => { if (app && choice === undefined) setChoice(app.key); }, [app, choice]);
+  const all = known?.endpoints ?? [];
+  const endpoints = useMemo(() => (app ? endpointsOf(app, all, apps, state.exchanges) : all), [app, all, apps, state.exchanges]);
   // An endpoint that is gone (traffic cleared) doesn't count.
   const chosen = endpoints.filter((e) => picked.has(e.key));
   const toggle = <T,>(set: ReadonlySet<T>, x: T): ReadonlySet<T> => { const s = new Set(set); if (!s.delete(x)) s.add(x); return s; };
   const why = !chosen.length ? 'Choose at least one endpoint' : !cases.size ? 'Choose at least one bad answer' : undefined;
   const start = () => {
     if (why) return;
-    post({ type: 'startFaultRun', endpoints: chosen.map((e) => e.key), cases: FAULT_CASES.filter((c) => cases.has(c)), restart: restart && !!known?.canRestart });
+    post({ type: 'startFaultRun', endpoints: chosen.map((e) => e.key), cases: FAULT_CASES.filter((c) => cases.has(c)), restart: restart && !!known?.canRestart, ...(app ? { app: app.app } : {}) });
   };
   return (
     <form class="check-setup" aria-label="What to test" onSubmit={(e) => { e.preventDefault(); start(); }}>
@@ -107,6 +120,16 @@ function CheckSetup({ onBack }: { onBack?: () => void }) {
         The app gets bad answers on purpose, one at a time, and you see which ones end in an app error. Only GET requests;
         nothing is changed on a server.
       </p>
+      {app && (
+        <fieldset class="check-apps">
+          <legend>App</legend>
+          {running.map((g) => (
+            <label key={g.key} class="radio">
+              <input type="radio" name="check-app" checked={g === app} onChange={() => setChoice(g.key)} /> <bdi>{appLabel(g)}</bdi>
+            </label>
+          ))}
+        </fieldset>
+      )}
       <fieldset class="check-endpoints">
         <legend>Endpoints</legend>
         {endpoints.length > 0 ? (
@@ -132,7 +155,7 @@ function CheckSetup({ onBack }: { onBack?: () => void }) {
           </>
         ) : (
           <p class="muted">
-            {known ? 'None yet: GET requests with a JSON answer show up here once the app has made them. Use the app, then ' : 'Looking at this session\'s traffic… '}
+            {known ? <>None yet: GET requests with a JSON answer show up here once {app ? <bdi>{appLabel(app)}</bdi> : 'the app'} has made them. Use the app, then </> : 'Looking at this session\'s traffic… '}
             {known && <button type="button" class="link" onClick={ask}>look again</button>}
           </p>
         )}
@@ -167,12 +190,13 @@ function CheckSetup({ onBack }: { onBack?: () => void }) {
 }
 
 function CheckResults({ run, onAgain }: { run: FaultRun; onAgain: () => void }) {
-  const { dispatch, post } = useApp();
+  const { state, dispatch, post } = useApp();
+  const app = checkedApp(state, run);
   const { done, total, errors } = faultProgress(run);
   const running = run.state === 'running';
   const columns = FAULT_CASES.filter((c) => run.endpoints.some((e) => e.cases[c]));
   const copy = () => {
-    void copyText(faultReport(run));
+    void copyText(faultReport(run, app?.name));
     dispatch({ type: 'notice', text: 'Copied the report', short: true });
   };
   return (
@@ -180,7 +204,9 @@ function CheckResults({ run, onAgain }: { run: FaultRun; onAgain: () => void }) 
       <p class="check-sum">
         {running ? `Running: ${done} of ${total} done` : run.state === 'stopped' ? `Stopped: ${done} of ${total} done` : `Done: ${plural(total, 'test')}`}
         {' · '}{errors ? <strong class="check-errors">{plural(errors, 'app error')}</strong> : 'no app error'}
+        {app && <> · <bdi>{appLabel(app)}</bdi></>}
         {run.restart && <span class="muted"> · with a hot restart before each</span>}
+        {run.by === 'agent' && <> · started by an agent</>}
       </p>
       {run.appStopped && <div class="msg warn" role="note">{APP_STOPPED}</div>}
       {run.problem && <div class="msg warn" role="note" dir="auto">{run.problem}</div>}

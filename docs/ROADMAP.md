@@ -182,8 +182,7 @@ built: docs/spikes/grpc.md "As built — proxy (0.13.0)".
 
 **Next / considered (0.13 follow-ups)**
 
-- Resend and edit & resend for gRPC-Web calls (refused today).
-- Message-level tools for gRPC-Web: breakpoints on single messages, Mutate JSON, gRPC script hooks.
+- ~~Resend and message-level tools (breakpoints, Mutate JSON, script hooks) for gRPC-Web.~~ Done in 0.19 (§27.5).
 - connectrpc over TLS (its HTTP/2 transport uses `SecureSocket.connect`, which the hook can't see).
 - ~~Show learned pinned hosts in `Status.grpc` with a way to forget them (REVIEW-13 #6).~~ Done in 0.14 (`Status.learnedPassthrough`, Forget).
 - PERF-1 #8: keep recorded bodies as Buffers and decode lazily (≈ 11% CPU on 1 MB responses, RSS headroom).
@@ -288,7 +287,7 @@ instead of waiting 10 minutes per case.
 | **Panel design** | One attention bar, one row of actions, room for the path; every control kept (inventory test). |
 | **Speed** | Fewer panel messages with a full store, O(1) lookups, gRPC hook only when the app uses gRPC, F5 time measured (PERF-7). |
 
-### 0.18.0 — Which response broke the app? (built 2026-12-26, CONTRACTS §26, docs/spikes/app-errors.md, docs/REVIEW-18.md)
+### 0.18.0 — Which response broke the app? (released 2026-12-26, CONTRACTS §26, docs/spikes/app-errors.md, docs/REVIEW-18.md)
 
 | Item | Notes |
 |---|---|
@@ -300,6 +299,18 @@ instead of waiting 10 minutes per case.
 | **PDF pages** | In the panel, on request. |
 | **Memory and start** | Bodies on demand in the panel; the MCP server loaded after activation. |
 | **CLI on npm** | Package checked and ready; publishing is the owner's step. |
+
+### 0.19.0 — WebSocket servers made up, several apps at once, the check everywhere (planned 2026-12-26, CONTRACTS §27)
+
+| Item | Notes |
+|---|---|
+| **WebSocket mock** ⭐ | A connection answered here: messages at the start, replies by text, repeated messages, close; "Mock this" on a recorded one. |
+| **Several apps at once** | Each request names its app and device: errors, restarts and the check never meet the wrong one. |
+| **Resilience check** | With restarts in Android Studio; for agents, with confirmation. |
+| **App errors in CI** | `--app-errors report` / `fail`, in the summary and in JUnit. |
+| **gRPC-Web** | Message breakpoints, Mutate JSON, scripts and resend, as for gRPC. |
+| **Collections** | JSON Patch on remembered records; Bruno's OpenCollection. |
+| **Speed** | PERF-8: nothing to change. `mockttp` 4.8 needs its own piece of work (docs/DEVELOPMENT.md): the relay's bodies, held bodies, header bytes, the bundles' stubs. |
 
 ## 5. Spikes and decisions before building
 - Dio's async stack depth for request → source (0.3).

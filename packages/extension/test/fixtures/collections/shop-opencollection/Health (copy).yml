@@ -1,0 +1,9 @@
+info:
+  name: Health (copy)
+  type: http
+  seq: 5
+
+http:
+  method: GET
+  url: "{{baseUrl}}/health"
+  auth: inherit

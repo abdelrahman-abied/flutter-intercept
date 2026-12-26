@@ -7,7 +7,7 @@ import { mergeStoreItems, storeItemsKey, type StoreItemsView } from '../store';
 import { EXPORT_LABEL } from '../exporting';
 import { hasMessagesTab } from '../frames';
 import { type GrpcDecodeEntry, grpcPauseKey } from '../grpc';
-import type { CollectionEndpointView, Exchange, HostMsg, Status } from '../protocol';
+import type { CollectionEndpointView, Exchange, HostMsg, Rule, Status } from '../protocol';
 import { sortRecordings } from '../scenarios';
 import { isPaused } from '../util';
 import { type Draft, EMPTY_FILTERS, MAX_HOST_ERRORS, NEW_RULE, type State } from './core';
@@ -15,6 +15,9 @@ import { draftKindFor } from './drafts';
 import { dropGone, filterExchanges, findExchange } from './filtering';
 import { hideComposer, nextErrorId, notice, omit, pick, tabFor, tabForSelect } from './internal';
 import { describeAction, ruleLabel } from './rules';
+
+/** Rules that "Mock this" makes. */
+const MOCKS: ReadonlySet<Rule['action']['kind']> = new Set(['mock', 'grpcMock', 'wsMock']);
 
 /** Dismissed ids the host no longer reports are forgotten (the list can't grow without bound). */
 export function pruneDismissed(dismissed: string[], status: Status): string[] {
@@ -161,10 +164,12 @@ export function applyHostMsg(state: State, msg: HostMsg): State {
           if (state.awaitingRule.label) {
             // mutateField: the host inserted it first; Undo restores the list without it.
             next.notice = notice(`Rule added: ${state.awaitingRule.label}`, msg.rules.filter((r) => r.id !== created.id));
-          } else if (state.awaitingRule.kind === 'mock' || state.awaitingRule.kind === 'grpcMock') {
+          } else if (MOCKS.has(state.awaitingRule.kind)) {
             // A mock is only useful once its body is edited: open it straight away.
             next.view = 'rules';
             next.editingRuleId = created.id;
+            const notes = [...new Set(msg.notes)];
+            next.ruleNotes = notes.length ? notes : undefined;
             next.notice = notice(`Created rule “${ruleLabel(created)}” (${label}). Edit the mock below.`);
           } else {
             next.notice = notice(`Created rule “${ruleLabel(created)}” (${label}).`);
@@ -260,6 +265,7 @@ export function applyHostMsg(state: State, msg: HostMsg): State {
     case 'openedTraffic':
     case 'faultEndpoints':
     case 'faultRun':
+    case 'apps': // CONTRACTS §27.2
       return applyInsightMsg(state, msg);
 
     case 'bodies': {
@@ -418,7 +424,7 @@ function pruneCollections(
 function revealExchange(state: State, id: string): State {
   const ex = findExchange(state, id);
   if (!ex) return { ...state, notice: notice('That request is no longer listed (cleared, or dropped from the history).') };
-  const visible = filterExchanges(state.exchanges, state.filters, state.contracts, state.bodies.found).some((e) => e.id === id);
+  const visible = filterExchanges(state.exchanges, state.filters, state.contracts, state.bodies.found, state.insight.apps).some((e) => e.id === id);
   const next: State = {
     ...state,
     view: 'traffic',

@@ -2,7 +2,7 @@
  * `flutter-intercept test|run [targets…] [options] [-- flutter args]` (CONTRACTS §13.9). Dependency-free parser:
  * `--name value` and `--name=value`, short `-d` / `-p` / `-h`, `--` ends our options.
  */
-import type { CliOptions } from './types';
+import { APP_ERRORS_MODES, type AppErrorsMode, type CliOptions } from './types';
 
 export class UsageError extends Error {
   readonly name = 'UsageError';
@@ -36,7 +36,8 @@ Options:
                                  another host, request header rewrites, scripts, …). Without it they are
                                  skipped with the reason printed.
       --collection <file>        Mock from a Postman, OpenAPI 3, Swagger 2.0, Insomnia or Bruno
-                                 (bruno.json) collection (repeatable; added after shared-file links).
+                                 (bruno.json or opencollection.yml) collection (repeatable; added after
+                                 shared-file links).
       --collection-env <file>    Postman environment file, or environment name for Insomnia / Bruno.
       --collection-var k=v       Set a collection URL variable (repeatable, e.g. baseUrl=https://api.example.com).
       --collection-unmatched <m> Unmatched requests to a collection's host: passthrough (default) or fail.
@@ -61,8 +62,11 @@ Options:
       --assert <file>            Expectations: a JSON array of assert_traffic inputs
                                  ({url, method?, expect: {status?, count?, order?, json?, maxDurationMs?}},
                                  optional "name"). Any failure makes the exit code 1.
-      --junit <file>             Write the assertion results as JUnit XML.
-      --no-redact                Keep secrets in the HAR and in assertion texts.
+      --junit <file>             Write the assertion results and the app's errors as JUnit XML.
+      --app-errors <mode>        The app's uncaught errors in the output of flutter test, each with the
+                                 request that likely caused it: report (default) lists them, fail also
+                                 makes the exit code 1, off doesn't read the output (test only).
+      --no-redact                Keep secrets in the HAR, in assertion texts and in app errors.
       --flutter <path>           Flutter executable (default: $FLUTTER_ROOT/bin/flutter, else flutter on PATH).
       --grpc-decrypt-host <glob> Decrypt TLS gRPC to this host (repeatable). Only for apps that trust the
                                  Flutter Intercept CA in debug; other TLS gRPC is listed undecrypted.
@@ -74,8 +78,8 @@ Options:
 
 Everything after -- goes to flutter unchanged (e.g. -- --flavor dev --dart-define=API=staging).
 
-Exit code: flutter's when it fails; else 1 when an assertion failed; else 0. 2 = usage or setup error,
-130/143 = interrupted.
+Exit code: flutter's when it fails; else 1 when an assertion failed or, with --app-errors fail, the app
+had an uncaught error; else 0. 2 = usage or setup error, 130/143 = interrupted.
 
 Examples:
   flutter-intercept test -d emulator-5554 --har build/traffic.har --assert ci/expect.json --junit build/assert.xml
@@ -110,7 +114,8 @@ type ValueKey =
   | 'collectionSeed'
   | 'collectionDynamic'
   | 'collectionAuthTtl'
-  | 'recordCollection';
+  | 'recordCollection'
+  | 'appErrors';
 type FlagKey = 'noRules' | 'approveSharedRules' | 'noRedact' | 'noGrpc' | 'trustSimulator' | 'noCollectionStore' | 'collectionAuth' | 'help' | 'version';
 
 const VALUE_OPTIONS: Record<string, ValueKey> = {
@@ -136,6 +141,7 @@ const VALUE_OPTIONS: Record<string, ValueKey> = {
   '--collection-dynamic': 'collectionDynamic',
   '--collection-auth-ttl': 'collectionAuthTtl',
   '--record-collection': 'recordCollection',
+  '--app-errors': 'appErrors',
 };
 
 const FLAG_OPTIONS: Record<string, FlagKey> = {
@@ -269,7 +275,15 @@ export function parseArgs(argv: string[]): ParsedArgs {
   if (values.record !== undefined) options.record = values.record;
   if (values.assert !== undefined) options.assert = values.assert;
   if (values.junit !== undefined) options.junit = values.junit;
-  if (values.junit !== undefined && values.assert === undefined) throw new UsageError('--junit needs --assert (the report lists the assertions)');
+  // CONTRACTS §27.6: `run` only prints the flutter command, so it never sees the app's output.
+  if (values.appErrors !== undefined) {
+    if (!(APP_ERRORS_MODES as readonly string[]).includes(values.appErrors)) throw new UsageError(`--app-errors must be report, fail or off, got "${values.appErrors}"`);
+    if (command === 'run' && values.appErrors === 'fail') throw new UsageError('--app-errors fail needs test: with run you start flutter yourself, and its output is not read');
+    options.appErrors = values.appErrors as AppErrorsMode;
+  }
+  if (values.junit !== undefined && values.assert === undefined && (command === 'run' || values.appErrors === 'off')) {
+    throw new UsageError(`--junit needs --assert ${command === 'run' ? 'with run' : 'when --app-errors is off'} (the report lists the assertions and the app's errors)`);
+  }
   if (flags.has('noRedact')) options.noRedact = true;
   if (values.flutter !== undefined) options.flutter = values.flutter;
   if (flags.has('noGrpc') && grpcDecryptHosts.length) throw new UsageError('--grpc-decrypt-host and --no-grpc cannot be combined');

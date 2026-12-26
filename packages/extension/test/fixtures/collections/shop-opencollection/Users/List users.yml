@@ -1,0 +1,41 @@
+info:
+  name: List users
+  type: http
+  seq: 1
+
+http:
+  method: GET
+  url: "{{baseUrl}}/users?page=1"
+  params:
+    - name: page
+      value: "1"
+      type: query
+  auth: inherit
+
+examples:
+  - name: Page 1
+    request:
+      url: "{{baseUrl}}/users?page=1"
+      method: GET
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - name: Content-Type
+          value: application/json; charset=utf-8
+      body:
+        type: json
+        data: '[{"id":1,"name":"Sara"},{"id":2,"name":"Omar"}]'
+  - name: Page 2
+    request:
+      url: "{{baseUrl}}/users?page=2"
+      method: GET
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - name: Content-Type
+          value: application/json; charset=utf-8
+      body:
+        type: json
+        data: '[]'

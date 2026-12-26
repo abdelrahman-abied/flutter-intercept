@@ -6,14 +6,17 @@ import { clientGaveUp, exchangeById, initiatorLabel, isAgentRule, ruleDisplayNam
 import type { ContractSummary, Rule } from '../protocol';
 import { contractBadgeTitle, contractStatus } from '../contract';
 import type { Blame } from '../appErrors';
+import { type AppGroup, appLabel } from '../apps';
 import { type Divider, DIVIDER_TEXT, runDividers } from '../runs';
 import { bodyByteLength, formatBytes, formatDuration, formatTime, isPaused, shortFrameLocation, splitUrl } from '../util';
 import { useExchangeActions } from './actions';
 import { ErrorBadge, useBlame } from './AppErrors';
+import { useAppOf } from './Apps';
 import { AgentBadge, CoverageBadges, MenuList, PauseTimer, StateBadge, StatusText } from './bits';
 import { frameTotal, hasFrames, kindTitle } from '../frames';
 import { isTunnel, tunnelBytesShort, tunnelBytesText, tunnelTitle } from '../connection';
 import { grpcCountsShort, grpcCountsText, grpcPath, isGrpc } from '../grpc';
+import { saysMocked } from '../wsMock';
 import { barGeometry, phaseClass, timeRange, timingTooltip, type TimeRange } from '../timing';
 
 export const ROW_HEIGHT = 22;
@@ -43,7 +46,13 @@ export function TrafficList({ list, onOpen }: { list: Exchange[]; onOpen: () => 
   const followTail = useRef(true);
   const [menu, setMenu] = useState<{ id: string; x: number; y: number } | undefined>();
   const all = shownExchanges(state);
-  const dividers = useMemo(() => runDividers(list, all), [list, all]);
+  const dividers = useMemo(() => runDividers(list, all, state.insight.apps), [list, all, state.insight.apps]);
+  const appOf = useAppOf();
+  /** CONTRACTS §27.2: "shop on Pixel 9 restarted", when there are several. */
+  const divider = (d: Divider) => {
+    const g = appOf(d.app);
+    return DIVIDER_TEXT(d, g && appLabel(g));
+  };
   const rowCount = list.length + dividers.length;
   /** The row of `list[i]`. */
   const rowOf = (i: number) => {
@@ -142,7 +151,7 @@ export function TrafficList({ list, onOpen }: { list: Exchange[]; onOpen: () => 
   for (let row = start; row < end; row++) {
     const d = dividers[next];
     if (d && d.index + next === row) {
-      rows.push(<div key={`run-${next}`} class="row run-divider" aria-hidden="true"><span class="run-label">{DIVIDER_TEXT(d)} <span class="run-at">{clock(d.at)}</span></span></div>);
+      rows.push(<div key={`run-${next}`} class="row run-divider" aria-hidden="true"><span class="run-label"><bdi>{divider(d)}</bdi> <span class="run-at">{clock(d.at)}</span></span></div>);
       next++;
       continue;
     }
@@ -152,7 +161,7 @@ export function TrafficList({ list, onOpen }: { list: Exchange[]; onOpen: () => 
     const run = next > 0 && dividers[next - 1].index === i ? dividers[next - 1] : undefined;
     rows.push(<Row key={ex.id} ex={ex} selected={ex.id === state.selectedId} gaveUp={clientGaveUp(state, ex)} range={range} now={now}
       agentRule={ex.matchedRuleId ? agentRules.get(ex.matchedRuleId) : undefined} contract={state.contracts[ex.id]}
-      blame={blame.get(ex.id)} run={run}
+      blame={blame.get(ex.id)} run={run && `${divider(run)} ${clock(run.at)}. `} app={appOf(ex.app)}
       onSelect={() => dispatch({ type: 'select', id: ex.id })} onOpen={onOpen}
       onMenu={(x, y) => { dispatch({ type: 'select', id: ex.id }); setMenu({ id: ex.id, x, y }); }} />);
   }
@@ -209,12 +218,12 @@ export function WaterfallBar({ ex, range, now }: { ex: Exchange; range: TimeRang
   );
 }
 
-function Row({ ex, selected, gaveUp, agentRule, contract, blame, run, range, now, onSelect, onOpen, onMenu }: {
-  ex: Exchange; selected: boolean; gaveUp: boolean; agentRule?: Rule; contract?: ContractSummary; blame?: Blame[]; run?: Divider; range?: TimeRange; now: number;
+function Row({ ex, selected, gaveUp, agentRule, contract, blame, run, app: sender, range, now, onSelect, onOpen, onMenu }: {
+  ex: Exchange; selected: boolean; gaveUp: boolean; agentRule?: Rule; contract?: ContractSummary; blame?: Blame[]; run?: string; app?: AppGroup; range?: TimeRange; now: number;
   onSelect: () => void; onOpen: () => void; onMenu: (x: number, y: number) => void;
 }) {
   const sentBy = initiatorLabel(ex);
-  const screen = ex.screen ? `\nScreen: ${ex.screen}` : '';
+  const screen = `${sender ? `\nApp: ${appLabel(sender)}` : ''}${ex.screen ? `\nScreen: ${ex.screen}` : ''}`;
   const app = ex.source?.appFrame !== undefined ? ex.source.frames[ex.source.appFrame] : undefined;
   const { host, path: urlPath } = splitUrl(ex.url);
   const grpc = isGrpc(ex);
@@ -232,7 +241,7 @@ function Row({ ex, selected, gaveUp, agentRule, contract, blame, run, range, now
       onDblClick={onOpen}
       onContextMenu={(e) => { e.preventDefault(); onMenu(e.clientX, e.clientY); }}
     >
-      <span class="c-method">{run && <span class="sr-only">{DIVIDER_TEXT(run)} {clock(run.at)}. </span>}{ex.method}</span>
+      <span class="c-method">{run && <span class="sr-only">{run}</span>}{ex.method}</span>
       <span class="c-status"><StatusText ex={ex} /></span>
       <span class="c-main">
         <span class="c-path" title={isTunnel(ex) ? (ex.grpcTunnel ? kindTitle(ex) : tunnelTitle(ex)) : (app ? `${ex.url}\nCalled from ${app.fn} (${shortFrameLocation(app)})` : ex.url) + screen}>
@@ -243,7 +252,7 @@ function Row({ ex, selected, gaveUp, agentRule, contract, blame, run, range, now
           <StateBadge ex={ex} gaveUp={gaveUp} />
           {agentRule && <AgentBadge title={`Matched agent rule “${ruleDisplayName(agentRule)}”`} />}
           {sentBy && <span class="badge mini sent-badge" title={sentBy}>{ex.resentFrom ? 'resent' : 'sent'}</span>}
-          {ex.simulated && <span class="badge mini sim-badge" title={`Simulated: ${ex.simulated}`}>sim</span>}
+          {ex.simulated && !saysMocked(ex) && <span class="badge mini sim-badge" title={`Simulated: ${ex.simulated}`}>sim</span>}
           {(cs === 'error' || cs === 'warning') && (
             <span class={`badge mini contract-badge cb-${cs}`} title={contractBadgeTitle(contract!)}>model</span>
           )}

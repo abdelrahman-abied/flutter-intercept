@@ -9,11 +9,12 @@ import { SCREEN_FLUTTER, SCREEN_FLUTTER_FILE, SCREEN_NONE, SCREEN_NONE_FILE } fr
 
 export const ENTRY_DIR_SEGMENTS = ['.dart_tool', 'flutter_intercept'] as const;
 
-/** Version of `ENTRY_TEMPLATE` (CONTRACTS §1, §16.1, §26.5). */
-export const ENTRY_TEMPLATE_VERSION = 7;
+/** Version of `ENTRY_TEMPLATE` (CONTRACTS §1, §16.1, §26.5, §27.2). */
+export const ENTRY_TEMPLATE_VERSION = 8;
 
 /**
- * Template v7 = v6 + the name of the screen with each trace (CONTRACTS §26.5, docs/spikes/template-v7.md), read by the
+ * Template v8 = v7 + the app's process with each trace batch (CONTRACTS §27.2, docs/spikes/app-identity.md).
+ * v7 = v6 + the name of the screen with each trace (CONTRACTS §26.5, docs/spikes/template-v7.md), read by the
  * files of `./screen`. v6 = v5 + the gRPC `Socket.connect` hook (CONTRACTS §16.1, docs/spikes/template-v6.md), verbatim
  * (scripts/e2e/templates/entry_v6.dart.tmpl). v5 = v4 (CONTRACTS §1 v3 + §9.1 request → source,
  * docs/spikes/template-v4.md) + §13.3 `flutterInterceptInstall()` for background isolates
@@ -74,6 +75,15 @@ final String _tracePrefix = () {
   return buffer.toString();
 }();
 int _traceCount = 0;
+
+// Which app this is (CONTRACTS §27.2): the two facts the VM service also tells the IDE, the same in every isolate.
+final Map<String, Object>? _app = () {
+  try {
+    return <String, Object>{'os': Platform.operatingSystem, 'pid': pid};
+  } catch (_) {
+    return null; // the sources go without it
+  }
+}();
 
 class _PendingTrace {
   _PendingTrace(this.id, this.stack, this.chain, this.seen);
@@ -237,7 +247,9 @@ Future<void> _postTraces(List<_PendingTrace> batch) async {
       final name = screen.screenName(t.seen);
       traces.add(<String, String>{'id': t.id, 'stack': t.format(), if (name != null) 'screen': name});
     }
-    final body = utf8.encode(jsonEncode(<String, Object>{'traces': traces, if (_mainIsolate) 'main': true}));
+    final app = _app;
+    final body = utf8.encode(jsonEncode(
+        <String, Object>{'traces': traces, if (_mainIsolate) 'main': true, if (app != null) 'app': app}));
     final request = await client.postUrl(_traceUrl);
     request.headers.contentType = ContentType.json;
     request.contentLength = body.length;
@@ -790,8 +802,8 @@ export function grpcDefines(grpcEnabled: boolean | undefined): string[] {
 /** CONTRACTS §9.1: request header carrying the opaque trace id (the proxy strips it before upstream). */
 export const TRACE_HEADER = 'x-fi-id';
 /**
- * CONTRACTS §9.1, §26.5: where the entry posts `{"traces":[{"id","stack","screen"?}],"main"?:true}` (answered by the
- * proxy only).
+ * CONTRACTS §9.1, §26.5, §27.2: where the entry posts `{"traces":[{"id","stack","screen"?}],"main"?:true,"app"?:{"os","pid"}}`
+ * (answered by the proxy only).
  */
 export const TRACE_URL = 'https://trace.flutter-intercept.invalid/v1/traces';
 

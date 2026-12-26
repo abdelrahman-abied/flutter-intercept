@@ -4,7 +4,7 @@
  */
 import * as path from 'path';
 import type { Exchange, GrpcEdit, Rule, RuleAction } from '@flutter-intercept/proxy';
-import { decodeGrpcMessages, decodeHeldMessage, grpcMethodPath, grpcProxyCodec, hexOf, type GrpcDeps } from '../grpc/service';
+import { decodeGrpcMessages, decodeHeldMessage, grpcMethodOf, grpcMethodPath, grpcProxyCodec, hexOf, type GrpcDeps } from '../grpc/service';
 import type { GrpcDecoded } from './protocol';
 import { tunnelReason, uiExchange } from './views';
 import { grpcEditProblem } from '@flutter-intercept/proxy/rules';
@@ -24,7 +24,7 @@ export function resolveGrpcEdit(ex: Exchange, raw: unknown, grpc: Pick<GrpcDeps,
   const edit = validateGrpcEdit(raw, ex.grpcPause);
   if (!edit || edit.messageJson === undefined) return edit;
   const pause = ex.grpcPause;
-  const path = grpcMethodPath(ex.url);
+  const path = grpcMethodOf(ex);
   if (!path || pause?.kind !== 'message') throw new Error("This call's method is unknown, so messageJson can't be encoded; pass message (base64).");
   if (!grpc) throw new Error('gRPC decoding is not available: pass message (base64) instead of messageJson.');
   let bytes: Uint8Array;
@@ -42,10 +42,13 @@ export function resolveGrpcEdit(ex: Exchange, raw: unknown, grpc: Pick<GrpcDeps,
 /** The response messages of a finished gRPC exchange as a grpcMock (JSON when the schema decodes every one). */
 export function grpcMockRuleFromExchange(e: Exchange, id: string, grpc: Pick<GrpcDeps, 'codec' | 'schema'> | undefined): Rule {
   if (e.kind !== 'grpc') throw new Error('a gRPC mock needs a gRPC call; use a mock rule for HTTP requests');
-  const path = grpcMethodPath(e.url);
+  const path = grpcMethodOf(e);
   let origin = '';
+  let served = path;
   try {
-    origin = new URL(e.url).origin;
+    const u = new URL(e.url);
+    origin = u.origin;
+    if (e.grpc?.web) served = u.pathname; // with the path it is served below
   } catch {
     // reported below
   }
@@ -81,11 +84,8 @@ export function grpcMockRuleFromExchange(e: Exchange, id: string, grpc: Pick<Grp
     ...(trailers ? { trailers } : {}),
   };
   const name = `gRPC mock ${path} → ${info?.statusCode !== undefined ? `${code}` : 'OK'}${received.length ? ` (${received.length} message${received.length === 1 ? '' : 's'})` : ''}`;
-  return { id, enabled: true, name: name.slice(0, 500), match: { method: 'POST', url: `${origin}${path}` }, action };
+  return { id, enabled: true, name: name.slice(0, 500), match: { method: 'POST', url: `${origin}${served}` }, action };
 }
-
-/** CONTRACTS §19: gRPC-Web calls are not resent yet (owner decision 2026-10-12). */
-export const GRPC_WEB_RESEND = "Resending gRPC-Web calls comes later: the proxy resends over HTTP/2, which a gRPC-Web-only server may not accept.";
 
 /**
  * CONTRACTS §18.4: the request messages of a recorded gRPC call, to resend unchanged (base64, what the server got:
@@ -104,9 +104,9 @@ export function grpcResendMessages(e: Exchange): string[] {
  * CONTRACTS §18.4: `send.grpc` ready for the proxy — `messagesJson` encoded with the method's request type (errors name
  * the message and JSON path). The proxy refuses `messagesJson`.
  */
-export function resolveSendGrpc(url: string, grpcIn: { messages?: string[]; messagesJson?: unknown[] }, grpc: Pick<GrpcDeps, 'codec' | 'schema' | 'enabled'> | undefined): { messages: string[] } {
+export function resolveSendGrpc(url: string, grpcIn: { messages?: string[]; messagesJson?: unknown[] }, grpc: Pick<GrpcDeps, 'codec' | 'schema' | 'enabled'> | undefined, web = false): { messages: string[] } {
   if (grpcIn.messages) return { messages: grpcIn.messages };
-  const path = grpcMethodPath(url);
+  const path = grpcMethodPath(url, web);
   if (!path) throw new Error('the URL of a gRPC call ends in /<package.Service>/<Method>');
   if (!grpc) throw new Error('gRPC decoding is not available: pass messages (base64) instead of messagesJson.');
   const codec = grpcProxyCodec(grpc);

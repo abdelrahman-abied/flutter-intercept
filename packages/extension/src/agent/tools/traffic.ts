@@ -11,7 +11,7 @@ import { FINAL_STATES } from '../samples';
 import type { ToolInput } from '../schema';
 import { bodyShape } from '../shape';
 import { AgentToolError, ToolResult } from '../types';
-import { MAX_COMPARE_BYTES, MAX_FRAME_RESULT_CHARS, agentState, bodyBytes, isAgentPaused } from '../shared';
+import { MAX_COMPARE_BYTES, MAX_FRAME_RESULT_CHARS, agentState, bodyBytes, isAgentPaused, isWsMocked } from '../shared';
 import type { StatusFilter, ExchangeFilter } from '../shared';
 import type { AgentViews } from '../views';
 import type { ToolHandlers } from './types';
@@ -26,6 +26,8 @@ export function getStatus(ag: AgentViews): ToolResult {
     ...(ag.deps.host.port !== undefined ? { port: ag.deps.host.port } : {}),
     interceptEnabled: s.interceptEnabled,
     sessions: ag.deps.launcher.sessions(),
+    // CONTRACTS §27.2: with one app there is nothing to tell apart
+    ...ag.appsView(),
     pausedCount: all.filter(isAgentPaused).length,
     exchangeCount: all.length,
     // CONTRACTS §25.8
@@ -58,16 +60,18 @@ export async function listRequests(ag: AgentViews, i: ToolInput<'list_requests'>
   const keep = ag.filter(i as ExchangeFilter);
   const all = ag.deps.host.getExchanges();
   // CONTRACTS §26.5: as "Since last restart" in the panel: never a run that may still go on, or a request that is open
-  const runs = i.sinceRestart ? appRuns(all) : undefined;
-  const restart = runs && [...runs.starts.values()].filter((x) => x.restarted).pop();
+  const runs = i.sinceRestart ? appRuns(all, ag.knownApps()) : undefined;
+  const restart = runs && [...runs.starts.values()].filter((x) => x.restarted && (i.app === undefined || x.app === undefined || x.app === i.app)).pop();
   const before = runs && new Set(all.filter((e, n) => beforeRestart(runs, e, n)));
   // CONTRACTS §25.8: found in all of the traffic, then the other filters apply
   const issues = i.issue === undefined ? undefined : ag.trafficIssues(all).filter((x) => i.issue === 'any' || x.kind === i.issue);
   const members = issues && new Set(issues.flatMap((x) => x.ids));
   const matched = all
-    .filter((e) => (!members || members.has(e.id)) && !before?.has(e) && keep(e) && (i.state === undefined || agentState(e) === i.state) && (i.slowerThanMs === undefined || (e.durationMs !== undefined && e.durationMs > i.slowerThanMs)))
+    .filter((e) => (i.app === undefined || e.app === i.app) && (!members || members.has(e.id)) && !before?.has(e) && keep(e) && (i.state === undefined || agentState(e) === i.state) && (i.slowerThanMs === undefined || (e.durationMs !== undefined && e.durationMs > i.slowerThanMs)))
     .sort((a, b) => b.startedAt - a.startedAt);
   return { items: matched.slice(0, i.limit).map((e) => ag.summary(e)), total: matched.length,
+    ...ag.appsView(),
+    ...(i.app !== undefined && !all.some((e) => e.app === i.app) ? { appNote: `no recorded request is known to be from app "${i.app}" (get_status apps lists them; Flutter Web and native clients name none)` } : {}),
     ...(i.sinceRestart ? (restart ? { restartedAt: restart.at }
       : { note: all.some((e) => e.run) ? 'the app was not restarted since the first recorded request: these are all requests'
         : 'no recorded request says which start of the app it is from (setting flutterIntercept.captureSource off, or none yet): sinceRestart was ignored' }) : {}),
@@ -265,12 +269,13 @@ export function getFrames(ag: AgentViews, i: ToolInput<'get_frames'>): ToolResul
   const frames = e.frames ?? [];
   const dropped = e.framesDropped ?? 0;
   const total = dropped + frames.length;
+  const mocked = isWsMocked(e);
   const from = Math.max(i.since ?? dropped, dropped);
   const out: Record<string, unknown>[] = [];
   let chars = 0;
   let next = from;
   for (let n = from - dropped; n < frames.length && out.length < i.limit; n++) {
-    const view = e.kind === 'grpc' ? ag.grpcFrameView(e, n, dropped + n, i.maxChars) : ag.wsFrameView(frames[n], dropped + n, i.maxChars);
+    const view = e.kind === 'grpc' ? ag.grpcFrameView(e, n, dropped + n, i.maxChars) : ag.wsFrameView(frames[n], dropped + n, i.maxChars, mocked);
     const len = typeof view.text === 'string' ? view.text.length : 0;
     if (out.length && chars + len > MAX_FRAME_RESULT_CHARS) break;
     chars += len;

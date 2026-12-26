@@ -17,6 +17,7 @@ import type { Exchange, Frame, InterceptProxy, ReplayEntry, Rule } from '../src'
 import { loadClientCertificate } from '../src';
 import { hostPatternProblem, matchesHostPattern, parseHostPattern, parseHostPatterns } from '../src/hosts';
 import { poolTesting } from '../src/idle';
+import { TEST_INTERNALS } from '../src/intercept-proxy';
 import { lanIPv4Addresses, lanTesting } from '../src/lan';
 import { MAX_REPLAY_GAP_MS, sseSchedule, wsScript } from '../src/replay-stream';
 import { AppDataFinder, offersEarlyData } from '../src/tls-records';
@@ -483,6 +484,27 @@ describe.skipIf(!haveCerts)('mTLS client certificates (CONTRACTS §14.3)', () =>
     expect(last.state).toBe('blocked');
   });
 
+  it('CONTRACTS §27.5: nor does a gRPC-Web call of such a page that a message rule holds or changes', async () => {
+    proxy.setClientCertificates([{ host: '127.0.0.1', pfx: read('client.pfx'), passphrase: 's3cret-pass' }]);
+    const post = (origin: string) =>
+      viaProxy(proxy.port, `https://127.0.0.1:${srv.port}/t.Web/Unary`, { method: 'POST', headers: { origin, 'content-type': 'application/grpc-web+proto', 'content-length': '5' }, body: Buffer.alloc(5) });
+    for (const action of [
+      { kind: 'script', code: 'function onGrpcMessage() {} function onGrpcStatus() {}' },
+      { kind: 'breakpoint', phase: 'request', timeoutMs: 60_000 },
+    ] as Rule['action'][]) {
+      proxy.setRules([rule('r', '*/t.Web/*', action)]);
+      const r = await post('https://evil.example');
+      expect(r.status).toBe(403); // at once: not held first
+      const ex = (await settled(proxy)).at(-1)!;
+      expect(ex).toMatchObject({ state: 'blocked', status: 403 });
+      expect(ex.clientCertificate).toBeUndefined();
+      expect(srv.hits).toEqual([]);
+    }
+    proxy.setRules([rule('s', '*/t.Web/*', { kind: 'script', code: 'function onGrpcMessage() {}' })]);
+    await post('http://localhost:5123');
+    expect(srv.hits).toEqual(['POST /t.Web/Unary']);
+  });
+
   it('a WebSocket upgrade from a web page to a certificate host is refused too (REVIEW-8 #1)', async () => {
     proxy.setClientCertificates([{ host: '127.0.0.1', pfx: read('client.pfx'), passphrase: 's3cret-pass' }]);
     const t = await tunnel(proxy.port, '127.0.0.1:1', 'localhost');
@@ -751,6 +773,25 @@ describe('WebSocket / SSE replay (CONTRACTS §14.5)', () => {
     const ex = await waitFor(proxy, (e) => e.kind === 'websocket' && e.state !== 'pending');
     expect(ex).toMatchObject({ state: 'mocked', status: 101, simulated: 'Replayed from chat' });
     expect(ex.frames!.map((f) => `${f.dir}:${f.kind}`)).toEqual(['receive:text', 'send:text', 'receive:text', 'receive:text', 'receive:binary', 'send:text', 'receive:close']);
+  });
+
+  it('WebSocket: mockttp stops copying what is written once the upgrade is done, answered here or not', async () => {
+    const url = 'ws://127.0.0.1:1/chat';
+    proxy.setReplay([{ kind: 'websocket', method: 'GET', url, status: 101, frames: [text('receive', 0, 'hello')] }], { fallback: 'fail' });
+    const raw = proxy[TEST_INTERNALS]().rawServer!;
+    for (const rules of [[], [{ id: 'm', enabled: true, match: { url: 'ws://*' }, action: { kind: 'wsMock', onOpen: [{ text: 'hello' }] } } as Rule]]) {
+      proxy.setRules(rules);
+      const accepted = once(raw, 'connection');
+      const ws = new WebSocket(url, { createConnection: () => net.connect(proxy.port, '127.0.0.1') } as WebSocket.ClientOptions);
+      await once(ws, 'message');
+      const [socket] = (await accepted) as [net.Socket & { _write: { toString(): string } }];
+      expect(socket._write.toString()).not.toMatch(/concat\(\[data/); // trackWebSocketEvents' hook
+      const ex = await waitFor(proxy, (e) => e.kind === 'websocket' && e.state === 'pending' && !!e.status);
+      expect(ex.notes).toBeUndefined();
+      const done = waitFor(proxy, (e) => e.id === ex.id && e.state === 'mocked');
+      ws.close();
+      await done;
+    }
   });
 
   it('SSE: the recorded head and events at their recorded gaps', async () => {

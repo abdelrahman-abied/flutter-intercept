@@ -361,6 +361,36 @@ describe("only the app's own traffic", () => {
     expect(await ask({ origin: 'http://localhost:5000' })).toBe(500); // the app's page
   });
 
+  it('with an app: not for requests known to be from another one (CONTRACTS §27.2)', async () => {
+    const trace = async (id: string, app?: object) => {
+      const body = JSON.stringify({ ...(app ? { app } : {}), traces: [{ id, stack: '#0      f (package:a/a.dart:1:1)' }] });
+      const req = http.request({ host: '127.0.0.1', port: proxy.port, method: 'POST', path: 'http://trace.flutter-intercept.invalid/v1/traces', headers: { host: 'trace.flutter-intercept.invalid' }, agent: false }).end(body);
+      const [res] = (await once(req, 'response')) as [http.IncomingMessage];
+      expect(res.statusCode).toBe(204);
+      res.resume();
+    };
+    await trace('phone1-1', { os: 'android', pid: 7 });
+    await trace('emul1a-1', { os: 'android', pid: 8 });
+    await trace('older1-1');
+    const status = async (id?: string, via: Via = 'http') => (await get(via, '/user', id ? { 'x-fi-id': id } : {})).status;
+    proxy.setCheckRule(bad({ times: 5 }), { app: 'android:7' });
+    expect(await status('emul1a-2')).toBe(200); // the other app: the real answer, and no `times` used
+    expect(await status('emul1a-3', 'https')).toBe(200);
+    expect(proxy.getExchanges().at(-1)!.matchedRuleId).toBeUndefined();
+    expect(await status('phone1-2')).toBe(500);
+    expect(await status('phone1-3', 'http2')).toBe(500);
+    expect(await status('older1-2')).toBe(500); // nobody knows whose it is
+    expect(await status('unheard-1')).toBe(500);
+    expect(await status()).toBe(500);
+    expect(await status('phone1-4')).toBe(200); // used up
+    proxy.setCheckRule(bad());
+    expect(await status('emul1a-4')).toBe(500); // no app asked for: as before
+    for (const app of ['', 'android', 'Android:7', 'android:07', 'android:7 ', 5, {}]) {
+      expect(() => proxy.setCheckRule(bad(), { app: app as string })).toThrow(/its app is not of the form/);
+      expect(await status('phone1-5')).toBe(200); // no rule then
+    }
+  });
+
   it('not a CORS preflight, which the server answers as before', async () => {
     proxy.setCheckRule(rule('check', BAD, { match: { url: '*' }, times: 1 }));
     const origin = 'http://localhost:5000';

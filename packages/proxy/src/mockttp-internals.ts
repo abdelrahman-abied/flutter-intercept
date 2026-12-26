@@ -2,6 +2,7 @@
 // (grpcSelfCheck, the preprocessing hook, the bind check) fail closed when one of them changes shape.
 
 import type * as net from 'net';
+import type { Readable } from 'stream';
 import type * as mockttp from 'mockttp';
 import type { OngoingRequest } from 'mockttp';
 import type { RequestMatcher } from 'mockttp/dist/rules/matchers';
@@ -20,7 +21,7 @@ export interface RequestInternals {
   /** The downstream socket (a LAN gate's socket carries its marker, see lan.ts). */
   socket?: net.Socket;
   timingEvents?: RequestTimingEvents;
-  body?: { asDecodedBuffer(): Promise<Buffer> };
+  body?: { asDecodedBuffer(): Promise<Buffer>; asStream(): Readable };
 }
 
 export const requestInternals = (req: object): RequestInternals => req as unknown as RequestInternals;

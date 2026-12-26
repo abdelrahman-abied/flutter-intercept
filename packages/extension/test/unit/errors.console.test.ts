@@ -180,6 +180,49 @@ describe('framework errors as text', () => {
   });
 });
 
+// CONTRACTS §27.8: Flutter takes `FormatException: ` off the message, because the sentence before it names the class.
+describe('the class of a framework error', () => {
+  const said = (first: string, message = 'Unexpected character (at character 1)') => read(['══╡ EXCEPTION CAUGHT BY IMAGE RESOURCE SERVICE ╞══════', first, message, '', '════════════════', ''].join('\n'))[0]?.message.trim();
+
+  it('is put back before the message', () => {
+    expect(said('The following FormatException was thrown building X(dirty):')).toBe('FormatException: Unexpected character (at character 1)');
+    expect(said('The following StateError was thrown while handling a gesture:', 'no element')).toBe('StateError: no element');
+    expect(said('The following Failure$1 object was thrown building X(dirty):', 'no')).toBe('Failure$1: no');
+    // a sentence of two lines
+    expect(read(['══╡ EXCEPTION CAUGHT BY WIDGETS LIBRARY ╞══════', 'The following FormatException was thrown building Page(dirty, dependencies:', '[MediaQuery], state: _PageState#226af):', 'bad', '', '══════', ''].join('\n'))[0].message.trim()).toBe('FormatException: bad');
+  });
+
+  it('not where it is there already, is no name, or is private', () => {
+    expect(said('The following DioException was thrown building X(dirty):', 'DioException [bad response]: 500')).toBe('DioException [bad response]: 500');
+    expect(said('The following Oops was thrown building X(dirty):', 'Oopsie: no')).toBe('Oops: Oopsie: no');
+    for (const what of ['assertion', 'message', '_TypeError', '_Exception object']) expect(said(`The following ${what} was thrown building X(dirty):`, 'broken'), what).toBe('broken');
+    expect(said(`The following ${'X'.repeat(300)} was thrown building X(dirty):`, 'broken')).toBe('broken');
+    expect(said('Something else was thrown:', 'broken')).toBe('Something else was thrown:\nbroken');
+  });
+});
+
+describe('how long a block stays open', () => {
+  const open = (idleMs?: number) => {
+    const errors: CapturedError[] = [];
+    const clock = new Clock();
+    const c = new ConsoleErrors({ onError: (e) => errors.push(e), now: clock.now, setTimeout: clock.setTimeout, clearTimeout: clock.clearTimeout, ...(idleMs === undefined ? {} : { idleMs }) });
+    return { c, clock, errors };
+  };
+  it.each([undefined, 3000])('idleMs %s', (idleMs) => {
+    const want = idleMs ?? IDLE_MS;
+    const { c, clock, errors } = open(idleMs);
+    c.feed(`${ENGINE}Unhandled Exception: one\n${FRAMES[0]}\n`);
+    clock.tick(want - 1);
+    expect(errors).toEqual([]);
+    c.feed(`${FRAMES[1]}\n`); // still the same error: the time begins again
+    clock.tick(want - 1);
+    expect(errors).toEqual([]);
+    clock.tick(1);
+    expect(brief(errors)).toEqual([['unhandled', 'one', 2]]);
+    expect(clock.waiting).toBe(0);
+  });
+});
+
 describe('hostile console text', () => {
   it('cuts a line of 10 MB', async () => {
     const r = reader();

@@ -3,6 +3,9 @@
  * `AgentTools`; the MCP server (mcp/) and the VS Code language model tools (lmTools.ts) only translate.
  */
 
+/** CONTRACTS §27.4: how the id of every rule an agent adds begins; the host tells the proxy (`Rule.byAgent`). It outlives edits in the panel and restarts. */
+export const AGENT_RULE_ID = 'agent_';
+
 export const READ_TOOLS = [
   'get_status',
   'list_requests',
@@ -41,6 +44,8 @@ export const READ_TOOLS = [
   'update_collection_example',
   // CONTRACTS §26.12
   'list_app_errors',
+  // CONTRACTS §27.3
+  'get_resilience_check',
 ] as const;
 
 export const WRITE_TOOLS = [
@@ -78,6 +83,10 @@ export const WRITE_TOOLS = [
   'store_snapshot',
   // CONTRACTS §23.5
   'mock_from_traffic',
+  // CONTRACTS §27.3 / §27.4
+  'run_resilience_check',
+  'add_ws_mock',
+  'send_ws_message',
 ] as const;
 
 export type ReadToolName = (typeof READ_TOOLS)[number];

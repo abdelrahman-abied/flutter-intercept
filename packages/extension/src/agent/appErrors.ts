@@ -4,8 +4,8 @@
  *
  * With redaction on, an agent must not be able to confirm a guess (REVIEW-17 #1, REVIEW-18-3 #1). It could put thousands of guesses
  * into a mock, let the app fail on them and read whether the error is "about" the request that has the secret, or was counted
- * together with the app's own one. So from the first request that a rule handled on (`matchedRuleId`), nothing that is shown of any
- * error may depend on whether its text agrees with a recorded value or with another error's:
+ * together with the app's own one. So from the first request that a rule handled on (`matchedRuleId`; the resilience check's own rule
+ * doesn't count: nobody chooses what it answers), nothing that is shown of any error may depend on whether its text agrees with a recorded value or with another error's:
  * - errors are counted together by what is shown of them, in a list of their own that is kept from the start (`Group`): the panel's
  *   counts, ids, times and what fell out of its list all say which raw texts were equal;
  * - links are made again from an error text without anything free in it, with redacted addresses, and without the bodies of the
@@ -18,6 +18,7 @@
 import type { Exchange } from '@flutter-intercept/proxy';
 import { hidePathKeys, hideQuotedText, type AppError, type AppErrorOccurrence, type ErrorEvidence, type ErrorLink } from '../errors';
 import { linkError } from '../errors/link';
+import { isCheckRuleId } from '../faults/plan';
 import { readMessage } from '../errors/message';
 import { redactLogLine, redactUrl } from './redact';
 import type { AgentViews } from './views';
@@ -29,29 +30,31 @@ const SETTLED_MS = 3000;
 const MAX_LINKS = 3;
 /** As the panel's list; here the one that has been quiet the longest leaves too. */
 const MAX_GROUPS = 100;
+/** When the errors came (`during`), the newest: a check of 30 endpoints has 180 cases. */
+const MAX_TIMES = 1000;
 
 const QUOTES_RESPONSE = '[message hidden: it quotes a response; the linked request has it, redacted]';
 const MAY_QUOTE = "[message hidden: it isn't one of Dart's own, and rules have changed what the app received; see type, appLine and links]";
 
 const NOT_LINKED = '[message hidden for now: the responses it may quote are still being looked at; ask again in 2 seconds]';
 
-const isHandled = (e: Exchange): boolean => e.matchedRuleId !== undefined || /^Replayed\b/.test(e.simulated ?? '');
+const isHandled = (e: Exchange): boolean => (e.matchedRuleId !== undefined && !isCheckRuleId(e.matchedRuleId)) || /^Replayed\b/.test(e.simulated ?? '');
 
 /** `_TypeError`, `DioException`: what the text starts with, when that is a class name. */
 const typeOf = (message: string): string | undefined => /^[A-Za-z_$][\w$]{0,60}(?:Exception|Error)(?=[\s:([<]|$)/.exec(message)?.[0];
 
 const TYPE = String.raw`'[\w$<>, ?&(){}=.\[\]]{1,300}'`;
 const NAME = String.raw`'[\w$.\[\]=+*/<>~%&|^-]{1,100}'`;
-/** Texts of the Dart SDK that hold only names from the code, types and durations. Each is shown up to the end of the match. */
+/** Texts of the Dart SDK that hold only names from the code, types and durations; the class may stand before them (errors/text.ts `withClass`). Each is shown up to the end of the match. */
 const DART_OWN = [
   new RegExp(String.raw`^(?:[\w$]{1,60}: )?type ${TYPE} is not a subtype of type ${TYPE}(?: of '[\w$]{1,60}')?(?: in type cast)?`),
   /^(?:[\w$]{1,60}: )?(?:Null check operator used on a null value|Unexpected null value)/,
   new RegExp(String.raw`^NoSuchMethodError: The \w+(?: or \w+)? ${NAME} was called on null`),
   new RegExp(String.raw`^NoSuchMethodError: Class ${TYPE} has no instance [a-z ]{1,40} ${NAME}`),
   /^(?:StateError: )?Bad state: (?:No element|Too many elements|Stream has already been listened to|Cannot add event after closing|Future already completed)/,
-  /^RangeError(?: \((?:index|length|start|end)\))?/,
+  /^(?:IndexError: )?RangeError(?: \((?:index|length|start|end)\))?/,
   /^TimeoutException after \d{1,4}:\d\d:\d\d(?:\.\d{1,6})?/,
-  new RegExp(String.raw`^LateInitializationError: (?:Field|Local) ${NAME} has(?: not| already)? been initialized`),
+  new RegExp(String.raw`^(?:LateError: )?LateInitializationError: (?:Field|Local) ${NAME} has(?: not| already)? been initialized`),
 ];
 
 /** The part of a message that is the SDK's own words; undefined = there is none. */
@@ -106,6 +109,10 @@ export interface AppErrorView {
 export class AgentAppErrors {
   private readonly kept = new Map<string, { key: string; links: ErrorLink[] }>();
   private readonly groups = new Map<string, Group>();
+  /** Every occurrence: when, whose group, which session's. Oldest first. */
+  private readonly times: { at: number; id: string; sessionId: string }[] = [];
+  /** CONTRACTS §27.2: a session's app, kept: what falls out of the panel's list depends on its counting. */
+  private readonly sessionApps = new Map<string, string>();
   private nextGroup = 1;
   /** A rule has handled a request, or the agent has sent something of its own, now or earlier. */
   private handled = false;
@@ -116,12 +123,37 @@ export class AgentAppErrors {
     // As they come: an agent decides when old requests make room for new ones, or are cleared.
     host.on('exchange', (e) => this.note(e));
     // From the start, not from the first mock on: what is gone from the panel's list by then depends on its counting.
-    appErrors.onOccurrence((e) => (e ? this.count(e) : this.groups.clear()));
+    appErrors.onOccurrence((e) => {
+      if (e) return this.count(e);
+      this.groups.clear();
+      this.times.length = 0;
+    });
   }
 
   /** The agent sends a request with something of its own in it, or one that writes: a server may store it and give it to the app. */
   agentSends(): void {
     this.handled = true;
+  }
+
+  /** Whether what is shown must not say which raw texts agree (see above). */
+  get neutral(): boolean {
+    return this.ag.redact && this.isHandled();
+  }
+
+  /** The first error that came in this time, by its id in `list()`. Only for `neutral`: it knows nothing but the clock. */
+  during(from: number, to: number, app?: string): string | undefined {
+    const whose = (id: string) => this.sessionApps.get(id) ?? app;
+    if (app !== undefined) this.learnApps();
+    return this.times.find((t) => t.at >= from && t.at <= to && whose(t.sessionId) === app)?.id;
+  }
+
+  /** Read anew as well: the proxy knows the rule before its event is here. */
+  private isHandled(): boolean {
+    return (this.handled ||= this.ag.deps.host.getExchanges().some(isHandled));
+  }
+
+  private learnApps(): void {
+    for (const { sessionId, app } of this.ag.deps.appErrors?.errors() ?? []) if (app !== undefined) this.sessionApps.set(sessionId, app);
   }
 
   private note(e: Exchange): void {
@@ -134,8 +166,13 @@ export class AgentAppErrors {
     const type = typeOf(e.message);
     const top = e.appFrame === undefined ? undefined : e.frames[e.appFrame];
     // As in the panel, not by widget: the first one's is shown.
-    const key = [e.source, type ?? '', message, top ? `${top.uri}:${top.line}:${top.column}` : ''].join('\n');
+    // §27.2: errors of two apps are never one. With one app nothing changes, also when it was started again.
+    const several = this.ag.severalApps();
+    if (several) this.learnApps();
+    const key = [e.source, type ?? '', message, top ? `${top.uri}:${top.line}:${top.column}` : '', several ? e.sessionId : ''].join('\n');
     const g = this.groups.get(key);
+    this.times.push({ at: e.at, id: g?.id ?? `error-${this.nextGroup}`, sessionId: e.sessionId });
+    if (this.times.length > MAX_TIMES) this.times.shift();
     if (g) {
       if (e.at < g.at) [g.at, g.first] = [e.at, e];
       if (e.at >= g.lastAt) [g.lastAt, g.last] = [e.at, e];
@@ -154,12 +191,13 @@ export class AgentAppErrors {
     const s = this.ag.deps.appErrors;
     if (!s || s.enabled === false) return undefined;
     const errors = s.errors();
-    // Read anew as well: the proxy knows the rule before its event is here. Not without errors: the list is copied for it.
-    if (!this.handled && errors.length) this.handled = this.ag.deps.host.getExchanges().some(isHandled);
-    if (!this.ag.redact || !this.handled) return errors.map((e) => ({ ...e, type: typeOf(e.message) }));
+    // Not asked without errors: the list of requests is copied for it.
+    if (!this.ag.redact || !(errors.length ? this.isHandled() : this.handled)) return errors.map((e) => ({ ...e, type: typeOf(e.message) }));
+    if (this.ag.severalApps()) this.learnApps();
+    const appOf = (id: string) => (this.sessionApps.has(id) ? { app: this.sessionApps.get(id) } : {});
     return [...this.groups.values()]
       .sort((a, b) => a.at - b.at)
-      .map((g) => ({ ...g.first, id: g.id, at: g.at, lastAt: g.lastAt, count: g.count, message: g.message, type: g.type, links: [], group: { ...g } }));
+      .map((g) => ({ ...g.first, ...appOf(g.last.sessionId), id: g.id, at: g.at, lastAt: g.lastAt, count: g.count, message: g.message, type: g.type, links: [], group: { ...g } }));
   }
 
   /** `errors` with their links and the text to show. Between two that were linked again others get their turn (≤ 40 ms each). */
@@ -213,6 +251,7 @@ export class AgentAppErrors {
   async describe(views: readonly AppErrorView[]): Promise<Record<string, unknown>[]> {
     const frames = views.map(({ error }) => (error.appFrame === undefined ? undefined : error.frames[error.appFrame]));
     const sites = await this.ag.frameViews(frames.filter((f) => f !== undefined));
+    const several = this.ag.severalApps();
     return views.map(({ error, message }, i) => {
       const widget = error.widget && /^[\w$<>, ?]{1,200}/.exec(error.widget)?.[0].trim();
       return {
@@ -221,6 +260,7 @@ export class AgentAppErrors {
         ...(error.count > 1 ? { lastAt: error.lastAt } : {}),
         count: error.count,
         source: error.source,
+        ...(error.app !== undefined && several ? { app: error.app } : {}),
         ...(error.type ? { type: error.type } : {}),
         message,
         ...(widget ? { widget } : {}),

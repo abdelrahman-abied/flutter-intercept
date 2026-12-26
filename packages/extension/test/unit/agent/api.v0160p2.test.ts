@@ -165,8 +165,8 @@ beforeEach(() => {
 });
 
 describe('registration, schemas, texts', () => {
-  it('53 tools: mock_from_traffic writes, update_collection_example reads; docs and instructions', () => {
-    expect(ALL_TOOLS).toHaveLength(53);
+  it('57 tools: mock_from_traffic writes, update_collection_example reads; docs and instructions', () => {
+    expect(ALL_TOOLS).toHaveLength(57);
     expect(WRITE_TOOLS).toContain('mock_from_traffic');
     expect(READ_TOOLS).toContain('update_collection_example');
     for (const t of ['mock_from_traffic', 'update_collection_example'] as const) expect(TOOL_DOCS[t].model.length).toBeGreaterThan(40);

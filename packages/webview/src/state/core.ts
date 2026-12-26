@@ -32,6 +32,8 @@ export interface Filters {
   issue?: IssueFilter;
   /** CONTRACTS §26.5 "Since last restart": only the requests of the app's latest run. */
   sinceRestart?: boolean;
+  /** CONTRACTS §27.2: only the requests of these apps (`AppGroup.key`). */
+  apps?: string[];
 }
 
 export interface IssueFilter { id: string; label: string; ids: string[] }
@@ -104,6 +106,8 @@ export interface State {
   gaveUp: Record<string, true>;         // seen paused, then turned 'error': the client hung up
   hostErrors: HostError[];              // non-blocking banner
   editingRuleId?: string;               // rule id, or NEW_RULE
+  /** CONTRACTS §27.9: what "Mock this" left out of the rule being edited; another editor starts without. */
+  ruleNotes?: string[];
   /** A rule the host is about to create (createRuleFromExchange / mutateField); `label` = the notice text. */
   awaitingRule?: { kind: RuleAction['kind']; knownIds: string[]; label?: string };
   /**

@@ -10,7 +10,9 @@ import {
 import { clipName } from '../collections';
 import { exchangeById, visibleErrors } from '../state';
 import { formatTime, fullFrameLocation, shortFrameLocation } from '../util';
+import { appLabel } from '../apps';
 import { routeLabel } from './actions';
+import { appOfError, useAppOf } from './Apps';
 import { Button, StatusText } from './bits';
 import { Flyout, focusFilter } from './Flyout';
 import { Icon } from './Icon';
@@ -113,6 +115,7 @@ function ErrorRow({ error: e, isHidden, marked, onHide, onShow }: {
   const { state, post } = useApp();
   const [details, setDetails] = useState(false);
   const title = errorTitle(e.message);
+  const from = useAppOf()(e.app ?? appOfError(e.links, (id) => exchangeById(state, id)));
   const more = e.message.trim() !== title;
   const app = e.appFrame !== undefined ? e.frames[e.appFrame] : undefined;
   return (
@@ -133,6 +136,7 @@ function ErrorRow({ error: e, isHidden, marked, onHide, onShow }: {
       </div>
       <div class="issue-sub">
         <span>{formatTime(e.at).slice(0, 8)}</span>
+        {from && <span class="err-app" title="The app that reported it"><bdi>{appLabel(from)}</bdi></span>}
         <span dir="auto">{errorOrigin(e)}</span>
         {app ? (
           <span class="issue-source">

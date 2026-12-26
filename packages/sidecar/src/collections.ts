@@ -503,8 +503,8 @@ export function createSidecarCollections(deps: SidecarCollectionsDeps): SidecarC
         if (st.size > COLLECTION_LIMITS.fileBytes) throw new Error(`${path.basename(real)} is larger than 20 MB`);
         const text = decodeWorkspaceFile(await files.readFile(real), path.basename(real), COLLECTION_FILE_SPEC);
         const format = core.formatOf(text, path.basename(real));
-        // CONTRACTS §24.4: no copy without credentials exists for Swagger / Insomnia files yet, so none is made
-        if (format === 'swagger' || format === 'insomnia') throw new Error(copyRefusal(path.basename(real), format));
+        // CONTRACTS §24.4: no copy without credentials exists for Swagger / Insomnia / Bruno files yet, so none is made
+        if (format === 'swagger' || format === 'insomnia' || format === 'bruno') throw new Error(copyRefusal(path.basename(real), format));
         let choice: unknown;
         try {
           choice = await deps.request(COLLECTION_COPY_METHOD, { fileName: path.basename(real) });

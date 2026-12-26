@@ -1,0 +1,56 @@
+info:
+  name: Log in
+  type: http
+  seq: 1
+
+http:
+  method: POST
+  url: "{{baseUrl}}/auth/login"
+  headers:
+    - name: Content-Type
+      value: application/json
+    - name: X-Api-Key
+      value: live-key-123
+  body:
+    type: json
+    data: '{"email":"sara@example.com","password":"hunter2"}'
+
+settings:
+  encodeUrl: true
+  timeout: 0
+
+examples:
+  - name: Success
+    description: Signed in
+    request:
+      url: "{{baseUrl}}/auth/login"
+      method: POST
+      body:
+        type: json
+        data: '{"email":"sara@example.com","password":"hunter2"}'
+    response:
+      status: 200
+      statusText: OK
+      headers:
+        - name: Content-Type
+          value: application/json
+      body:
+        type: json
+        data: |-
+          {
+            "token": "abc",
+            "user": { "id": 1, "name": "Sara" }
+          }
+  - name: Wrong password
+    request:
+      url: "{{baseUrl}}/auth/login"
+      method: POST
+      body:
+        type: json
+        data: '{"email":"sara@example.com","password":"wrong-guess"}'
+    response:
+      status: 401
+      statusText: Unauthorized
+      body:
+        type: json
+        data: '{"error":"invalid_credentials"}'

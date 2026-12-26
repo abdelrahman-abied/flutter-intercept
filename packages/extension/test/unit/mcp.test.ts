@@ -208,7 +208,7 @@ describe('MCP server: tools', () => {
     const c = await connect();
     const { tools: listed } = await c.listTools();
     expect(listed.map((t) => t.name).sort()).toEqual([...READ_TOOLS, ...WRITE_TOOLS].sort());
-    const destructive = new Set(['remove_rule', 'abort_request', 'clear_requests', 'stop_app', 'resend_request', 'simulate_network', 'replay_recording', 'add_map_remote', 'set_collection', 'set_store', 'store_snapshot']); // REVIEW-3 #7, REVIEW-6 #12; §21.10: unmatched "fail" fails traffic; §22.11: data replaced / files overwritten or deleted
+    const destructive = new Set(['remove_rule', 'abort_request', 'clear_requests', 'stop_app', 'resend_request', 'simulate_network', 'replay_recording', 'add_map_remote', 'set_collection', 'set_store', 'store_snapshot', 'run_resilience_check', 'send_ws_message']); // REVIEW-3 #7, REVIEW-6 #12; §21.10: unmatched "fail" fails traffic; §22.11: data replaced / files overwritten or deleted; §27.3: bad answers for a running app; §27.4: may write to the real server
     const idempotentWrites = new Set(['remove_rule', 'abort_request', 'clear_requests', 'stop_app', 'replay_recording', 'set_collection']); // §12.7: same input, same replay state; §21.10 same patch, same link; §22.11 set_store / store_snapshot are not (generate adds, save stamps the time)
     for (const t of listed) {
       const write = (WRITE_TOOLS as readonly string[]).includes(t.name);
@@ -216,7 +216,7 @@ describe('MCP server: tools', () => {
       expect(t.annotations?.readOnlyHint, t.name).toBe(!write && !confirmed);
       expect(t.annotations?.destructiveHint, t.name).toBe(write && destructive.has(t.name));
       expect(t.annotations?.idempotentHint, t.name).toBe((!write && !confirmed) || idempotentWrites.has(t.name)); // CONTRACTS §9.5
-      expect(t.annotations?.openWorldHint, t.name).toBe(t.name === 'resend_request' || t.name === 'add_map_remote'); // REVIEW-6 #12
+      expect(t.annotations?.openWorldHint, t.name).toBe(['resend_request', 'add_map_remote', 'send_ws_message'].includes(t.name)); // REVIEW-6 #12, §27.4
       expect(t.description, t.name).toBeTruthy();
       expect(t.inputSchema.type).toBe('object');
     }

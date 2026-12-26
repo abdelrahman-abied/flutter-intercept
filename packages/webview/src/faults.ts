@@ -61,12 +61,13 @@ export function faultCurrent(run: FaultRun): string | undefined {
 
 const tests = (n: number) => `${n} bad answer${n === 1 ? '' : 's'}`;
 
-/** One sentence when it is over. */
-export function faultSummary(run: FaultRun): string {
+/** One sentence when it is over. `app`: which one, when several ran (CONTRACTS §27.2). */
+export function faultSummary(run: FaultRun, app?: string): string {
   const all = results(run);
   const errors = all.filter((r) => r.state === 'error').length;
   const taken = errors + all.filter((r) => r.state === 'ok').length;
-  const head = run.state === 'stopped' ? 'Resilience check stopped' : 'Resilience check done';
+  const what = `${run.by === 'agent' ? 'An agent\'s resilience check' : 'Resilience check'}${app ? ` of ${app}` : ''}`;
+  const head = `${what} ${run.state === 'stopped' ? 'stopped' : 'done'}`;
   if (!taken) return `${head}: the app got no bad answer.${why(run)}`;
   return `${head}: ${errors ? `${errors} of ${tests(taken)} led to an app error.` : `no app error after ${tests(taken)}.`}${why(run)}`;
 }
@@ -96,8 +97,8 @@ const why = (run: FaultRun): string => (run.problem ? ` ${run.problem.replace(/[
 
 const count = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
 
-/** The check as Markdown: hosts and routes, never a value. */
-export function faultReport(run: FaultRun): string {
+/** The check as Markdown: hosts and routes, never a value. `app`: its name, when several ran; a device can have a person's name. */
+export function faultReport(run: FaultRun, app?: string): string {
   const n = (s: FaultState) => all.filter((r) => r.state === s).length;
   const all = results(run);
   const rows = run.endpoints.flatMap((e) => FAULT_CASES.flatMap((c) => {
@@ -112,7 +113,7 @@ export function faultReport(run: FaultRun): string {
   const how = run.restart ? 'the app was restarted before each test' : 'without restarting the app';
   const end = run.state === 'stopped' ? ` Stopped before the end.${why(run)}` : run.state === 'running' ? ' Still running.' : '';
   return [
-    '## Resilience check', '',
+    '## Resilience check', '', ...(app ? [`App: ${cell(app)}`, ''] : []),
     `${count(run.endpoints.length, 'endpoint')}, ${count(all.length, 'test')}, ${how}: ${sum.join(', ')}.${end}`, '',
     '| Method | Host | Route | Bad answer | Result |', '| --- | --- | --- | --- | --- |', ...rows, '',
   ].join('\n');

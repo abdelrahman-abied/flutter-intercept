@@ -1,0 +1,35 @@
+info:
+  name: User by id
+  type: http
+  seq: 3
+
+http:
+  method: GET
+  url: "{{baseUrl}}/users/:id"
+  params:
+    - name: id
+      value: "42"
+      type: path
+  auth: inherit
+
+examples:
+  - name: Found
+    request:
+      url: "{{baseUrl}}/users/:id"
+      method: GET
+    response:
+      status: 200
+      statusText: OK
+      body:
+        type: json
+        data: '{"id":42,"name":"Lina"}'
+  - name: Not found
+    request:
+      url: "{{baseUrl}}/users/:id"
+      method: GET
+    response:
+      status: 404
+      statusText: Not Found
+      body:
+        type: json
+        data: '{"error":"not_found"}'

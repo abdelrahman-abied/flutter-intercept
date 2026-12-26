@@ -3,6 +3,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { actionPlan, CLI_INPUTS, escapeCommandData, githubOutput, inputEnvName, readInputs, redactedCopyPath, runAction, splitList, type CliModule } from '../src/action';
+import { jobSummary } from '../src/jobSummary';
 import { writeRecording, writeRedactedRecordingCopy } from '../src/outputs';
 import type { Exchange } from '@flutter-intercept/proxy';
 import { parseYaml, type Yaml } from './yaml-subset';
@@ -19,7 +20,7 @@ const asList = (v: Yaml | undefined): Yaml[] => {
 };
 
 /** CONTRACTS §14.1: the inputs the action must have. */
-const SPEC_INPUTS = ['working-directory', 'device', 'targets', 'har', 'record', 'assert', 'junit', 'replay', 'network-profile', 'rules', 'approve-shared-rules', 'flutter-args'];
+const SPEC_INPUTS = ['working-directory', 'device', 'targets', 'har', 'record', 'assert', 'junit', 'replay', 'network-profile', 'rules', 'approve-shared-rules', 'flutter-args', 'app-errors'];
 /** Inputs action.yml uses itself (not passed to the CLI). */
 const YML_ONLY_INPUTS = ['working-directory', 'artifact-name', 'upload-artifacts'];
 
@@ -189,6 +190,12 @@ describe('action entry (dist/action.js)', () => {
     expect(actionPlan({ device: '--no-rules' }).argv).toEqual(['test', '--device=--no-rules']);
   });
 
+  it('app-errors: report, fail or off (CONTRACTS §27.6)', () => {
+    expect(actionPlan({ 'app-errors': 'fail', junit: 'build/j.xml', 'flutter-args': '--flavor dev' }).argv).toEqual(['test', '--junit=build/j.xml', '--app-errors=fail', '--', '--flavor', 'dev']);
+    expect(asMap(asMap(asMap(parseYaml(fs.readFileSync(path.join(repo, 'action.yml'), 'utf8'))).inputs)['app-errors']).default).toBe('report');
+    expect(() => actionPlan({ 'app-errors': 'false' })).toThrow(/app-errors must be report, fail or off, got "false"/);
+  });
+
   it('refuses bad inputs', () => {
     expect(() => actionPlan({ 'approve-shared-rules': 'maybe' })).toThrow(/approve-shared-rules must be true or false/);
     expect(() => actionPlan({ targets: '--flavor dev' })).toThrow(/looks like an option/);
@@ -242,7 +249,7 @@ describe('action entry (dist/action.js)', () => {
       let argv: string[] | undefined;
       const code = await runAction(
         { GITHUB_OUTPUT: outFile, FI_INPUT_DEVICE: 'macos', FI_INPUT_HAR: 'build/t.har', FI_INPUT_ASSERT: 'e.json', FI_INPUT_JUNIT: 'build/j.xml', FI_INPUT_FLUTTER_ARGS: '--dart-define=API_KEY=s3cret' },
-        { cwd: dir, log: (l) => logs.push(l), loadCli: () => ({ main: async (a) => ((argv = a), 1), writeRedactedRecordingCopy: () => 0 }) },
+        { cwd: dir, log: (l) => logs.push(l), loadCli: () => ({ main: async (a) => ((argv = a), 1), writeRedactedRecordingCopy: () => 0, jobSummary }) },
       );
       expect(code).toBe(1);
       expect(argv).toEqual(['test', '--device=macos', '--har=build/t.har', '--assert=e.json', '--junit=build/j.xml', '--', '--dart-define=API_KEY=s3cret']);
@@ -273,6 +280,7 @@ describe('action entry (dist/action.js)', () => {
           return 0;
         },
         writeRedactedRecordingCopy,
+        jobSummary,
       };
       const outA = path.join(dir, 'out_a');
       await runAction({ GITHUB_OUTPUT: outA, FI_INPUT_HAR: 'build/t.har', FI_INPUT_RECORD: 'build/run.json' }, { cwd: dir, log: () => undefined, loadCli: () => cli });
@@ -291,6 +299,24 @@ describe('action entry (dist/action.js)', () => {
       expect(JSON.parse(copy)).toMatchObject({ redacted: true, exchanges: 1 });
       for (const s of ['s3cret-live-token', 'hunter2-pass', 'tok-abcdef0123456789']) expect(copy).not.toContain(s);
       expect(copy).toContain('api.example.test/login');
+    });
+
+    it('writes the job summary (CONTRACTS §27.6); one that can not be written is a warning', async () => {
+      const file = path.join(dir, 'summary.md');
+      fs.writeFileSync(file, 'of another step\n');
+      const cli: CliModule = {
+        main: async (_a, onResult) => {
+          onResult?.({ exitCode: 1, exchanges: 3, assertions: { passed: 0, failed: 0 }, outputs: {}, appErrors: [{ source: 'unhandled', message: 'Bad state: <x>', count: 1, requests: [] }] });
+          return 1;
+        },
+        writeRedactedRecordingCopy,
+        jobSummary,
+      };
+      expect(await runAction({ GITHUB_STEP_SUMMARY: file }, { cwd: dir, log: () => undefined, loadCli: () => cli })).toBe(1);
+      expect(fs.readFileSync(file, 'utf8')).toBe('of another step\n### Flutter Intercept\n\n3 requests, 1 app error, exit code 1\n\n<pre>\nAPP ERRORS (1)\n1. Bad state: &lt;x&gt;\n   uncaught\n   no request explains it\n</pre>\n');
+      const logs: string[] = [];
+      expect(await runAction({ GITHUB_STEP_SUMMARY: path.join(dir, 'no', 'summary.md') }, { cwd: dir, log: (l) => logs.push(l), loadCli: () => cli })).toBe(1);
+      expect(logs.at(-1)).toMatch(/^::warning title=flutter-intercept::no job summary: /);
     });
 
     it('a bad input is an ::error:: and exit code 2, the CLI never runs', async () => {

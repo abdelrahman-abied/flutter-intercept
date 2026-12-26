@@ -41,6 +41,7 @@ import dev.flutterintercept.core.Notifications
 import dev.flutterintercept.core.PathGuard
 import dev.flutterintercept.core.PathRefusedException
 import dev.flutterintercept.core.ProjectRoots
+import dev.flutterintercept.run.AppRestarts
 import dev.flutterintercept.settings.ClientCertificates
 import dev.flutterintercept.settings.InterceptSettings
 import dev.flutterintercept.sidecar.RpcException
@@ -74,6 +75,8 @@ object UiRequestHandler {
                 activeProject()?.let { InterceptToolWindow.show(it, focus = true) }
                 null
             }
+            // CONTRACTS §27.3: the resilience check's "Restart the app between tests", the agent tool `hot_restart`.
+            "restartApp" -> AppRestarts.getInstance().restart(p.requireString("sessionId"))
             "secrets.clientCertPassphrase" -> clientCertPassphrase(p)
             // CONTRACTS §20.3: "Add client certificate…" in the panel (the shared ClientCertUi's platform in the sidecar).
             "ui.chooseClientCertificateFile" -> chooseClientCertificateFile(p)
@@ -328,7 +331,7 @@ object UiRequestHandler {
 
     private val choosingCollection = AtomicBoolean(false)
 
-    /** The IDE's file chooser for a Postman collection or OpenAPI 3 document → absolute path, or null when cancelled. */
+    /** The IDE's file chooser for a collection (Collections.kt) → absolute path, or null when cancelled. */
     private fun chooseCollectionFile(p: JsonObject) = chooseFile(p, choosingCollection, Collections.chooserDescriptor())
 
     private val choosingTraffic = AtomicBoolean(false)

@@ -55,7 +55,7 @@ export interface AgentStatus {
 export type HostMsg =
   | { type: 'snapshot'; exchanges: Exchange[]; rules: Rule[]; status: Status }
   | { type: 'exchange'; exchange: Exchange }
-  | { type: 'rules'; rules: Rule[] }
+  | { type: 'rules'; rules: Rule[]; notes?: string[] } // notes (§27.9): what "Mock this" left out of the rule it just made
   | { type: 'status'; status: Status }
   | { type: 'removed'; ids: string[] }
   | { type: 'error'; message: string }
@@ -77,6 +77,8 @@ export type HostMsg =
   | { type: 'bodyMatches'; seq: number; ids: string[] }                // all matches so far
   | { type: 'faultEndpoints'; endpoints: FaultCandidate[]; canRestart: boolean }
   | { type: 'faultRun'; run?: FaultRun }
+  // CONTRACTS §27.9 (v0.19.0)
+  | { type: 'apps'; apps: AppInfo[] }                                  // all of them, oldest first
   // CONTRACTS §13.7
   | { type: 'select'; id: string }                                     // focus this exchange (from a notification's "Show")
   | { type: 'exported'; format: ExportFormat; path: string }           // after a successful 'export'
@@ -106,7 +108,7 @@ export type ViewMsg =
   | { type: 'getBodies'; id: string }                                  // host answers 'bodies'
   | { type: 'searchBodies'; seq: number; text: string }                // host answers 'bodyMatches'; '' = stop
   | { type: 'getFaultEndpoints' }                                      // host answers 'faultEndpoints'
-  | { type: 'startFaultRun'; endpoints: string[]; cases: FaultCase[]; restart: boolean }
+  | { type: 'startFaultRun'; endpoints: string[]; cases: FaultCase[]; restart: boolean; app?: string }
   | { type: 'stopFaultRun' }
   | { type: 'ready' }
   | { type: 'resume'; id: string; edit?: RequestEdit | ResponseEdit | GrpcEdit | WsEdit } // GrpcEdit: CONTRACTS §17.2, WsEdit: §26.6
@@ -406,4 +408,16 @@ export interface StoreOpView {
   resource: string;
   op: 'list' | 'create' | 'get' | 'replace' | 'patch' | 'delete';
   itemId?: string;
+}
+
+/** CONTRACTS §27.2: an app that is or was running with interception, as its requests name it (`Exchange.app`). */
+export interface AppInfo {
+  app: string;
+  /** The package's name. */
+  name: string;
+  /** Readable ("macOS", "Pixel 9"), never a serial or UDID. */
+  device: string;
+  /** Opaque: the same for the same project on the same device. */
+  place: string;
+  running: boolean;
 }

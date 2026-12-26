@@ -415,9 +415,9 @@ describe('native (VM-profile) exchanges are read-only', () => {
     expect(byLabel('Copy as cURL').disabled).toBe(false);
   });
 
-  it('WebSocket exchanges can\'t be mocked or resent', async () => {
+  it('WebSocket exchanges can be mocked (CONTRACTS §27.1), not resent', async () => {
     await open([socket({ state: 'completed' })]);
-    expect(button('Mock this').disabled).toBe(true);
+    expect(button('Mock this').disabled).toBe(false);
     expect(button('Mock this').title).toMatch(/WebSocket/);
     expect(button('Block this').disabled).toBe(false);
     expect(button('Resend').disabled).toBe(true);

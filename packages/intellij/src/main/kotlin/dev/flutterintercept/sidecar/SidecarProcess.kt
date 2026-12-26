@@ -20,6 +20,7 @@ import com.intellij.util.net.ProxyConfiguration
 import com.intellij.util.net.ProxySettings
 import dev.flutterintercept.core.Notifications
 import dev.flutterintercept.core.ProjectRoots
+import dev.flutterintercept.run.AppRestarts
 import dev.flutterintercept.settings.IdeHttpProxy
 import dev.flutterintercept.settings.InterceptSettings
 import dev.flutterintercept.settings.InterceptSettingsListener
@@ -262,15 +263,8 @@ class SidecarProcess : Disposable {
 
         val folders = ProjectRoots.allWorkspaceFolders()
         lastWorkspace = folders
-        val params = mapOf(
-            "dataDir" to dataDir.absolutePath,
-            "workspaceFolders" to folders,
-            "settings" to settings.toSidecarSettings(ideHttpProxy()),
-            "theme" to currentTheme(),
-            "ide" to ideInfo(),
-        )
         val result = try {
-            InitResult.parse(rpc.call("init", params, INIT_TIMEOUT_MS)) ?: throw IllegalStateException("The sidecar's init answer had no uiUrl")
+            InitResult.parse(rpc.call("init", initParams(dataDir, folders, settings), INIT_TIMEOUT_MS)) ?: throw IllegalStateException("The sidecar's init answer had no uiUrl")
         } catch (e: Exception) {
             stop(conn)
             throw IllegalStateException("The Flutter Intercept sidecar didn't start: ${e.message}${stderrHint()}", e)
@@ -515,6 +509,16 @@ class SidecarProcess : Disposable {
             }
             return if (JBColor.isBright()) "light" else "dark"
         }
+
+        /** types.ts `InitParams`. */
+        fun initParams(dataDir: File, folders: List<String>, settings: InterceptSettingsState): Map<String, Any> = mapOf(
+            "dataDir" to dataDir.absolutePath,
+            "workspaceFolders" to folders,
+            "settings" to settings.toSidecarSettings(ideHttpProxy()),
+            "theme" to currentTheme(),
+            "ide" to ideInfo(),
+            "capabilities" to mapOf("restart" to AppRestarts.available), // CONTRACTS §27.3
+        )
 
         fun ideInfo(): Map<String, String> {
             val info = ApplicationInfo.getInstance()

@@ -1,0 +1,22 @@
+info:
+  name: Refresh
+  type: http
+  seq: 2
+
+http:
+  method: POST
+  url: "{{baseUrl}}/auth/refresh"
+  headers:
+    - name: Authorization
+      value: Bearer literal-in-header
+  auth:
+    type: bearer
+    token: refresh-token-literal
+
+runtime:
+  scripts:
+    - type: tests
+      code: |-
+        test("ok", function() {
+          expect(res.status).to.equal(200);
+        });

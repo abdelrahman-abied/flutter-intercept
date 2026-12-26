@@ -1,6 +1,7 @@
 /**
  * Headless run (CONTRACTS §13.9): run CA in a temp dir → InterceptProxy on 127.0.0.1 → shared rules / replay /
- * network profile → generated entries → flutter (inherited stdio) → HAR / recording / assertions / JUnit → summary.
+ * network profile → generated entries → flutter (app errors are read from its output, which is passed on, or in a terminal from a
+ * second reporter's file, §27.6) → HAR / recording / assertions / JUnit → summary.
  * Every step after the proxy starts is undone in `finally` (proxy stopped, adb reverse removed, wrappers and the CA
  * deleted), also on Ctrl-C (SIGINT / SIGTERM / SIGHUP); `onExit` removes the temp CA, wrappers and adb reverse if the
  * process ends any other way (REVIEW-7 #13).
@@ -19,6 +20,7 @@ import { locateAdb, ReverseTracker } from '../../extension/src/adb';
 import { defaultSimTrustStoreFile, IosSimTrust, jsonFileStore } from '../../extension/src/iosSimTrust';
 import { displayCommand, spawnPlan } from './command';
 import { redactUrl } from '../../extension/src/agent/redact';
+import { appErrorsText, RunErrors, tellErrors } from './appErrors';
 import { evaluateExpectations, readExpectations, type AssertionResult, type Expectation } from './assertions';
 import { kindFromId, listFlutterDevices, pickDevice, proxyRouteFor, type FlutterDevice, type PickedDevice } from './devices';
 import { isIntegrationTestPath, prepareEntries, resolveRunTargets, resolveTestTargets, type PreparedEntries } from './entries';
@@ -30,6 +32,7 @@ import { newLanDefinesPath, removeLanDefines, writeLanDefines } from '../../exte
 import { loadCollections, type LoadedCollectionSummary } from './collections';
 import { loadRules, rulesLocation } from './rules';
 import { authSummary, storeSummary, type CollectionStore } from './stores';
+import { fileReporterProblem, ReportFile } from './reportFile';
 import { assertionsTable, trafficTable } from './summary';
 import type { CliOptions, CliResult } from './types';
 
@@ -45,6 +48,9 @@ export class SetupError extends Error {
 
 export interface ChildLike {
   readonly exitCode: number | null;
+  /** Its output, when it was started with `readOutput`. */
+  readonly stdout?: NodeJS.ReadableStream | null;
+  readonly stderr?: NodeJS.ReadableStream | null;
   kill(signal?: NodeJS.Signals): boolean;
   once(event: 'exit', listener: (code: number | null, signal: NodeJS.Signals | null) => void): unknown;
   once(event: 'error', listener: (e: Error) => void): unknown;
@@ -64,7 +70,12 @@ export interface RunDeps {
   out(msg: string): void;
   version: string;
   listDevices(flutter: string): Promise<FlutterDevice[]>;
-  spawn(cmd: string, args: string[], cwd: string): ChildLike;
+  /** `readOutput`: its stdout and stderr are pipes (the caller passes them on), else they are ours. */
+  spawn(cmd: string, args: string[], cwd: string, readOutput: boolean): ChildLike;
+  /** Our stdout is a terminal: flutter writes to it itself where that is possible (CONTRACTS §27.6). */
+  terminal?: boolean;
+  /** Where flutter's output is passed on to (default: this process's). */
+  passOn?: { stdout: NodeJS.WritableStream; stderr: NodeJS.WritableStream };
   signals: SignalSource;
   /** Registers a synchronous last-chance cleanup for when the process exits (`process.on('exit')`); returns its remover. */
   onExit?(fn: () => void): () => void;
@@ -86,11 +97,12 @@ export function defaultDeps(version: string): RunDeps {
     out: (m) => process.stdout.write(`${m}\n`),
     version,
     listDevices: (flutter) => listFlutterDevices(flutter),
-    spawn: (cmd, args, cwd) => {
+    spawn: (cmd, args, cwd, readOutput) => {
       // REVIEW-7 #11: never a shell; flutter.bat goes through cmd.exe with every argument quoted
       const plan = spawnPlan(cmd, args);
-      return nodeSpawn(plan.file, plan.args, { cwd, stdio: 'inherit', windowsVerbatimArguments: plan.windowsVerbatimArguments });
+      return nodeSpawn(plan.file, plan.args, { cwd, stdio: readOutput ? ['inherit', 'pipe', 'pipe'] : 'inherit', windowsVerbatimArguments: plan.windowsVerbatimArguments });
     },
+    terminal: process.stdout.isTTY === true,
     signals: process,
     onExit: (fn) => {
       process.on('exit', fn);
@@ -280,6 +292,11 @@ export async function runCli(o: CliOptions, deps: RunDeps): Promise<CliResult> {
 
   let flutterCode: number | undefined;
   let exchanges: Exchange[] = [];
+  /** CONTRACTS §27.6: only where flutter's output, or its report file, is read. */
+  let runErrors: RunErrors | undefined;
+  let reportFile: ReportFile | undefined;
+  /** Why they weren't read, though nobody turned them off. */
+  let unread: string | undefined;
   let stores: CollectionStore[] = [];
   let authCollections: LoadedCollectionSummary[] = [];
   let allRules: Rule[] = [];
@@ -428,16 +445,40 @@ export async function runCli(o: CliOptions, deps: RunDeps): Promise<CliResult> {
 
     if (o.command === 'test') {
       for (const f of entries.files) if (!isIntegrationTestPath(projectRoot, f)) throw new SetupError(`internal: ${f} would not run as an integration test`);
-      const args = flutterTestArgs(entries.files.map((f) => path.relative(projectRoot, f)), device!.id, lanDefinesFile ? { definesFile: lanDefinesFile } : proxyAddr, entries.sha, extra, o.grpc !== false);
+      let readOutput = o.appErrors !== 'off';
+      if (readOutput && deps.terminal) {
+        // The terminal stays flutter's. Its output is only read where the errors were asked for and there is no other way.
+        const problem = fileReporterProblem({ flutter, env: deps.env, projectRoot, args: extra });
+        const asked = o.appErrors !== undefined || (o.junit !== undefined && !expectations);
+        if (!problem) reportFile = new ReportFile(tmp, (chunk) => runErrors?.feed(chunk, 'stdout'));
+        else if (!asked) unread = problem;
+        if (!problem || !asked) readOutput = false;
+      }
+      const args = flutterTestArgs(
+        entries.files.map((f) => path.relative(projectRoot, f)), device!.id, lanDefinesFile ? { definesFile: lanDefinesFile } : proxyAddr, entries.sha,
+        [...extra, ...(reportFile?.args ?? [])], o.grpc !== false,
+      );
       log(displayCommand(path.basename(flutter), args));
       if (!interrupted) {
+        const errors = new RunErrors({ projectRoot, appPackages: pubspec.name ? [pubspec.name] : [], ...(deps.now ? { now: deps.now } : {}), ...(reportFile ? { events: true } : {}) });
+        let passed: Promise<void> | undefined;
         flutterCode = await new Promise<number>((resolve, reject) => {
-          const c = deps.spawn(flutter, args, projectRoot);
+          const c = deps.spawn(flutter, args, projectRoot, readOutput);
           child = c;
+          if (reportFile) {
+            runErrors = errors;
+            reportFile.follow();
+          } else if (readOutput && c.stdout && c.stderr) {
+            runErrors = errors;
+            passed = passOutput(c, deps.passOn ?? process, (chunk, stream) => errors.feed(chunk, stream));
+          }
           c.once('error', (e) => reject(new SetupError(`could not run ${flutter}: ${e.message}`)));
           c.once('exit', (code, signal) => resolve(code ?? (signal && signal in SIGNALS ? 128 + SIGNALS[signal as Signal] : 1)));
         });
         child = undefined;
+        await passed;
+        await reportFile?.rest();
+        runErrors?.end();
       }
     } else {
       const shown = device ? `-d ${device.id} ` : '';
@@ -458,6 +499,7 @@ export async function runCli(o: CliOptions, deps: RunDeps): Promise<CliResult> {
     // Plain-HTTP requests from the iPhone carry the token in Proxy-Authorization: never in a HAR / recording.
     if (lanOpen) exchanges = withoutProxyAuthorization(exchanges);
   } finally {
+    reportFile?.stop();
     clearTimeout(forwardTimer);
     clearTimeout(killTimer);
     deps.signals.off('SIGINT', onInt);
@@ -510,12 +552,14 @@ export async function runCli(o: CliOptions, deps: RunDeps): Promise<CliResult> {
   if (expectations) {
     results = await evaluateExpectations(expectations, exchanges, { redact });
     result.assertions = { passed: results.filter((r) => r.pass).length, failed: results.filter((r) => !r.pass).length };
-    if (o.junit) {
-      const file = path.resolve(deps.cwd, o.junit);
-      writeOutput(file, toJunitXml(results));
-      result.outputs.junit = file;
-      log(`JUnit: ${results.length} assertion(s) → ${file}`);
-    }
+  }
+  if (runErrors) result.appErrors = tellErrors(runErrors.link(exchanges), exchanges, { redact, projectRoot });
+  const { appErrors } = result;
+  if (o.junit && (expectations || appErrors)) {
+    const file = path.resolve(deps.cwd, o.junit);
+    writeOutput(file, toJunitXml(results, appErrors ? { appErrors: { errors: appErrors, fail: o.appErrors === 'fail' } } : {}));
+    result.outputs.junit = file;
+    log(`JUnit: ${[...(expectations ? [`${results.length} assertion(s)`] : []), ...(appErrors ? [`${appErrors.length} app error(s)`] : [])].join(', ')} → ${file}`);
   }
 
   deps.out('');
@@ -523,6 +567,8 @@ export async function runCli(o: CliOptions, deps: RunDeps): Promise<CliResult> {
   const inFlight = exchanges.length - done.length;
   if (inFlight) deps.out(`${inFlight} request(s) were still in flight when the run ended`);
   if (expectations) deps.out(`\n${assertionsTable(results)}`);
+  if (appErrors) deps.out(`\n${appErrorsText(appErrors, runErrors?.dropped)}`);
+  if (unread) deps.out(`\nApp errors were not read: ${unread}. --app-errors report reads them from flutter's output (without colors).`);
   // CONTRACTS §22.11 / §24.1: the final count of each remembered resource and sign-in sessions per collection.
   const summaryLines = [...storeSummary(stores), ...authSummary(authCollections)];
   if (summaryLines.length) {
@@ -544,9 +590,47 @@ export async function runCli(o: CliOptions, deps: RunDeps): Promise<CliResult> {
 
   if (interrupted && o.command === 'test') result.exitCode = 128 + SIGNALS[interrupted];
   else if (flutterCode !== undefined && flutterCode !== 0) result.exitCode = flutterCode;
-  else if (result.assertions.failed) result.exitCode = 1;
+  else if (result.assertions.failed || (o.appErrors === 'fail' && appErrors?.length)) result.exitCode = 1;
   deps.out(`\n${o.command === 'test' ? `flutter test exit code ${flutterCode ?? '-'}; ` : ''}flutter-intercept exit code ${result.exitCode}`);
   return result;
+}
+
+/** flutter has exited, but something it started may still hold its output open. */
+const OUTPUT_GRACE_MS = 2000;
+
+/**
+ * CONTRACTS §27.6: flutter's output goes on to ours as it comes, byte for byte, and to `read`. Done when flutter has exited and all
+ * of it is written (at most OUTPUT_GRACE_MS later each).
+ */
+async function passOutput(c: ChildLike, to: { stdout: NodeJS.WritableStream; stderr: NodeJS.WritableStream }, read: (chunk: Buffer, stream: 'stdout' | 'stderr') => void): Promise<void> {
+  const exited = new Promise<void>((resolve) => {
+    c.once('exit', () => resolve());
+    c.once('error', () => resolve());
+  });
+  const ended = (['stdout', 'stderr'] as const).map((name) => {
+    const from = c[name] as NodeJS.ReadableStream;
+    from.on('data', (chunk: Buffer) => read(chunk, name));
+    from.pipe(to[name], { end: false });
+    return new Promise<void>((resolve) => {
+      from.once('end', resolve);
+      from.once('close', resolve);
+      from.once('error', () => resolve()); // read no further; the exit code says how it went
+    });
+  });
+  await exited;
+  await inTime(Promise.all(ended));
+  for (const name of ['stdout', 'stderr'] as const) {
+    c[name]?.unpipe(to[name]);
+    c[name]?.removeAllListeners('data');
+    // The process may end right after the summary: what a slow reader hasn't taken yet would be lost.
+    await inTime(new Promise<void>((resolve) => to[name].write('', () => resolve())));
+  }
+}
+
+async function inTime(p: Promise<unknown>): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  await Promise.race([p, new Promise<void>((resolve) => (timer = setTimeout(resolve, OUTPUT_GRACE_MS)))]);
+  clearTimeout(timer);
 }
 
 /** `adb -s <serial> reverse --remove tcp:<port>`, synchronously (exit hook). Never throws. */

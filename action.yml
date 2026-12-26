@@ -37,7 +37,7 @@ inputs:
     required: false
     default: ""
   junit:
-    description: Write the assertion results as JUnit XML to this path and upload it (needs assert).
+    description: Write the assertion results and the app's errors as JUnit XML to this path and upload it (needs assert when app-errors is off).
     required: false
     default: ""
   replay:
@@ -72,6 +72,10 @@ inputs:
     description: Extra arguments for flutter test (e.g. --flavor dev). One per line, or separated by spaces on a single line. No shell quoting.
     required: false
     default: ""
+  app-errors:
+    description: The app's uncaught errors in the output of flutter test, each with the request that likely caused it. report lists them in the log, the job summary and the JUnit report; fail also fails the step; off doesn't read the output.
+    required: false
+    default: report
   artifact-name:
     description: Name of the uploaded artifact. Must be unique in the workflow run (set it per matrix job).
     required: false
@@ -83,7 +87,7 @@ inputs:
 
 outputs:
   exit-code:
-    description: Exit code of flutter-intercept (0 passed, 1 an expectation failed, 2 setup error, otherwise flutter's).
+    description: Exit code of flutter-intercept (0 passed, 1 an expectation failed or (app-errors fail) the app had an error, 2 setup error, otherwise flutter's).
     value: ${{ steps.run.outputs.exit-code }}
   har:
     description: Absolute path of the HAR, when har is set.
@@ -135,6 +139,7 @@ runs:
         FI_INPUT_GRPC: ${{ inputs.grpc }}
         FI_INPUT_GRPC_DECRYPT_HOSTS: ${{ inputs.grpc-decrypt-hosts }}
         FI_INPUT_FLUTTER_ARGS: ${{ inputs.flutter-args }}
+        FI_INPUT_APP_ERRORS: ${{ inputs.app-errors }}
         FI_INPUT_UPLOAD_RECORDING: ${{ inputs.upload-recording }}
       run: exec node "$GITHUB_ACTION_PATH/packages/cli/dist/action.js"
 

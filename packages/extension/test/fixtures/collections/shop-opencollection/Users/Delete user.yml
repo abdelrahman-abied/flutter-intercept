@@ -1,0 +1,22 @@
+info:
+  name: Delete user
+  type: http
+  seq: 4
+
+http:
+  method: DELETE
+  url: "{{baseUrl}}/users/:id"
+  params:
+    - name: id
+      value: "42"
+      type: path
+  auth: inherit
+
+examples:
+  - name: No content
+    request:
+      url: "{{baseUrl}}/users/:id"
+      method: DELETE
+    response:
+      status: 204
+      statusText: No Content

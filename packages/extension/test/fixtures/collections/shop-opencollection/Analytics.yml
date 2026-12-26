@@ -1,0 +1,18 @@
+info:
+  name: Analytics
+  type: http
+  seq: 6
+
+http:
+  method: POST
+  url: "{{analyticsHost}}/collect"
+  auth: inherit
+
+examples:
+  - name: Accepted
+    request:
+      url: "{{analyticsHost}}/collect"
+      method: POST
+    response:
+      status: 202
+      statusText: Accepted

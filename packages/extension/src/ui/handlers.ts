@@ -20,7 +20,7 @@ import {
   MAX_CERT_TOKENS,
   type ClientCertUi,
 } from './clientCertUi';
-import { GRPC_WEB_RESEND, grpcMockRuleFromExchange, grpcResendMessages, resolveGrpcEdit, resolveSendGrpc } from './grpcHost';
+import { grpcMockRuleFromExchange, grpcResendMessages, resolveGrpcEdit, resolveSendGrpc } from './grpcHost';
 import type { ViewMsg } from './protocol';
 import { LINK_ID, SNAPSHOT_NAME, STORE_LIMITS } from '../mocks/types';
 import { SnapshotCancelled } from '../mocks/core';
@@ -54,6 +54,7 @@ export function createViewHandlers(c: InterceptController): ViewHandlers {
       c.flush();
       c.send(reply, c.snapshot());
       c.sendAppErrors(reply); // CONTRACTS §26.4
+      c.sendApps(reply); // CONTRACTS §27.2
       const current = c.deps.host.getExchanges();
       const results = current.flatMap((e) => {
         const r = c.contractResults.get(e.id);
@@ -118,12 +119,11 @@ export function createViewHandlers(c: InterceptController): ViewHandlers {
       const ex = c.exchangeOrThrow(id);
       const ro = readOnlyReason(ex);
       if (ro) throw new Error(`Can't create a rule from this request: ${ro}.`);
-      // CONTRACTS §26.6: a breakpoint made from a WebSocket (its URL is ws:// or wss://) pauses its messages
-      if (ex.kind === 'websocket' && msg.action !== 'block' && msg.action !== 'breakpoint') {
-        throw new Error("Can't create a mock rule from a WebSocket: WebSocket connections can only be blocked, paused at their messages (or failed with a fault rule).");
-      }
-      if (ex.kind === 'tunnel' && msg.action !== 'block') {
-        const what = msg.action === 'mock' ? 'a mock' : msg.action === 'grpcMock' ? 'a gRPC mock' : 'a breakpoint';
+      // CONTRACTS §27.1: the mock of a WebSocket is a server; §26.6: a breakpoint made from one pauses its messages
+      const action = ex.kind === 'websocket' && msg.action === 'mock' ? 'wsMock' : msg.action;
+      if (action === 'wsMock' && ex.kind !== 'websocket') throw new Error("Can't create a WebSocket mock from this request: it isn't a WebSocket connection.");
+      if (ex.kind === 'tunnel' && action !== 'block') {
+        const what = action === 'mock' ? 'a mock' : action === 'grpcMock' ? 'a gRPC mock' : 'a breakpoint';
         throw new Error(
           ex.grpcTunnel
             ? "Can't mock or pause this gRPC connection: it is TLS that isn't decrypted, so it can only be blocked (or failed with a fault rule). Add the host to flutterIntercept.grpc.decryptHosts if the app trusts the Flutter Intercept CA in debug."
@@ -133,27 +133,29 @@ export function createViewHandlers(c: InterceptController): ViewHandlers {
         );
       }
       // CONTRACTS §16.2 / §17.2: gRPC calls get gRPC mocks, blocks and breakpoints; HTTP mocks don't apply to them.
-      if (ex.kind === 'grpc' && msg.action === 'mock') {
+      if (ex.kind === 'grpc' && action === 'mock') {
         throw new Error("Can't create an HTTP mock rule from a gRPC call: use a gRPC mock instead.");
       }
-      if (msg.action === 'grpcMock' && ex.kind !== 'grpc') throw new Error("Can't create a gRPC mock from this request: it isn't a gRPC call.");
+      if (action === 'grpcMock' && ex.kind !== 'grpc') throw new Error("Can't create a gRPC mock from this request: it isn't a gRPC call.");
       let rule: Rule;
+      const notes: string[] = [];
       try {
         rule = validateRule(
           ex.kind === 'tunnel'
             ? tunnelBlockRule(ex, c.newRuleId())
-            : msg.action === 'grpcMock'
+            : action === 'grpcMock'
               ? grpcMockRuleFromExchange(ex, c.newRuleId(), c.deps.grpc)
-              : ruleFromExchange(ex, msg.action, c.newRuleId()),
+              : ruleFromExchange(ex, action, c.newRuleId(), (text) => notes.push(text)),
         );
       } catch (e) {
-        throw new Error(ruleFromExchangeErrorMessage(e, msg.action === 'grpcMock' ? 'gRPC mock' : msg.action));
+        throw new Error(ruleFromExchangeErrorMessage(e, action === 'grpcMock' ? 'gRPC mock' : action === 'wsMock' ? 'WebSocket mock' : action));
       }
-      c.applyRules([rule, ...c.deps.host.getRules()]);
+      c.applyRules([rule, ...c.deps.host.getRules()], { to: reply, notes });
       return;
     },
     send: async (msg, reply) => {
-      let request = validateSendDraft(msg.request);
+      const web = typeof msg.resentFrom === 'string' && !!c.exchange(msg.resentFrom)?.grpc?.web;
+      let request = validateSendDraft(msg.request, web);
       if (msg.resentFrom !== undefined) {
         const fromId = checkId(msg.resentFrom, 'send');
         const from = c.exchange(fromId);
@@ -162,7 +164,6 @@ export function createViewHandlers(c: InterceptController): ViewHandlers {
         const ro = from && readOnlyReason(from);
         if (ro) throw new Error(`Can't resend this request: ${ro}.`);
         if (from?.kind === 'tunnel') throw new Error("Can't resend a passed-through TLS connection: its request was never decrypted.");
-        if (from?.grpc?.web) throw new Error(GRPC_WEB_RESEND);
         // CONTRACTS §18.4: resending a gRPC call unchanged sends its recorded request messages
         if (from?.kind === 'grpc' && !request.grpc) {
           try {
@@ -171,10 +172,14 @@ export function createViewHandlers(c: InterceptController): ViewHandlers {
             throw new Error(`Can't resend this gRPC call: ${(e as Error).message}.`);
           }
         }
+        // CONTRACTS §27.5: the proxy knows a gRPC-Web call by the original's record, and has none of an opened file's call
+        if (web && request.grpc && isOpenedId(fromId)) {
+          request = { ...request, headers: { ...request.headers, 'content-type': `application/grpc-web${from.grpc?.web === 'text' ? '-text' : ''}+proto` } };
+        }
       }
       if (request.grpc) {
         if (request.body !== undefined) throw new Error('A gRPC call has no body.');
-        request = { ...request, grpc: resolveSendGrpc(request.url, request.grpc, c.deps.grpc) };
+        request = { ...request, grpc: resolveSendGrpc(request.url, request.grpc, c.deps.grpc, web) };
       }
       if (!c.deps.host.send) throw new Error('This proxy build cannot send requests.');
       // CONTRACTS §26.7: live traffic never refers to a request of an opened file; the proxy doesn't know it either
@@ -570,7 +575,7 @@ export function createViewHandlers(c: InterceptController): ViewHandlers {
       onlyKeys(msg as unknown as Record<string, unknown>, ['type'], 'getFaultEndpoints');
       c.send(reply, { type: 'faultEndpoints', ...c.faultCheckOrThrow().endpoints() });
     },
-    startFaultRun: (msg) => c.faultCheckOrThrow().start(validateFaultRun(msg)),
+    startFaultRun: (msg) => c.faultCheckOrThrow().start(validateFaultRun(msg, c.deps.apps?.list())),
     stopFaultRun: (msg) => {
       onlyKeys(msg as unknown as Record<string, unknown>, ['type'], 'stopFaultRun');
       c.faultCheckOrThrow().stop();

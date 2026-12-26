@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { Rule } from '@flutter-intercept/proxy';
+import type { MutateOp, Rule } from '@flutter-intercept/proxy';
 import { approvalReason, approvalReasons, bodyFileSecretProblem, bodySecretKind, cleanText, isLoopbackTarget, isPlaceholder, matchLabel, ruleLabel, secretKind, secretProblem, urlSecretKind } from '../../src/rules/policy';
 import { mock } from './rules.fakes';
 
@@ -155,5 +155,72 @@ describe('broader secret detection (REVIEW-6 #8)', () => {
       'Not written: the body contains what looks like a JWT. Body files under .vscode/ are usually committed with the code, so a real credential would end up in the repository. Replace it with a placeholder (for example "test-token") first.',
     );
     expect(bodyFileSecretProblem('{"name":"x"}')).toBeUndefined();
+  });
+});
+
+describe('gRPC mocks in the shared file (CONTRACTS §27.1)', () => {
+  const problem = (a: Partial<Extract<Rule['action'], { kind: 'grpcMock' }>>) => secretProblem(rule({ kind: 'grpcMock', ...a }));
+  /** Protobuf: field 1, a string, and an int after it. */
+  const message = (text: string) => Buffer.concat([Buffer.from([0x0a, text.length]), Buffer.from(text), Buffer.from([0x10, 0x07])]).toString('base64');
+
+  it('a credential in a message, a header, a trailer or the status text is refused', () => {
+    expect(problem({ messages: [message('hello'), message(JWT)] })).toMatch(/message 2 of the gRPC mock contains what looks like a JWT/);
+    expect(problem({ messages: [message(OPAQUE)] })).toMatch(/message 1 .* a long random token/);
+    expect(problem({ headers: { authorization: `Bearer ${JWT}` } })).toMatch(/gRPC mock header authorization/);
+    expect(problem({ trailers: { 'x-api-key': OPAQUE } })).toMatch(/gRPC mock trailer header x-api-key/);
+    expect(problem({ code: 16, message: `expired: ${JWT}` })).toMatch(/JWT/);
+    expect(problem({ messagesJson: [{ session: { token: OPAQUE } }] })).toMatch(/gRPC mock/);
+  });
+
+  it('ordinary messages, also binary ones, can be shared', () => {
+    const bytes = Buffer.from(Array.from({ length: 200 }, (_, i) => (i * 37) % 256)).toString('base64');
+    expect(problem({ messages: [message('Order o_7731'), bytes], headers: { 'x-region': 'eu' }, trailers: { 'x-count': '2' }, message: 'not found' })).toBeUndefined();
+  });
+});
+
+describe('the names that agents see redacted, and numbers (§27.1)', () => {
+  it.each([
+    '{"otp":"482113"}', '{"pin":482113}', '{"data":{"verificationCode":"A7K2Q9"}}', '{"cvv":4821}', '{"otp":[482113]}', '{"csrf":"k2j4h5k2"}', '{"cardNumber":"4929 1234 5678 9012"}',
+    '{"mnemonic":"apple river stone cloud"}', '{"backupCodes":["8213-7731"]}', '{"token":48213377}', '{"sessionId":48213377}',
+    'otp=482113&user=1', '{"pin":482113', '{"items":[{"otp":"482113"},', // cut
+  ])('%s is refused', (body) => {
+    const p = secretProblem(mock('m', { body }));
+    expect(p).toMatch(/the mock body contains what looks like a credential \(in "/);
+    expect(p).not.toMatch(/48213|A7K2|k2j4|4929|river|8213/);
+  });
+
+  it('ordinary answers stay shareable', () => {
+    const body = {
+      usage: { prompt_tokens: 1520, total_tokens: 48213, max_tokens: 4096, tokens: 1520 }, tokenId: 4821, passwordChangedAt: 1735200000, tokenExpiresAt: 1735200000123, tokenTtl: 86400, sessions: 48213, session: 48213, pass: true,
+      authProvider: 'google', authMethod: 'biometric', authStatus: 'signed_in', cookieConsent: 'accepted', cookieBanner: 'shown', otpLength: 6, otpChannel: 'whatsapp', pinRequired: true, otpAttempts: 1000,
+      signature: 'Kind regards, Ann', otp: '123456', pin: 1234, cvv: 123, cardNumber: '4242424242424242', card_number: '4111 1111 1111 1111'.replace(/ /g, ''), maskedCardNumber: '**** **** **** 9012',
+      author: 'Jane Doe', pinned: 4821, passengerCount: 1200, passengers: 4821, sidebar: 'left', zip: 10115, id: 48213377, code: 'SAVE20', phone: '4915112345678', price: 482113, pressure: 1013.25, assignee: 'ann',
+    };
+    for (const [k, v] of Object.entries(body)) expect(secretProblem(mock('m', { body: JSON.stringify({ [k]: v }) })), k).toBeUndefined();
+    expect(secretProblem(mock('m', { body: JSON.stringify(body) }))).toBeUndefined();
+  });
+});
+
+describe('mutate rules in the shared file', () => {
+  const problem = (...ops: MutateOp[]) => secretProblem(rule({ kind: 'mutate', ops }));
+
+  it.each<[string, MutateOp]>([
+    ['a value under a secret name', { op: 'set', path: '$.token', value: 'hunter2hunter2' }],
+    ['the same as JSON', { op: 'set', path: "$.data['access_token']", valueJson: '"hunter2hunter2"' }],
+    ['a number', { op: 'set', path: '$.pin', valueJson: '482113' }],
+    ['in a list of them', { op: 'set', path: '$.tokens[0]', value: 'hunter2hunter2' }],
+    ['a JWT anywhere', { op: 'set', path: '$.a', valueJson: JSON.stringify(JWT) }],
+    ['deep in the value', { op: 'set', path: '$.a', value: { b: [{ password: 'hunter2' }] } }],
+    ['in a text that is JSON', { op: 'set', path: '$.a', value: '{"password":"hunter2"}' }],
+    ['in JSON that does not parse', { op: 'set', path: '$.a', valueJson: '{"password":"hunter2"' }],
+  ])('%s is refused', (_what, op) => {
+    const p = problem({ op: 'null', path: '$.x' }, op);
+    expect(p).toMatch(/change 2 of the JSON contains what looks like a/);
+    expect(p).not.toMatch(/hunter2|482113|eyJ/);
+  });
+
+  it('as a step of a sequence too; ordinary changes are shareable', () => {
+    expect(secretProblem(rule({ kind: 'sequence', steps: [{ action: { kind: 'mutate', ops: [{ op: 'set', path: '$.token', value: 'hunter2hunter2' }] } }] }))).toMatch(/step 1: change 1 of the JSON/);
+    expect(problem({ op: 'delete', path: '$.token' }, { op: 'null', path: '$.password' }, { op: 'set', path: '$.token', value: 'test-token' }, { op: 'set', path: '$.token', value: null }, { op: 'set', path: '$.price', valueJson: '1.0' }, { op: 'set', path: '$.user', value: { name: 'Ann', id: 48213377 } })).toBeUndefined();
   });
 });

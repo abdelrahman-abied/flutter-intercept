@@ -35,9 +35,12 @@ export function relativePath(v: unknown): string | undefined {
   return parts.join('/');
 }
 
-/** CONTRACTS §24.4: a Bruno collection is linked by its `bruno.json` (the folder next to it is the collection). */
+/**
+ * CONTRACTS §24.4, §27.7: a Bruno collection is linked by its `bruno.json` or `opencollection.yml` (the folder next to it
+ * is the collection).
+ */
 export function isBrunoLinkFile(file: string): boolean {
-  return /(?:^|\/)bruno\.json$/i.test(file.replace(/\\/g, '/'));
+  return /(?:^|\/)(?:bruno\.json|opencollection\.yml)$/i.test(file.replace(/\\/g, '/'));
 }
 
 /** CONTRACTS §24.4: an environment chosen by name (Insomnia, Bruno): one line, ≤ 100 characters. */

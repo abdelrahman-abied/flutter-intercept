@@ -280,7 +280,10 @@ export function createSessionWatcher(deps: VmWatcherDeps): VmWatcher & SessionFe
       if (request) e.request ??= request;
       if (event === 'dart.debuggerUris') {
         const uri = (body as { vmServiceUri?: unknown } | undefined)?.vmServiceUri;
-        if (typeof uri === 'string' && uri) e.vmServiceUri = uri;
+        if (typeof uri === 'string' && uri) {
+          if (e.vmServiceUri && e.vmServiceUri !== uri) void e.core?.askApp(); // another VM: maybe another process
+          e.vmServiceUri = uri;
+        }
         maybeStartInstaller(sessionId);
         maybeStartErrors(sessionId);
         void maybeStart(sessionId);

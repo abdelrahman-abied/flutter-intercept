@@ -2,18 +2,19 @@
  * Shared pieces of the agent API (QUALITY-1 Q5): its dependencies, the rule safety checks agents get, filters and
  * small helpers used by the tool modules (src/agent/tools/*) and the views. No vscode.
  */
-import type { Body, Exchange, GrpcEdit, LearnedPassthrough, ReplayEntry, ReplayOptions, RequestEdit, ResponseEdit, Rule, RuleAction, SendRequest, StackFrame } from '@flutter-intercept/proxy';
+import type { AgentView, Body, Exchange, GrpcEdit, LearnedPassthrough, ReplayEntry, ReplayOptions, RequestEdit, ResponseEdit, Rule, RuleAction, SendRequest, StackFrame, WsOutgoing } from '@flutter-intercept/proxy';
 import { type NetworkProfile } from '@flutter-intercept/proxy/network';
-import { compileMatcher } from '@flutter-intercept/proxy/rules';
+import { compileMatcher, wsMockPieces } from '@flutter-intercept/proxy/rules';
 import type { CodegenService } from '../codegen/types';
 import type { ContractResult, ContractService } from '../contract/types';
 import type { AuthAnalysis } from '../analysis/types';
 import type { RecordingService } from '../recordings/types';
 import type { AppError, AppErrorOccurrence } from '../errors/types';
+import type { FaultCandidate, FaultCase, FaultRun } from '../faults/types';
 import type { MockCollectionsHost } from '../mocks/service';
 import type { ToOpenApi, ToPostman } from '../export/types';
 import type { Screenshot, ScreenshotTarget } from '../screenshot/types';
-import type { SessionWarning } from '../ui/protocol';
+import type { AppInfo, SessionWarning } from '../ui/protocol';
 import { isSensitiveField, REDACTED, redactQueryString } from './redact';
 import { type GrpcDeps } from '../grpc/service';
 import type { GrpcMethod, ProtoFieldType } from '../grpc/types';
@@ -41,6 +42,19 @@ export const MAX_ISSUE_IDS = 20;
 export const isAgentPaused = (e: Exchange): boolean => (e.state === 'paused-request' || e.state === 'paused-response') && e.kind !== 'websocket';
 /** The state agents see: a connection that holds such a message is an open one. */
 export const agentState = (e: Exchange): Exchange['state'] => (e.state.startsWith('paused-') && !isAgentPaused(e) ? 'pending' : e.state);
+
+/**
+ * CONTRACTS §27.1: a WebSocket mock's text is only JSON once its `{{$.id}}` are filled in. `filled`: with a number for each, `mark` and
+ * three digits that count them. `pieces`: wsMockPieces.
+ */
+export function wsTemplate(text: string): { pieces: string[]; filled: string; mark: string } {
+  const pieces = wsMockPieces(text);
+  const mark = `7${Math.random().toFixed(12).slice(2)}`;
+  return { pieces, mark, filled: pieces.map((p, n) => (n % 2 ? `${mark}${String((n - 1) / 2).padStart(3, '0')}` : p)).join('') };
+}
+
+/** CONTRACTS §27.1: a connection that a WebSocket mock answered. */
+export const isWsMocked = (e: Exchange): boolean => e.kind === 'websocket' && /(?:^|· )WebSocket mock$/.test(e.simulated ?? '');
 
 export type Frame = NonNullable<Exchange['frames']>[number];
 
@@ -79,6 +93,17 @@ export type ResolvedFrame = StackFrame & { path?: string; inProject: boolean };
 /** get_request_source's `uri` for frames outside the project that are not package/SDK URIs. */
 export const OUTSIDE_PROJECT = '<outside project>';
 
+/** CONTRACTS §27.3: the resilience check as agents get it. Both hosts implement it over src/ui/faultCheck.ts. */
+export interface AgentCheck {
+  endpoints(): { endpoints: FaultCandidate[]; canRestart: boolean };
+  run(): FaultRun | undefined;
+  /** Marks the run `by: 'agent'`. Throws a readable sentence, also while any check runs. */
+  start(o: { endpoints: string[]; cases: FaultCase[]; restart: boolean; app?: string }): void;
+  /** Only a check that an agent started; throws a readable sentence for the user's. */
+  stop(): void;
+  onDidChange(listener: () => void): { dispose(): void };
+}
+
 /** What the agent API needs from the extension. */
 export interface AgentApiDeps {
   /** The proxy host (InterceptProxyHost): exchanges, rules, resume/abort, and its 'exchange' event. */
@@ -100,6 +125,8 @@ export interface AgentApiDeps {
     readonly networkProfile?: NetworkProfile;
     /** CONTRACTS §11.4 (InterceptProxyHost.warnings): traffic that is not intercepted. Optional on older builds. */
     readonly warnings?: SessionWarning[];
+    /** CONTRACTS §27.4: how the proxy sees what agents see. Without it agents' rules match nothing. */
+    setAgentView?(view: AgentView): void;
     // CONTRACTS §12.4 (InterceptProxyHost). Optional: without them replay_recording answers a clear error.
     readonly replay?: { id?: string; recording: string; fallback: 'passthrough' | 'fail' };
     setReplay?(entries: ReplayEntry[] | undefined, opts?: ReplayOptions, meta?: { id?: string; name: string }): void;
@@ -123,7 +150,13 @@ export interface AgentApiDeps {
     readonly simulatorTrust?: { devices: { udid: string; name?: string; state: string; problem?: string }[]; decryptAll: boolean };
     /** REVIEW-12 #1 (InterceptProxyHost.ownListeners). */
     readonly ownListeners?: { ports: number[]; hosts: string[] };
+    /** CONTRACTS §27.4 (InterceptProxyHost.sendWsMessage): throws a readable sentence. Optional on older builds. */
+    sendWsMessage?(id: string, message: WsOutgoing): void;
   };
+  /** CONTRACTS §27.2: the apps of this window's sessions, running or ended. Never a serial or UDID in them. */
+  apps?(): AppInfo[];
+  /** CONTRACTS §27.3: the resilience check, the same one the panel shows. Absent: no app errors in this build. */
+  check?: AgentCheck;
   /**
    * CONTRACTS §9.4: resolves `package:` / `file:` frames to files (src/source/resolve.ts `resolveFrames` bound
    * to the project roots). Absolute paths inside `projectRoot()` are reported project-relative; others are

@@ -1,0 +1,79 @@
+
+::group::❌ two errors (failed)
+══╡ EXCEPTION CAUGHT BY WIDGETS LIBRARY ╞═══════════════════════════════════════════════════════════
+The following _TypeError was thrown building Title2(dirty):
+type 'Null' is not a subtype of type 'String' in type cast
+
+The relevant error-causing widget was:
+  Title2 Title2:file:///work/err_app/lib/main.dart:38:43
+
+When the exception was thrown, this was the stack:
+#0      Title2.build (package:err_app/main.dart:46:60)
+#1      StatelessElement.build (package:flutter/src/widgets/framework.dart:5907:49)
+#2      ComponentElement.performRebuild (package:flutter/src/widgets/framework.dart:5835:15)
+#3      Element.rebuild (package:flutter/src/widgets/framework.dart:5547:7)
+#4      ComponentElement._firstBuild (package:flutter/src/widgets/framework.dart:5817:5)
+#5      ComponentElement.mount (package:flutter/src/widgets/framework.dart:5811:5)
+...     Normal element mounting (7 frames)
+#12     Element.inflateWidget (package:flutter/src/widgets/framework.dart:4605:20)
+#13     MultiChildRenderObjectElement.inflateWidget (package:flutter/src/widgets/framework.dart:7288:36)
+#14     Element.updateChild (package:flutter/src/widgets/framework.dart:4077:18)
+#15     Element.updateChildren (package:flutter/src/widgets/framework.dart:4273:32)
+#16     MultiChildRenderObjectElement.update (package:flutter/src/widgets/framework.dart:7318:17)
+#17     Element.updateChild (package:flutter/src/widgets/framework.dart:4055:15)
+#18     ComponentElement.performRebuild (package:flutter/src/widgets/framework.dart:5859:16)
+#19     StatefulElement.performRebuild (package:flutter/src/widgets/framework.dart:6000:11)
+#20     Element.rebuild (package:flutter/src/widgets/framework.dart:5547:7)
+#21     BuildScope._tryRebuild (package:flutter/src/widgets/framework.dart:2768:15)
+#22     BuildScope._flushDirtyElements (package:flutter/src/widgets/framework.dart:2825:11)
+#23     BuildOwner.buildScope (package:flutter/src/widgets/framework.dart:3129:18)
+#24     WidgetsBinding.drawFrame (package:flutter/src/widgets/binding.dart:1585:21)
+#25     RendererBinding._handlePersistentFrameCallback (package:flutter/src/rendering/binding.dart:558:5)
+#26     SchedulerBinding._invokeFrameCallback (package:flutter/src/scheduler/binding.dart:1433:15)
+#27     SchedulerBinding.handleDrawFrame (package:flutter/src/scheduler/binding.dart:1348:9)
+#28     LiveTestWidgetsFlutterBinding._handleDrawFrame (package:flutter_test/src/binding.dart:2941:13)
+#30     LiveTestWidgetsFlutterBinding.handleDrawFrame (package:flutter_test/src/binding.dart:2930:18)
+#31     SchedulerBinding._handleDrawFrame (package:flutter/src/scheduler/binding.dart:1201:5)
+#33     _invoke (dart:ui/hooks.dart:443:10)
+#34     PlatformDispatcher._drawFrame (dart:ui/platform_dispatcher.dart:453:5)
+#35     _drawFrame (dart:ui/hooks.dart:413:31)
+(elided 2 frames from dart:async)
+
+════════════════════════════════════════════════════════════════════════════════════════════════════
+══╡ EXCEPTION CAUGHT BY FLUTTER TEST FRAMEWORK ╞════════════════════════════════════════════════════
+The following FormatException was thrown running a test:
+Unexpected character (at character 1)
+<html>token=abcSECRETdef123 bad gateway</html>
+^
+
+When the exception was thrown, this was the stack:
+#0      _ChunkedJsonParser.fail (dart:convert-patch/convert_patch.dart:1466:5)
+#1      _ChunkedJsonParser.parseNumber (dart:convert-patch/convert_patch.dart:1332:9)
+#2      _ChunkedJsonParser.parse (dart:convert-patch/convert_patch.dart:934:22)
+#3      _parseJson (dart:convert-patch/convert_patch.dart:35:10)
+#4      JsonDecoder.convert (dart:convert/json.dart:640:36)
+#5      JsonCodec.decode (dart:convert/json.dart:219:41)
+#6      jsonDecode (dart:convert/json.dart:160:12)
+#7      Api.token (package:err_app/api.dart:30:5)
+<asynchronous suspension>
+
+The test description was:
+  two errors
+════════════════════════════════════════════════════════════════════════════════════════════════════
+══╡ EXCEPTION CAUGHT BY FLUTTER TEST FRAMEWORK ╞════════════════════════════════════════════════════
+The following message was thrown:
+Multiple exceptions (2) were detected during the running of the current test, and at least one was
+unexpected.
+════════════════════════════════════════════════════════════════════════════════════════════════════
+Test failed. See exception logs above.
+The test description was: two errors
+
+'package:flutter_test/src/binding.dart': Failed assertion: line 3219 pos 12: '_pendingFrame == null': is not true.
+dart:core                                      _AssertionError._throwNew
+package:flutter_test/src/binding.dart 3219:12  LiveTestWidgetsFlutterBinding.postTest
+===== asynchronous gap ===========================
+package:stream_channel                         _GuaranteeSink.add
+build/test/listener_0.dart 56:22               main.<fn>
+::endgroup::
+
+::error::0 tests passed, 1 failed.

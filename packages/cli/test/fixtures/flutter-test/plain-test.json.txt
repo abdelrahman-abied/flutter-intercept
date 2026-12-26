@@ -1,0 +1,18 @@
+{"protocolVersion":"0.1.1","runnerVersion":null,"pid":1,"type":"start","time":0}
+{"suite":{"id":0,"platform":"vm","path":"/work/err_app/integration_test/err_test.dart"},"type":"suite","time":0}
+{"test":{"id":1,"name":"loading /work/err_app/integration_test/err_test.dart","suiteID":0,"groupIDs":[],"metadata":{"skip":false,"skipReason":null},"line":null,"column":null,"url":null},"type":"testStart","time":0}
+{"count":1,"time":2,"type":"allSuites"}
+{"testID":1,"result":"success","skipped":false,"hidden":true,"type":"testDone","time":4473}
+{"group":{"id":2,"suiteID":0,"parentID":null,"name":"","metadata":{"skip":false,"skipReason":null},"testCount":3,"line":null,"column":null,"url":null},"type":"group","time":4474}
+{"test":{"id":3,"name":"plain failing","suiteID":0,"groupIDs":[2],"metadata":{"skip":false,"skipReason":null},"line":55,"column":3,"url":"file:///work/err_app/integration_test/err_test.dart"},"type":"testStart","time":4474}
+{"testID":3,"error":"Expected: 'Bob'\n  Actual: 'Ann'\n   Which: is different.\n          Expected: Bob\n            Actual: Ann\n                    ^\n           Differ at offset 0\n","stackTrace":"package:matcher                                     expect\npackage:flutter_test/src/widget_tester.dart 473:18  expect\nintegration_test/err_test.dart 57:5                 main.<fn>\n===== asynchronous gap ===========================\npackage:stream_channel                              _GuaranteeSink.add\nbuild/test/listener_0.dart 56:22                    main.<fn>\n","isFailure":true,"type":"error","time":4519}
+{"testID":3,"result":"failure","skipped":false,"hidden":false,"type":"testDone","time":4519}
+{"test":{"id":4,"name":"plain uncaught","suiteID":0,"groupIDs":[2],"metadata":{"skip":false,"skipReason":null},"line":59,"column":3,"url":"file:///work/err_app/integration_test/err_test.dart"},"type":"testStart","time":4519}
+{"testID":4,"error":"type 'Null' is not a subtype of type 'String' in type cast","stackTrace":"package:err_app/api.dart 11:22       new User.fromJson\npackage:err_app/api.dart 20:17       Api.user\n===== asynchronous gap ===========================\ndart:async                           Zone.registerUnaryCallback\npackage:err_app/api.dart 19:15       Api.user\nintegration_test/err_test.dart 60:9  main.<fn>\n===== asynchronous gap ===========================\npackage:stream_channel               _GuaranteeSink.add\nbuild/test/listener_0.dart 56:22     main.<fn>\n","isFailure":false,"type":"error","time":4527}
+{"testID":4,"result":"error","skipped":false,"hidden":false,"type":"testDone","time":4828}
+{"test":{"id":5,"name":"plain test","suiteID":0,"groupIDs":[2],"metadata":{"skip":false,"skipReason":null},"line":79,"column":3,"url":"file:///work/err_app/integration_test/err_test.dart"},"type":"testStart","time":4828}
+{"testID":5,"error":"type 'Null' is not a subtype of type 'String' in type cast","stackTrace":"package:err_app/api.dart 11:22    new User.fromJson\npackage:err_app/api.dart 20:17    Api.user\n===== asynchronous gap ===========================\npackage:stream_channel            _GuaranteeSink.add\nbuild/test/listener_0.dart 56:22  main.<fn>\n","isFailure":false,"type":"error","time":4842}
+{"testID":5,"result":"error","skipped":false,"hidden":false,"type":"testDone","time":4842}
+{"test":{"id":6,"name":"(tearDownAll)","suiteID":0,"groupIDs":[2],"metadata":{"skip":false,"skipReason":null},"line":50,"column":5,"url":"package:integration_test/integration_test.dart"},"type":"testStart","time":4842}
+{"testID":6,"result":"success","skipped":false,"hidden":true,"type":"testDone","time":4846}
+{"success":false,"type":"done","time":4855}

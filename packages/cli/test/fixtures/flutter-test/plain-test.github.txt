@@ -1,0 +1,39 @@
+
+::group::❌ plain failing (failed)
+Expected: 'Bob'
+  Actual: 'Ann'
+   Which: is different.
+          Expected: Bob
+            Actual: Ann
+                    ^
+           Differ at offset 0
+
+package:matcher                                     expect
+package:flutter_test/src/widget_tester.dart 473:18  expect
+integration_test/err_test.dart 57:5                 main.<fn>
+===== asynchronous gap ===========================
+package:stream_channel                              _GuaranteeSink.add
+build/test/listener_0.dart 56:22                    main.<fn>
+::endgroup::
+::group::❌ plain uncaught (failed)
+type 'Null' is not a subtype of type 'String' in type cast
+package:err_app/api.dart 11:22       new User.fromJson
+package:err_app/api.dart 20:17       Api.user
+===== asynchronous gap ===========================
+dart:async                           Zone.registerUnaryCallback
+package:err_app/api.dart 19:15       Api.user
+integration_test/err_test.dart 60:9  main.<fn>
+===== asynchronous gap ===========================
+package:stream_channel               _GuaranteeSink.add
+build/test/listener_0.dart 56:22     main.<fn>
+::endgroup::
+::group::❌ plain test (failed)
+type 'Null' is not a subtype of type 'String' in type cast
+package:err_app/api.dart 11:22    new User.fromJson
+package:err_app/api.dart 20:17    Api.user
+===== asynchronous gap ===========================
+package:stream_channel            _GuaranteeSink.add
+build/test/listener_0.dart 56:22  main.<fn>
+::endgroup::
+
+::error::0 tests passed, 3 failed.

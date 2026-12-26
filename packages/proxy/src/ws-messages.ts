@@ -132,7 +132,8 @@ export class WsConnection {
   breakpointFor(dir: Dir, m: Held): Rule | undefined {
     if (this.closing) return undefined;
     for (const b of this.breakpoints) {
-      if (!b[dir] || (b.text && (m.binary || !m.buf.includes(b.text)))) continue;
+      // `byAgent`: which message is held would tell an agent what is in it (CONTRACTS §27.4). No tool offers the text; none may.
+      if (!b[dir] || (b.text && (b.rule.byAgent || m.binary || !m.buf.includes(b.text)))) continue;
       if (this.px.ruleSpent(b.rule)) continue;
       return b.rule;
     }

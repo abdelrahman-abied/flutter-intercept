@@ -100,6 +100,19 @@ export function copyKey(dst: JsonRecord, dk: string, src: object, sk: string = d
   }
 }
 
+/** After an insert (`by` 1) or a removal (`by` -1) at `index` of `list`: the number texts go with their elements. */
+export function shiftNumberTexts(list: unknown[], index: number, by: 1 | -1): void {
+  const old = numberTextSeen ? numberTexts.get(list) : undefined;
+  if (!old) return;
+  const next = new Map<string, string>();
+  for (const [k, raw] of old) {
+    const i = Number(k);
+    if (i < index) next.set(k, raw);
+    else if (by > 0 || i > index) next.set(String(i + by), raw);
+  }
+  numberTexts.set(list, next);
+}
+
 /**
  * `JSON.stringify` (`'null'` for `undefined`) that writes a number as it was written in the JSON it came from, while
  * it is still that number (REVIEW-16 #15c).

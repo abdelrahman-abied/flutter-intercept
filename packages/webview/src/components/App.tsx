@@ -74,7 +74,7 @@ export function App({ host }: { host: Host }) {
   }, [filters, view, detailTab, selectedId, splitPct, drafts, editingRuleId, composer, dismissedWarnings, showWaterfall, hiddenIssues]);
 
   const all = shownExchanges(state); // live traffic, or an opened file's (CONTRACTS §26.7)
-  const shown = useMemo(() => filterExchanges(all, state.filters, state.contracts, state.bodies.found), [all, state.filters, state.contracts, state.bodies.found]);
+  const shown = useMemo(() => filterExchanges(all, state.filters, state.contracts, state.bodies.found, state.insight.apps), [all, state.filters, state.contracts, state.bodies.found, state.insight.apps]);
   const ctx = useMemo(() => ({ state, dispatch, post: host.post, shown }), [state, host, shown]);
   // CONTRACTS §20.3: the client certificates / learned hosts list, opened from the status line.
   const [certsOpen, setCertsOpen] = useState(false);

@@ -13,7 +13,8 @@
  * - bypass detection (CONTRACTS §14.7): main-isolate dart:io entries that never reached the proxy →
  *   `SessionWarning {kind:'bypass'}` once per host (≤ 10, then a summary). Logging in the main isolate costs app
  *   memory, so unless the app loaded package:http_profile it is on only for `BYPASS_WINDOW_MS` after each main
- *   isolate starts (launch, hot restart), then turned off again.
+ *   isolate starts (launch, hot restart), then turned off again;
+ * - which process the app is (CONTRACTS §27.2): `getVM`'s answer, asked anyway to find the isolates → `onApp`.
  * Everything degrades to nothing when a call fails or answers in an unexpected shape.
  */
 import type { Exchange } from '@flutter-intercept/proxy';
@@ -119,6 +120,8 @@ interface Tracked {
 
 export interface VmSessionCore {
   start(transport: VmTransport): Promise<void>;
+  /** Asks again which process the app is, e.g. after Dart-Code named another VM service. Never rejects. */
+  askApp(): Promise<void>;
   stop(): void;
   /** For tests / diagnostics. */
   readonly stats: { polls: number; imported: number; intervalMs: number };
@@ -151,6 +154,16 @@ export function nativeTrustText(client: string | undefined): string {
 export function nativeClientText(clients: string[]): string {
   const who = clients.length ? clients.slice(0, MAX_CLIENTS).map(safeName).join(', ') : 'a native HTTP client';
   return `Requests from ${who} bypass the proxy: shown read-only from the app's HTTP profile; rules don't apply to them.`.slice(0, 200);
+}
+
+/**
+ * CONTRACTS §27.2: `<os>:<pid>` from a `getVM` answer, the two values the generated entry posts with its traces and by the same rule
+ * as the proxy's `Exchange.app` (docs/spikes/app-identity.md). Undefined for anything else, e.g. a browser (no process id).
+ */
+export function appOf(vm: unknown): string | undefined {
+  const { operatingSystem: os, pid } = (vm && typeof vm === 'object' ? vm : {}) as { operatingSystem?: unknown; pid?: unknown };
+  if (typeof os !== 'string' || !/^[a-z]{1,20}$/.test(os)) return undefined;
+  return typeof pid === 'number' && Number.isInteger(pid) && pid >= 1 && pid <= 0x7fffffff ? `${os}:${pid}` : undefined;
 }
 
 /** Sentinel / unknown-isolate errors: the isolate is gone (exited, or replaced by a hot restart). */
@@ -192,6 +205,7 @@ export function createVmSessionCore(sessionId: string, deps: VmCoreDeps): VmSess
   let emptyPolls = 0;
   let failures = 0;
   let modeOff = false;
+  let app: string | undefined;
   const stats = { polls: 0, imported: 0, intervalMs: POLL_MS };
 
   // Names and errors in log lines are app-controlled: no newlines / control / bidi characters (REVIEW-5 #13).
@@ -221,6 +235,17 @@ export function createVmSessionCore(sessionId: string, deps: VmCoreDeps): VmSess
         },
       );
     });
+  }
+
+  /** CONTRACTS §27.2: told once, and again only when it changes. A hot restart keeps the process. */
+  function tellApp(next: string | undefined): void {
+    if (next === app) return;
+    app = next;
+    try {
+      deps.onApp?.(sessionId, next);
+    } catch {
+      /* a host callback must not break the watcher */
+    }
   }
 
   /** Native-client warning first, ≤ 10 isolate warnings, then one summary (REVIEW-5 #12). */
@@ -467,6 +492,7 @@ export function createVmSessionCore(sessionId: string, deps: VmCoreDeps): VmSess
     if (e.kind === 'closed') {
       log('VM service connection closed');
       halt();
+      tellApp(undefined); // it isn't opened again
       return;
     }
     if (e.kind === 'isolate-exit') {
@@ -680,6 +706,7 @@ export function createVmSessionCore(sessionId: string, deps: VmCoreDeps): VmSess
       offEvents = t.onEvent(onEvent);
       try {
         const vm = (await call('getVM')) as { isolates?: { id?: unknown; name?: unknown; isSystemIsolate?: unknown }[] } | undefined;
+        if (!stopped) tellApp(appOf(vm));
         const list = (Array.isArray(vm?.isolates) ? vm!.isolates : []).filter((i) => typeof i?.id === 'string' && i.isSystemIsolate !== true).slice(0, MAX_ISOLATES);
         const mainAt = list.length === 1 ? 0 : list.findIndex((i) => i.name === 'main');
         for (const [n, i] of list.entries()) {
@@ -690,6 +717,14 @@ export function createVmSessionCore(sessionId: string, deps: VmCoreDeps): VmSess
         log(`getVM failed: ${String((e as Error)?.message ?? e).slice(0, 200)}`);
       }
       reschedule();
+    },
+    async askApp(): Promise<void> {
+      try {
+        const next = appOf(await call('getVM'));
+        if (next && !stopped) tellApp(next);
+      } catch {
+        // what is known stays
+      }
     },
     stop(): void {
       if (stopped) return;
@@ -706,6 +741,7 @@ export function createVmSessionCore(sessionId: string, deps: VmCoreDeps): VmSess
         iso.logging = 'off';
       }
       halt();
+      tellApp(undefined);
       deps.setWarnings(sessionId, []);
     },
   };

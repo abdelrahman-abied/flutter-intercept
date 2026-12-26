@@ -11,6 +11,7 @@ import type { Shaping } from './shaper';
 import type { Body, Exchange, Frame } from './types';
 import type { Flow, Live } from './flow-types';
 import { isEventStream } from './proxy-util';
+import { frameHttp2Body } from './request-body';
 import { rewriteSets, validRewriteStatus } from './rewrite-flow';
 import { CERT_REFUSAL_MARKER } from './client-certs';
 import { alertOfTags, NGINX_NO_CERT_TEXT } from './learned';
@@ -23,6 +24,7 @@ export class HttpTaps {
 
   /** Record from the passive taps: request body, response completion (except finished h1/h2 hooks). */
   wireTap(req: OngoingRequest, flow: Flow): void {
+    frameHttp2Body(req);
     const tap = getTap(req.id);
     if (flow.route === 'plain') this.px.book.track(this.px.book.newExchange(req, flow), flow);
     if (!tap) return;

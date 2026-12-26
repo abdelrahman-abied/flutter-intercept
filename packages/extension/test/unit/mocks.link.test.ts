@@ -171,6 +171,10 @@ describe('part 3: environment by name, stores[].auth and stores[].dynamic', () =
     expect(isBrunoLinkFile('bruno.json')).toBe(true);
     expect(isBrunoLinkFile('api\\shop\\Bruno.JSON')).toBe(true);
     expect(isBrunoLinkFile('api/shop/my-bruno.json')).toBe(false);
+    // §27.7: Bruno's YAML format
+    expect(isBrunoLinkFile('api/shop/opencollection.yml')).toBe(true);
+    expect(isBrunoLinkFile('api/shop/my-opencollection.yml')).toBe(false);
+    expect(isBrunoLinkFile('api/shop/opencollection.yaml')).toBe(false);
     const { links, problems } = parseCollectionLinks(
       {
         collections: [

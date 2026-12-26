@@ -19,41 +19,25 @@
  * (`get|post|put|patch|delete|options|head|connect|trace { url, body, auth }`, `http { method, url }`), `params:path`,
  * `params:query`, `headers`, `body:json|text|xml|form-urlencoded` and `example`. Scripts, tests, docs, `auth:*`
  * blocks (credentials), `vars:secret` and `.env` files are never read; of an `auth` block only `mode` is.
+ *
+ * Bruno's other format, YAML files next to an `opencollection.yml` (§27.7), is read by `openCollection.ts`; going
+ * through the files of a folder (`parseBruno`) is the same for both.
  */
-import { mergeCollectionVars } from './environment';
+import { brunoLimits, emptyBruno, finishBruno, newDir, REQUEST_METHOD, seqOf, type FolderReader, type ParsedRequest } from './brunoTree';
+import { ocFolder } from './openCollection';
 import { addProblem, quoteFileText } from './ref';
 import { COLLECTION_LIMITS } from './types';
-import {
-  expandValues,
-  MAX_ENVIRONMENTS,
-  normaliseTemplate,
-  parseSourceRequests,
-  type SourceBody,
-  type SourceExample,
-  type SourceHeader,
-  type SourceOptions,
-  type SourceParsed,
-  type SourceRequest,
-} from './viaPostman';
+import { normaliseTemplate, type SourceBody, type SourceExample, type SourceHeader, type SourceOptions, type SourceParsed } from './viaPostman';
 
-/** What the host's folder walk must enforce (CONTRACTS §24.4); the parser checks them again. */
-export const brunoLimits = {
-  /** Files read from one collection folder (every kind, `.bru` and `bruno.json`). */
-  files: 2000,
-  /** Folder depth below the folder holding `bruno.json`. */
-  depth: 32,
-  /** Total bytes of the files read. */
-  totalBytes: 20 * 1024 * 1024,
-} as const;
+export { brunoLimits } from './brunoTree';
 
 export interface BrunoFile {
-  /** Path as the host found it (`/` or `\` separated); the folder holding `bruno.json` is the collection root. */
+  /** Path as the host found it (`/` or `\` separated); the folder holding `bruno.json` / `opencollection.yml` is the root. */
   path: string;
   text: string;
 }
 
 const METHOD_BLOCKS = new Set(['get', 'post', 'put', 'delete', 'patch', 'options', 'head', 'connect', 'trace']);
-const METHOD = /^[A-Za-z][A-Za-z0-9_-]{0,19}$/;
 const HEADER = /^([A-Za-z][\w:.-]*)[ \t]*([{[])[ \t]*$/;
 const STRUCT_KEY = /^([A-Za-z~][\w-]*(?::[A-Za-z][\w-]*)*)[ \t]*:[ \t]?(.*)$/;
 const MAX_ENTRIES = 1000;
@@ -248,23 +232,10 @@ function dictValue(entries: Entry[], key: string): string | undefined {
 
 // ------------------------------------------------------------------ request files
 
-interface ParsedRequest {
-  name: string;
-  seq: number;
-  req?: SourceRequest;
-  /** gRPC / WebSocket: not HTTP. */
-  other?: true;
-}
-
 function authMode(mode: string | undefined): 'none' | 'declared' | 'inherit' | undefined {
   if (mode === undefined || mode === '') return undefined;
   if (mode === 'inherit') return 'inherit';
   return mode === 'none' ? 'none' : 'declared';
-}
-
-function seqOf(v: string | undefined): number {
-  const n = v === undefined ? NaN : Number(v);
-  return Number.isFinite(n) ? n : Number.POSITIVE_INFINITY;
 }
 
 function formEntries(entries: Entry[]): { key: string; value: string }[] {
@@ -328,7 +299,8 @@ function readExample(r: Reader, block: Block, index: number): SourceExample {
   return example;
 }
 
-function readRequest(r: Reader, fileName: string, problems: string[]): ParsedRequest | undefined {
+/** Undefined when it can't be used; `other` counts the gRPC / WebSocket ones. */
+function readRequest(r: Reader, fileName: string, problems: string[], other: { count: number }): ParsedRequest | undefined {
   const blocks = topBlocks(r);
   const byName = (n: string): Block | undefined => blocks.find((b) => b.name === n);
   const meta = byName('meta');
@@ -338,13 +310,13 @@ function readRequest(r: Reader, fileName: string, problems: string[]): ParsedReq
 
   const methodBlock = blocks.find((b) => METHOD_BLOCKS.has(b.name) || b.name === 'http');
   if (!methodBlock) {
-    if (byName('grpc') || byName('ws')) return { name, seq, other: true };
-    addProblem(problems, `${r.label}: no HTTP method block (skipped)`);
+    if (byName('grpc') || byName('ws')) other.count++;
+    else addProblem(problems, `${r.label}: no HTTP method block (skipped)`);
     return undefined;
   }
   const http = readDict(r, methodBlock.start + 1, methodBlock.end);
   const rawMethod = methodBlock.name === 'http' ? (dictValue(http, 'method')?.trim() ?? '') : methodBlock.name;
-  if (!METHOD.test(rawMethod)) {
+  if (!REQUEST_METHOD.test(rawMethod)) {
     addProblem(problems, `${r.label}: invalid method (skipped)`);
     return undefined;
   }
@@ -379,10 +351,11 @@ function readRequest(r: Reader, fileName: string, problems: string[]): ParsedReq
     examples.push(readExample(r, b, i));
   }
 
-  const mode = authMode(dictValue(http, 'auth')?.trim());
   return {
     name,
     seq,
+    // `inherit` (or no auth line) is settled later: folder.bru, then collection.bru
+    auth: authMode(dictValue(http, 'auth')?.trim()),
     req: {
       name,
       method,
@@ -391,8 +364,6 @@ function readRequest(r: Reader, fileName: string, problems: string[]): ParsedReq
       folder: [],
       examples,
       ...(body ? { body } : {}),
-      // `inherit` (or no auth line) is settled by the caller: folder.bru, then collection.bru
-      ...(mode === 'none' || mode === 'declared' ? { auth: mode } : {}),
     },
   };
 }
@@ -427,32 +398,58 @@ function readEnvFile(r: Reader): Map<string, string> {
 
 // ------------------------------------------------------------------ the collection
 
-interface DirNode {
-  /** Folder name (folder.bru `meta.name`, else the directory name). */
-  name: string;
-  seq: number;
-  auth?: 'none' | 'declared' | 'inherit';
-  dirs: Map<string, DirNode>;
-  requests: { seq: number; file: string; parsed: ParsedRequest }[];
-}
-
-function newDir(name: string): DirNode {
-  return { name, seq: Number.POSITIVE_INFINITY, dirs: new Map(), requests: [] };
-}
-
 function reader(text: string, label: string, problems: string[]): Reader {
   const src = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
   return { lines: src.split(/\r?\n/), label, problems };
 }
 
-function empty(name: string, problems: string[], environments: string[] = []): SourceParsed {
-  return { format: 'bruno', name, endpoints: [], variables: [], problems, environments };
+/** The files of a `.bru` collection. */
+function bruFolder(problems: string[]): FolderReader {
+  const environments = new Map<string, Map<string, string>>();
+  const vars = new Map<string, string>();
+  const other = { count: 0 };
+  return {
+    ext: '.bru',
+    collectionFile: 'collection.bru',
+    folderFile: 'folder.bru',
+    root(text, top) {
+      try {
+        const cfg: unknown = JSON.parse(text);
+        if (cfg && typeof cfg === 'object' && !Array.isArray(cfg)) {
+          const n = Object.getOwnPropertyDescriptor(cfg, 'name')?.value;
+          if (typeof n === 'string' && n.trim() !== '') top.name = n.trim();
+          return { ignore: Object.getOwnPropertyDescriptor(cfg, 'ignore')?.value };
+        }
+      } catch {
+        addProblem(problems, 'bruno.json is not valid JSON (folder name used)');
+      }
+      return { ignore: undefined };
+    },
+    collection(text, label, top) {
+      const c = readFolderFile(reader(text, label, problems));
+      top.auth = c.auth;
+      for (const e of c.vars) if (e.enabled && e.key && !vars.has(e.key) && e.value.length <= COLLECTION_LIMITS.urlChars) vars.set(e.key, e.value);
+    },
+    folder(text, label, dir) {
+      const f = readFolderFile(reader(text, label, problems));
+      if (f.name) dir.name = f.name;
+      dir.seq = f.seq;
+      dir.auth = f.auth;
+    },
+    environment: (text, label, name) => void environments.set(name, readEnvFile(reader(text, label, problems))),
+    request: (text, label, fileName) => readRequest(reader(text, label, problems), fileName, problems, other),
+    tree(top) {
+      if (other.count > 0) addProblem(problems, `${other.count} gRPC or WebSocket requests skipped (HTTP only)`);
+      return { top, vars, environments: [...environments.keys()], environment: (name) => environments.get(name) };
+    },
+  };
 }
 
 /**
- * CONTRACTS §24.4: a Bruno collection from the files the host read. The folder holding `bruno.json` (the shallowest
- * one) is the root; files outside it, in ignored or hidden folders, and anything but `.bru` / `bruno.json` are not
- * read. `format: 'bruno'`. Never throws.
+ * CONTRACTS §24.4, §27.7: a Bruno collection from the files the host read. The folder holding `bruno.json` or
+ * `opencollection.yml` (the shallowest one; the second when both are there, as in Bruno) is the root and says which files
+ * are read, `.bru` or `.yml`; files outside it, in ignored or hidden folders, and every other kind are not read.
+ * `format: 'bruno'`. Never throws.
  */
 export function parseBruno(files: readonly BrunoFile[], opts: SourceOptions = {}): SourceParsed {
   const problems: string[] = [];
@@ -460,14 +457,16 @@ export function parseBruno(files: readonly BrunoFile[], opts: SourceOptions = {}
     return parse(files, opts, problems);
   } catch {
     addProblem(problems, 'Bruno collection could not be read');
-    return empty('Bruno', problems);
+    return emptyBruno('Bruno', problems);
   }
 }
+
+const ROOT_FILE = /(^|\/)(?:bruno\.json|opencollection\.yml)$/;
 
 function parse(files: readonly BrunoFile[], opts: SourceOptions, problems: string[]): SourceParsed {
   if (!Array.isArray(files)) {
     addProblem(problems, 'Bruno collection: no files');
-    return empty('Bruno', problems);
+    return emptyBruno('Bruno', problems);
   }
   let list = files.filter((f): f is BrunoFile => !!f && typeof f.path === 'string' && typeof f.text === 'string');
   if (list.length > brunoLimits.files) {
@@ -476,43 +475,30 @@ function parse(files: readonly BrunoFile[], opts: SourceOptions, problems: strin
   }
   const norm = list.map((f) => ({ path: f.path.replace(/\\/g, '/').replace(/^(\.\/)+/, ''), text: f.text }));
 
-  // root = the folder of the shallowest bruno.json
   let rootFile: { path: string; text: string } | undefined;
+  const depthOf = (p: string): number => p.split('/').length;
   for (const f of norm) {
-    if (!/(^|\/)bruno\.json$/.test(f.path)) continue;
-    if (!rootFile || f.path.split('/').length < rootFile.path.split('/').length) rootFile = f;
+    if (!ROOT_FILE.test(f.path)) continue;
+    const by = rootFile ? depthOf(f.path) - depthOf(rootFile.path) : -1;
+    if (by < 0 || (by === 0 && f.path.endsWith('.yml') && !rootFile!.path.endsWith('.yml'))) rootFile = f;
   }
   if (!rootFile) {
-    addProblem(problems, 'Bruno collection: no bruno.json');
-    return empty('Bruno', problems);
+    addProblem(problems, 'Bruno collection: no bruno.json or opencollection.yml');
+    return emptyBruno('Bruno', problems);
   }
-  const root = rootFile.path.slice(0, rootFile.path.length - 'bruno.json'.length);
-  let name = root.replace(/\/$/, '').split('/').pop() || 'Bruno';
+  const root = rootFile.path.replace(ROOT_FILE, '$1');
+  const from = rootFile.path.endsWith('.yml') ? ocFolder(problems) : bruFolder(problems);
+  const top = newDir(root.replace(/\/$/, '').split('/').pop() || 'Bruno');
+  const settings = from.root(rootFile.text, top);
   const ignore = new Set<string>(['node_modules', '.git']);
-  try {
-    const cfg: unknown = JSON.parse(rootFile.text);
-    if (cfg && typeof cfg === 'object' && !Array.isArray(cfg)) {
-      const n = Object.getOwnPropertyDescriptor(cfg, 'name')?.value;
-      if (typeof n === 'string' && n.trim() !== '') name = n.trim();
-      const ig = Object.getOwnPropertyDescriptor(cfg, 'ignore')?.value;
-      if (Array.isArray(ig)) for (const s of ig.slice(0, 100)) if (typeof s === 'string' && s) ignore.add(s.replace(/\/+$/, ''));
-    }
-  } catch {
-    addProblem(problems, 'bruno.json is not valid JSON (folder name used)');
-  }
+  if (Array.isArray(settings.ignore)) for (const s of settings.ignore.slice(0, 100)) if (typeof s === 'string' && s) ignore.add(s.replace(/\/+$/, ''));
 
-  const top = newDir(name);
-  const envFiles = new Map<string, Map<string, string>>();
-  let collectionVars: Entry[] = [];
-  let collectionAuth: 'none' | 'declared' | 'inherit' | undefined;
   let total = 0;
-  let other = 0;
   let deepWarned = false;
-
-  for (const f of norm) {
+  for (const f of settings.whole ? [] : norm) {
     if (!f.path.startsWith(root) || f === rootFile) continue;
     const rel = f.path.slice(root.length);
-    if (!rel.toLowerCase().endsWith('.bru')) continue; // .env, scripts, anything else: never read
+    if (!rel.toLowerCase().endsWith(from.ext)) continue; // .env, scripts, anything else: never read
     const segs = rel.split('/');
     if (segs.some((s) => s === '' || s === '.' || s === '..' || s.startsWith('.') || ignore.has(s))) continue;
     if (segs.length - 1 > brunoLimits.depth) {
@@ -526,17 +512,14 @@ function parse(files: readonly BrunoFile[], opts: SourceOptions, problems: strin
       break;
     }
     const label = quoteFileText(rel);
-    const r = reader(f.text, label, problems);
     const fileName = segs[segs.length - 1];
 
     if (segs.length === 2 && segs[0] === 'environments') {
-      envFiles.set(fileName.replace(/\.bru$/i, ''), readEnvFile(r));
+      from.environment(f.text, label, fileName.slice(0, -from.ext.length));
       continue;
     }
-    if (segs.length === 1 && fileName === 'collection.bru') {
-      const c = readFolderFile(r);
-      collectionVars = c.vars;
-      collectionAuth = c.auth;
+    if (segs.length === 1 && fileName === from.collectionFile) {
+      from.collection(f.text, label, top);
       continue;
     }
     // the folder node of this file
@@ -549,69 +532,12 @@ function parse(files: readonly BrunoFile[], opts: SourceOptions, problems: strin
       }
       node = next;
     }
-    if (fileName === 'folder.bru') {
-      const ff = readFolderFile(r);
-      if (ff.name) node.name = ff.name;
-      node.seq = ff.seq;
-      node.auth = ff.auth;
+    if (fileName === from.folderFile) {
+      if (node !== top) from.folder(f.text, label, node); // Bruno reads none next to the root file
       continue;
     }
-    const parsed = readRequest(r, fileName, problems);
-    if (!parsed) continue;
-    if (parsed.other) {
-      other++;
-      continue;
-    }
-    node.requests.push({ seq: parsed.seq, file: fileName, parsed });
+    const parsed = from.request(f.text, label, fileName);
+    if (parsed) node.requests.push({ seq: parsed.seq, file: fileName, parsed });
   }
-  if (other > 0) addProblem(problems, `${other} gRPC or WebSocket requests skipped (HTTP only)`);
-
-  // requests in Bruno's order: by seq inside each folder (folders by their folder.bru seq), then by name
-  const requests: SourceRequest[] = [];
-  let truncated = false;
-  const walk = (node: DirNode, folder: string[], inherited: 'none' | 'declared' | undefined): void => {
-    type Item = { seq: number; key: string; run: () => void };
-    const items: Item[] = [];
-    for (const rq of node.requests) {
-      items.push({
-        seq: rq.seq,
-        key: rq.file,
-        run: () => {
-          if (requests.length > COLLECTION_LIMITS.endpoints) {
-            truncated = true;
-            return;
-          }
-          const req = rq.parsed.req!;
-          const auth = req.auth ?? inherited;
-          requests.push({ ...req, folder, ...(auth ? { auth } : {}) });
-        },
-      });
-    }
-    for (const [dirName, d] of node.dirs) {
-      const auth = d.auth === 'inherit' || d.auth === undefined ? inherited : d.auth;
-      items.push({ seq: d.seq, key: dirName, run: () => walk(d, [...folder, d.name], auth) });
-    }
-    items.sort((a, b) => (a.seq === b.seq ? (a.key < b.key ? -1 : a.key > b.key ? 1 : 0) : a.seq < b.seq ? -1 : 1));
-    for (const it of items) it.run();
-  };
-  walk(top, [], collectionAuth === 'inherit' ? undefined : collectionAuth);
-
-  // variables: link → environments/<name>.bru → collection.bru `vars:pre-request` (§21.6); values may use others
-  const environments = [...envFiles.keys()].slice(0, MAX_ENVIRONMENTS).map((n) => n.slice(0, 100));
-  let chosen: Map<string, string> | undefined;
-  if (opts.environment !== undefined) {
-    chosen = envFiles.get(opts.environment);
-    if (!chosen) addProblem(problems, `Environment "${quoteFileText(opts.environment)}" is not in the collection`);
-  }
-  const raw = new Map<string, string>();
-  for (const e of collectionVars) if (e.enabled && e.key && !raw.has(e.key) && e.value.length <= COLLECTION_LIMITS.urlChars) raw.set(e.key, e.value);
-  for (const [k, v] of chosen ?? []) raw.set(k, v);
-  const expanded = expandValues(raw, false);
-  const env = new Map<string, string>();
-  const coll = new Map<string, string>();
-  for (const [k, v] of expanded) (chosen?.has(k) ? env : coll).set(k, v);
-  const vars = mergeCollectionVars(opts.variables ?? {}, env, coll);
-
-  const parsed = parseSourceRequests('bruno', name, requests, vars, problems, truncated);
-  return { ...parsed, environments, envValues: env };
+  return finishBruno(from.tree(top), opts, problems);
 }

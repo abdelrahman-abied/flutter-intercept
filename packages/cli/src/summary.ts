@@ -4,7 +4,8 @@ import type { AssertionResult } from './assertions';
 
 export const MAX_ROUTE_ROWS = 40;
 
-function routeKey(e: Exchange, view: (url: string) => string): string {
+/** `GET https://api.example.com/users/1`: without the query. */
+export function routeOf(e: Exchange, view: (url: string) => string = (u) => u): string {
   let shown = view(e.url);
   try {
     const u = new URL(shown);
@@ -41,7 +42,7 @@ export function trafficTable(exchanges: Exchange[], opts: { maxRows?: number; ur
   if (!exchanges.length) return 'No requests went through the proxy.';
   const groups = new Map<string, { n: number; outcomes: Map<string, number>; maxMs?: number }>();
   for (const e of [...exchanges].sort((a, b) => a.startedAt - b.startedAt)) {
-    const k = routeKey(e, view);
+    const k = routeOf(e, view);
     const g = groups.get(k) ?? { n: 0, outcomes: new Map<string, number>() };
     g.n++;
     const o = outcome(e);

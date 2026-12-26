@@ -1,3 +1,4 @@
+import { flushHead } from './proxy-util';
 import type * as http from 'http';
 
 /*
@@ -196,7 +197,7 @@ export class ResponseShaper {
     try {
       // Status line + headers go out with the first body byte; flush them if nothing was written yet
       // (and the body isn't empty), so the app sees a response that breaks off.
-      if (this.delivered === 0 && this.total > 0) this.res.flushHeaders();
+      if (this.delivered === 0 && this.total > 0) flushHead(this.res as http.ServerResponse);
       this.shaping.onTruncated?.(this.delivered);
     } finally {
       // FIN after what was written, not RST: the bytes before the cut reach the app.

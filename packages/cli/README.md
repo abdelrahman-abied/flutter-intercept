@@ -1,8 +1,8 @@
 # flutter-intercept (headless / CI)
 
 Runs your Flutter integration tests through the Flutter Intercept proxy without VS Code. It applies the
-shared rules from your repository, can replay a recording or simulate a slow network, and checks the traffic
-against expectations. Like the extension, it changes no app code: a generated entry point routes the app's
+shared rules from your repository, can replay a recording or simulate a slow network, checks the traffic
+against expectations, and names the request behind an error of the app. Like the extension, it changes no app code: a generated entry point routes the app's
 `dart:io` traffic (Dio, package:http, `HttpClient`) and its grpc-dart gRPC calls through a proxy on 127.0.0.1.
 
 Use it as a [GitHub Action](#github-action), or build it from this repository and run the bundle with Node 18
@@ -50,7 +50,7 @@ node packages/cli/dist/cli.js test -d macos --network-profile slow-3g -- --flavo
 | `--approve-shared-rules` | Also apply rules that need approval in the editor. |
 | `--replay <id\|file>` | Answer requests from a recording (an id in `.dart_tool/flutter_intercept/recordings`, or a path). |
 | `--replay-fallback passthrough\|fail` | What unmatched requests do while replaying (default `passthrough`). |
-| `--collection <file>` | Mock from a Postman, OpenAPI 3, Swagger 2.0, Insomnia or Bruno (`bruno.json`) collection (repeatable). Collections linked in the shared rules file apply too, unless `--no-rules`. |
+| `--collection <file>` | Mock from a Postman, OpenAPI 3, Swagger 2.0, Insomnia or Bruno (`bruno.json` or `opencollection.yml`) collection (repeatable). Collections linked in the shared rules file apply too, unless `--no-rules`. |
 | `--collection-env <file\|name>` / `--collection-var name=value` | URL variables for collections (a Postman environment file, or an environment name for Insomnia / Bruno; single values, repeatable). |
 | `--collection-unmatched passthrough\|fail` | Requests to a collection's host that match none of its requests: sent on (default) or failed. |
 | `--collection-snapshot <name\|file>` | Start the data the collections remember from a snapshot: a name from `.vscode/flutter-intercept/snapshots/<collection>/<name>.json`, or a snapshot file. |
@@ -64,8 +64,9 @@ node packages/cli/dist/cli.js test -d macos --network-profile slow-3g -- --flavo
 | `--har <file>` | Write a HAR of the run. Secrets are redacted unless you pass `--no-redact`. |
 | `--record <name\|file>` | Save the run as a recording: a name goes to the project's recordings, a `.json` path is written there. |
 | `--assert <file>` | Check expectations (below). Any failure makes the exit code 1. |
-| `--junit <file>` | Write the assertion results as JUnit XML. |
-| `--no-redact` | Keep secrets in the HAR and in assertion messages. |
+| `--app-errors report\|fail\|off` | List the app's uncaught errors, each with the request that likely caused it ([below](#app-errors)). `report` is the default; `fail` also makes the exit code 1. |
+| `--junit <file>` | Write the assertion results and the app's errors as JUnit XML. Needs `--assert` with `run` or `--app-errors off`. |
+| `--no-redact` | Keep secrets in the HAR, in assertion messages and in app errors. |
 | `--grpc-decrypt-host <glob>` | Decrypt gRPC over TLS to this host (repeatable). Only for apps that trust the Flutter Intercept CA in debug builds; other TLS gRPC is listed as an undecrypted tunnel. |
 | `--no-grpc` | Let the app's gRPC calls connect directly (not intercepted). Can't be combined with `--grpc-decrypt-host` or `--trust-simulator`. |
 | `--trust-simulator` | iOS simulator only: the simulator trusts this run's CA, so TLS gRPC with default credentials is decrypted (every host, except passthrough hosts and hosts the app pins). Only that certificate is added, and only it is removed when the run ends, or by the next run after a crash. Ignored, with a log line, on other devices. |
@@ -73,10 +74,11 @@ node packages/cli/dist/cli.js test -d macos --network-profile slow-3g -- --flavo
 
 **How each device reaches the proxy:** Android emulators (`emulator-*`) use `10.0.2.2`. Physical Android devices
 get an `adb reverse`, which is removed afterwards. macOS and iOS simulators use `localhost`. Physical iPhones use a
-token-protected listener on the Mac's LAN address ([below](#physical-iphones)).
+token-protected listener on the Mac's LAN address ([below](#physical-iphones)). `-d flutter-tester` runs the tests in
+Flutter's own headless device on this machine (no emulator, no window), for apps whose tests need no native plugin.
 
-**Exit code:** flutter's exit code when flutter fails. Otherwise 1 when an assertion failed, else 0. A usage or
-setup error exits with 2 before anything runs. An interrupted `test` exits with 130 (Ctrl-C) or 143 (SIGTERM).
+**Exit code:** flutter's exit code when flutter fails. Otherwise 1 when an assertion failed, or when the app had an
+uncaught error and `--app-errors fail` is set, else 0. A usage or setup error exits with 2 before anything runs. An interrupted `test` exits with 130 (Ctrl-C) or 143 (SIGTERM).
 
 ## Shared rules
 
@@ -138,11 +140,60 @@ type}` on every matched response), `maxDurationMs` and `grpcStatus` (gRPC calls:
 in `/<package.Service>/<Method>`. The check runs after flutter exits, against everything
 recorded during the run. The file is validated first, so a typo fails before the build starts.
 
+## App errors
+
+`test` reads what `flutter test` prints and lists each uncaught error of the app once, with the request that likely
+caused it. Flutter's own output is passed on unchanged while the tests run.
+
+```sh
+node packages/cli/dist/cli.js test -d emulator-5554 --app-errors fail --junit build/traffic-junit.xml
+```
+
+```
+APP ERRORS (2)
+1. type 'Null' is not a subtype of type 'String' in type cast (2 times)
+   at new User.fromJson (package:shop/api.dart:11:22), uncaught
+   likely cause: GET https://api.example.com/users/1 → 200 (screen /profile): name is null, the app expects String
+2. FormatException: Unexpected character (at character 1)
+   at Api.orders (package:shop/api.dart:30:5), uncaught
+   likely cause: GET https://api.example.com/orders → 502: the error quotes this response
+```
+
+A request is only named when something in it explains the error: the value the error is about, a text or a status it
+quotes, or the same function. `possibly related` means that there is less evidence. An error without any says so.
+
+What counts as an app error:
+
+- an error that Flutter caught while it built, laid out or painted a widget or handled a gesture;
+- an uncaught error thrown by the app's code, also when the test was waiting for that code (`await api.user(1)`).
+
+What doesn't: a failed `expect`, a test that took too long, and an error that the test's own code threw (`tap` on a widget
+that isn't there). Those are failed tests, and Flutter's result says so already. An error that the test expects
+(`tester.takeException()`, `throwsA`) isn't printed and isn't listed. If a test has two errors and takes one, Flutter
+prints both, and both are listed.
+
+`--app-errors fail` matters for tests that pass although the app had an error: flutter's exit code is 0 then, and the
+CLI's is 1. In the JUnit report the errors are a suite of their own, `App errors`: failures with `fail`, passed test
+cases that say in `system-out` what happened with `report`.
+
+Messages are redacted like the HAR, and the part of a response that an error quotes is left out, unless you pass
+`--no-redact`. Flutter's own output is never redacted.
+
+- `testWidgets` prints an error when the test ends, not when it happens. An error in a test that runs for minutes after
+  it may be too late to be linked.
+- Only `test` lists app errors. `run` prints a flutter command that you start yourself, so it never sees the output.
+- In a terminal flutter prints as ever, colors and progress line included: the errors come from a second reporter, added to the
+  command as `--file-reporter json:<file>`. The file is in the run's temporary folder, readable by you only and deleted with it.
+- That needs Flutter 3.10 or later, found on `PATH`, in `FLUTTER_ROOT` or with `--flutter`, and no file reporter of your own
+  (after `--` or in `dart_test.yaml`). Otherwise the command line says that app errors were not read. With
+  `--app-errors report` or `fail` it then reads what flutter prints, which is one line per test without colors, as in CI.
+
 ## GitHub Action
 
 The repository root is a composite action. It builds the CLI from the action's own checkout (only the locked
 dependencies are installed, nothing else comes from npm), runs `flutter-intercept test`, uploads the HAR (redacted) and the JUnit report with
-`actions/upload-artifact`, and fails the step when flutter fails or an expectation fails. The runner needs Node.js 18 or later on `PATH` (GitHub-hosted runners have it) and Flutter.
+`actions/upload-artifact`, lists the app's errors in the job summary, and fails the step when flutter fails or an
+expectation fails (with `app-errors: fail` also when the app had an uncaught error). The runner needs Node.js 18 or later on `PATH` (GitHub-hosted runners have it) and Flutter.
 
 ```yaml
 name: integration
@@ -158,7 +209,7 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
-      - uses: abdelrahman-abied/flutter-intercept@v0.10.0
+      - uses: abdelrahman-abied/flutter-intercept@v0.19.0
         with:
           device: macos
           har: build/traffic.har
@@ -187,11 +238,12 @@ jobs:
           echo no | "$sdk/avdmanager" create avd --name ci --package "$image"
           nohup "$ANDROID_HOME/emulator/emulator" -avd ci -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect > /dev/null 2>&1 &
           "$ANDROID_HOME/platform-tools/adb" wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done'
-      - uses: abdelrahman-abied/flutter-intercept@v0.10.0
+      - uses: abdelrahman-abied/flutter-intercept@v0.19.0
         with:
           device: emulator-5554
           targets: integration_test/app_test.dart
           network-profile: fast-3g
+          app-errors: fail
           har: build/traffic.har
           assert: ci/expect.json
           junit: build/traffic-junit.xml
@@ -221,7 +273,7 @@ jobs:
           channel: stable
       - name: Build flutter-intercept
         run: |
-          git clone --depth 1 --branch v0.10.0 https://github.com/abdelrahman-abied/flutter-intercept "$RUNNER_TEMP/fi"
+          git clone --depth 1 --branch v0.19.0 https://github.com/abdelrahman-abied/flutter-intercept "$RUNNER_TEMP/fi"
           cd "$RUNNER_TEMP/fi"
           npm ci --no-audit --no-fund --ignore-scripts
           npm run build --workspace packages/proxy
@@ -243,7 +295,7 @@ jobs:
 | `working-directory` | Flutter project root (default `.`). The other paths are relative to it. |
 | `device` | Flutter device id. Empty: the only connected device. |
 | `targets` | Test files or directories, one per line or space-separated (default `integration_test/`). |
-| `har`, `junit` | Output paths; uploaded. The HAR is redacted. `junit` needs `assert`. Plain paths only: `* ? [ ] { } !` are refused (upload-artifact would read them as patterns). |
+| `har`, `junit` | Output paths; uploaded. The HAR is redacted. `junit` needs `assert` when `app-errors` is `off`. Plain paths only: `* ? [ ] { } !` are refused (upload-artifact would read them as patterns). |
 | `record` | A `.json` path, or a name saved in the project's recordings. **The recording contains live credentials** (tokens, cookies, login bodies, API keys the app sends): replay needs the real values, so it is not redacted, and it stays on the runner. |
 | `upload-recording` | `true` uploads a **redacted copy** (`<record>.redacted.json`) next to the HAR, never the recording itself, and logs a warning. Replaying the redacted copy misses requests whose bodies held secrets (their hashes differ). Default `false`. |
 | `assert` | Expectations file. A failed expectation fails the step (exit code 1). |
@@ -253,6 +305,7 @@ jobs:
 | `grpc-decrypt-hosts` | Hosts or globs whose gRPC over TLS is decrypted, one per line or space-separated (`--grpc-decrypt-host`). Only for apps that trust the Flutter Intercept CA in debug builds. |
 | `rules` | Shared rules file; empty = `.vscode/flutter-intercept.json` when present; `none` = no rules. |
 | `approve-shared-rules` | `true` applies rules that need approval in the editor. Only in pipelines you control. |
+| `app-errors` | `report` (default) lists the app's uncaught errors and their requests in the log, the job summary and the JUnit report; `fail` also fails the step; `off` doesn't read them (`--app-errors`). |
 | `flutter-args` | Extra `flutter test` arguments, one per line or space-separated (no shell quoting). |
 | `artifact-name` | Artifact name (default `flutter-intercept`). Make it unique per job, for example per matrix entry. |
 | `upload-artifacts` | `false` skips the upload. |

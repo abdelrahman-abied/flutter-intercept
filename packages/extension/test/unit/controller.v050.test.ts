@@ -129,15 +129,15 @@ describe('read-only and streaming exchanges', () => {
     expect(host.sent).toHaveLength(1);
   });
 
-  it('a WebSocket exchange only gets block and breakpoint rules; no field mutations on WS / SSE', async () => {
+  it('a WebSocket exchange gets its own kind of mock (controller.v0190.test.ts), block and breakpoint rules; no field mutations on WS / SSE', async () => {
     const { host, c, replies, reply } = setup();
     host.push(ex('w1', { kind: 'websocket', url: 'wss://rt.example.com/socket', status: 101, responseBody: undefined, frames: [] }));
     host.push(ex('s1', { kind: 'sse', url: 'https://api.example.com/events' }));
-    await c.handle({ type: 'createRuleFromExchange', id: 'w1', action: 'mock' }, reply);
+    await c.handle({ type: 'createRuleFromExchange', id: 'w1', action: 'grpcMock' }, reply);
     await c.handle({ type: 'mutateField', id: 'w1', path: '$.a', op: 'null' }, reply);
     await c.handle({ type: 'mutateField', id: 's1', path: '$.a', op: 'null' }, reply);
     expect(errors(replies)).toHaveLength(3);
-    expect(errors(replies)[0]).toMatch(/WebSocket connections can only be blocked/);
+    expect(errors(replies)[0]).toMatch(/isn't a gRPC call/);
     expect(errors(replies)[2]).toMatch(/server-sent event stream/);
     await c.handle({ type: 'createRuleFromExchange', id: 'w1', action: 'block' }, reply);
     expect(host.rules.map((r) => [r.match.url, r.action.kind])).toEqual([['wss://rt.example.com/socket*', 'block']]);

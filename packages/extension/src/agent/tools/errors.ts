@@ -1,5 +1,5 @@
 /**
- * Agent tool: the app's errors (CONTRACTS §26.12). Read-only: agents can't clear them, and the resilience check isn't offered.
+ * Agent tool: the app's errors (CONTRACTS §26.12). Read-only: agents can't clear them.
  */
 import type { ToolInput } from '../schema';
 import { AgentToolError, ToolResult } from '../types';
@@ -21,6 +21,7 @@ export async function listAppErrors(ag: AgentViews, i: ToolInput<'list_app_error
       links: views[n].links.map((l) => ({ requestId: l.exchangeId, confidence: l.confidence, evidence: ag.appErrors.evidence(l) })),
     })),
     total: matched.length,
+    ...(items.some((x) => x.app !== undefined) ? ag.appsView() : {}),
     ...(items.length ? { note: UNTRUSTED } : {}),
   };
 }

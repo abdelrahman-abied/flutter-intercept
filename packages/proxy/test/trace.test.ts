@@ -3,7 +3,7 @@ import { setFlagsFromString } from 'v8';
 import { runInNewContext } from 'vm';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { InterceptProxy } from '../src';
-import { cleanScreen, MAX_SCREEN_CHARS, parseTraceBody, TraceJoin } from '../src/trace';
+import { cleanScreen, MAX_SCREEN_CHARS, parseTraceBody, TRACE_RUNS_MAX, TraceJoin } from '../src/trace';
 import { nextExchange, settled, startProxy, startUpstream, viaProxy, type Upstream } from './helpers';
 import { bestOfMs, budget } from './timing';
 
@@ -41,6 +41,47 @@ describe('parseTraceBody', () => {
     expect(parse({ traces: [{ id: 'k3x9ab-1', stack: STACK, screen: { __proto__: null, a: 1 } }] })).toEqual([{ id: 'k3x9ab-1', stack: STACK }]);
     const hostile = '\u202e '.repeat(300_000);
     expect(bestOfMs(() => cleanScreen(hostile))).toBeLessThan(budget(60));
+  });
+});
+
+describe('the app of a trace POST (CONTRACTS §27.2)', () => {
+  const traces = [{ id: 'k3x9ab-1', stack: STACK }];
+  const app = (v: unknown, main?: true) => parse({ traces, app: v, ...(main ? { main } : {}) })[0];
+
+  it('<os>:<pid>, for the main isolate and a background one', () => {
+    expect(app({ os: 'android', pid: 12345 }, true)).toEqual({ id: 'k3x9ab-1', stack: STACK, run: 'k3x9ab', app: 'android:12345' });
+    expect(app({ os: 'macos', pid: 1 })).toEqual({ id: 'k3x9ab-1', stack: STACK, app: 'macos:1' });
+    expect(app({ os: 'ios', pid: 2 ** 31 - 1, name: 'more' })!.app).toBe('ios:2147483647');
+  });
+
+  it('anything else is ignored, the trace stays', () => {
+    const none = [undefined, null, 'android:1', [], {}, { os: 'android' }, { pid: 1 }];
+    const os = ['', 'Android', 'a b', 'x'.repeat(21), 'an\u202edroid', 'a:1', 5, null, ['ios']].map((o) => ({ os: o, pid: 1 }));
+    const pid = [0, -1, 1.5, 2 ** 31, '5', null, NaN, [5], true].map((p) => ({ os: 'ios', pid: p }));
+    for (const v of [...none, ...os, ...pid]) expect(app(v)).toEqual({ id: 'k3x9ab-1', stack: STACK });
+  });
+
+  it('a request is known to be of an app from earlier ones of its isolate', () => {
+    const j = new TraceJoin();
+    expect(j.appOf('k3x9ab-7')).toBeUndefined();
+    j.trace('k3x9ab-1', { stack: STACK, app: 'ios:5' }, []);
+    expect(j.appOf('k3x9ab-7')).toBe('ios:5');
+    expect(j.exchange('k3x9ab-1', 'e')).toMatchObject({ app: 'ios:5' });
+    j.trace('k3x9ab-2', { stack: STACK }, []); // names none: what is known stays
+    expect(j.appOf('k3x9ab-7')).toBe('ios:5');
+    for (const id of ['k3x9ac-7', 'nodashes', '-leading', '__proto__-1']) expect(j.appOf(id)).toBeUndefined();
+    j.clear();
+    expect(j.appOf('k3x9ab-7')).toBeUndefined();
+  });
+
+  it('…of a bounded number of isolates: the ones heard last', () => {
+    const j = new TraceJoin();
+    j.trace('first-1', { stack: STACK, app: 'ios:1' }, []);
+    j.trace('second-1', { stack: STACK, app: 'ios:2' }, []);
+    for (let i = 0; i < TRACE_RUNS_MAX - 2; i++) j.trace(`run${i}-1`, { stack: STACK, app: 'ios:3' }, []);
+    j.trace('first-2', { stack: STACK, app: 'ios:1' }, []);
+    j.trace('new-1', { stack: STACK, app: 'ios:4' }, []);
+    expect([j.appOf('first-9'), j.appOf('second-9'), j.appOf('new-9')]).toEqual(['ios:1', undefined, 'ios:4']);
   });
 });
 
@@ -93,6 +134,24 @@ it('TraceJoin keeps screen and run with the raw stack, both ways round, also for
   expect(Object.keys(j.exchange('older-1', 'ex3', [], 4)!)).toEqual(['source']);
 });
 
+it('runs that sent requests stay known when many others only post traces (§27.2)', () => {
+  const j = new TraceJoin();
+  const heard = (id: string, app: string) => j.trace(id, { stack: STACK, app }, []);
+  heard('before-1', 'ios:1');
+  j.exchange('before-2', 'e1'); // the trace first
+  j.exchange('after-1', 'e2');
+  heard('after-1', 'ios:2'); // the request first
+  heard('silent-1', 'ios:3');
+  for (let i = 0; i < TRACE_RUNS_MAX + 50; i++) heard(`forged${i}-1`, 'ios:9');
+  expect([j.appOf('before-9'), j.appOf('after-9'), j.appOf('silent-9')]).toEqual(['ios:1', 'ios:2', undefined]);
+  // Still bounded when all of them sent some.
+  for (let i = 0; i < TRACE_RUNS_MAX; i++) {
+    j.exchange(`real${i}-1`, 'e');
+    heard(`real${i}-1`, 'ios:4');
+  }
+  expect([j.appOf('before-9'), j.appOf('real0-9')]).toEqual([undefined, 'ios:4']);
+});
+
 describe('on the exchange', () => {
   let up: Upstream;
   let proxy: InterceptProxy;
@@ -135,11 +194,24 @@ describe('on the exchange', () => {
     expect((await find('?late')).screen).toBe('Cart');
   });
 
+  it('the app is set with them, also for a background isolate, which has no run', async () => {
+    const app = { os: 'android', pid: 12345 };
+    await post({ main: true, app, traces: [{ id: 'main1a-1', stack: STACK, screen: '/orders' }] });
+    await get('/json?main', 'main1a-1');
+    expect(await find('?main')).toMatchObject({ app: 'android:12345', run: 'main1a', screen: '/orders' });
+    await get('/json?back', 'back1a-1');
+    expect((await find('?back')).app).toBeUndefined();
+    await post({ app, traces: [{ id: 'back1a-1', stack: STACK }] });
+    const e = await find('?back');
+    expect(e.app).toBe('android:12345');
+    expect('run' in e).toBe(false);
+  });
+
   it('an older entry, and a background isolate, leave them out', async () => {
     await post({ traces: [{ id: 'older1-1', stack: STACK }] });
     await get('/json?older', 'older1-1');
     const e = await find('?older');
     expect(e.source).toBeDefined();
-    expect('screen' in e || 'run' in e).toBe(false);
+    expect('screen' in e || 'run' in e || 'app' in e).toBe(false);
   });
 });

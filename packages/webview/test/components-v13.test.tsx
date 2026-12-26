@@ -100,16 +100,15 @@ describe('pure helpers (CONTRACTS §19)', () => {
     expect(SNIPPET_LABEL.grpcurl).toBe('grpcurl');
   });
 
-  it('actions: HTTP-level tools apply to gRPC-Web, message-level ones come later', () => {
+  it('actions: everything that applies to a gRPC call applies to gRPC-Web (CONTRACTS §27.5)', () => {
     const off = interceptOff(web());
     expect(off.mock).toBeUndefined();
     expect(off.block).toBeUndefined();
     expect(off.breakpoint).toBeUndefined();
     expect(off.copy).toBeUndefined();
     expect(off.rules).toBeUndefined();
-    expect(off.script).toMatch(/Message-level tools for gRPC-Web come later/);
-    expect(off.edit).toMatch(/come later/);
-    expect(interceptOff(h2()).script).toBeUndefined();
+    expect(off.edit).toBeUndefined();
+    expect(off).toEqual(interceptOff(h2()));
   });
 
   it('every HTTP rule counts for gRPC-Web calls (no gRPC skip)', () => {
@@ -140,14 +139,14 @@ describe('gRPC-Web in the panel', () => {
     expect($('.c-status', bin)!.textContent).toBe('OK');
   });
 
-  it('detail: HTTP side with the preflight link and the "come later" note; CORS diagnosis shown', async () => {
+  it('detail: HTTP side with the preflight link and what works on it; CORS diagnosis shown', async () => {
     await mount();
     await emit({ type: 'snapshot', exchanges: [preflight(), web({ cors: { problem: 'no Access-Control-Allow-Origin for http://localhost:5000' } })], rules: [], status: withGrpc });
     await click($$('.row')[1]);
     const block = $('.grpc-status-block')!;
     expect($('.grpc-web-badge', block)!.textContent).toBe('gRPC-Web');
     expect(block.textContent).toContain('HTTP 200');
-    expect($('.grpc-web-note', block)!.textContent).toMatch(/message-level tools for gRPC-Web .* come later/);
+    expect($('.grpc-web-note', block)!.textContent).toMatch(/breakpoints, Mutate JSON, scripts and resend work as on any gRPC call; HTTP rules and CORS rules apply too/);
     expect($('.cors')!.textContent).toContain('no Access-Control-Allow-Origin');
     await click(button(/preflight OPTIONS 204/, block));
     expect($('.row.selected')!.id).toBe('ex-pre');
@@ -179,18 +178,19 @@ describe('gRPC-Web in the panel', () => {
     expect($('.grpc-web-body-facts')!.textContent).toMatch(/^1 length-prefixed message frame \(9 B\)/);
   });
 
-  it('actions: Mock → grpcMock, Break on this, grpcurl copy; Script / Resend come later', async () => {
+  it('actions: Mock → grpcMock, Break on this, grpcurl copy; Script and Resend as for any gRPC call (CONTRACTS §27.5)', async () => {
     await mount();
     await emit({ type: 'snapshot', exchanges: [web()], rules: [], status: withGrpc });
     await click($$('.row')[0]);
     const bar = $('.detail-actions')!;
-    expect(button('Resend', bar).disabled).toBe(true);
-    expect(button('Resend', bar).title).toMatch(/come later/);
+    expect(button('Resend', bar).disabled).toBe(false);
+    await click(button('Resend', bar));
+    expect(lastOf('send')).toMatchObject({ type: 'send', request: { url: web().url } });
     await click(button('Mock this', bar));
     expect(lastOf('createRuleFromExchange')).toEqual({ type: 'createRuleFromExchange', id: 'w1', action: 'grpcMock' });
     await contextMenu($$('.row')[0]);
     expect(menuItems().map((b) => b.textContent)).not.toContain('Copy as cURL');
-    expect(menuItem(/Script for this/).disabled).toBe(true);
+    expect(menuItem(/Script for this/).disabled).toBe(false);
     expect(menuItem(/Rewrite this/).disabled).toBe(false);
     expect(menuItem(/Map this/).disabled).toBe(false);
     expect(menuItem(/Break on this/).disabled).toBe(false);

@@ -10,19 +10,22 @@ import {
   GRPC_COMPRESSED_KEEP_BYTES,
   parseGrpcPath,
   parseGrpcTimeout,
+  recordedHeaders,
 } from './grpc';
+import { APP_CLOSED_TEXT, deadlinePassed, PAUSED_SUFFIX, type GrpcPlan } from './grpc-hooks';
 import {
   GRPC_WEB_EXPOSE_HEADERS,
   grpcStatusOf,
   grpcWebBody,
   grpcWebContentType,
+  grpcWebPath,
   GrpcWebRecorder,
   type GrpcWebVariant,
 } from './grpc-web';
 import { getTap } from './taps';
 import type { Exchange, Frame, RuleAction } from './types';
 import type { CallbackRequestResult, Flow, GrpcWebState } from './flow-types';
-import { sleep } from './proxy-util';
+import { grpcPathOf, sleep } from './proxy-util';
 import type { ProxyContext } from './proxy-context';
 
 /** REVIEW-13 #1: work bounds of the passive gRPC-Web reader (per call and direction). */
@@ -35,16 +38,11 @@ export const GRPC_WEB_FORGET_MS = 2000;
 
 /** CONTRACTS §19.1: a gRPC-Web exchange is shown as a gRPC call. */
 export function grpcWebExchangeFields(url: string, headers: HeaderBag, web: GrpcWebVariant): Partial<Exchange> {
-  let path = '/';
-  try {
-    path = new URL(url).pathname;
-  } catch {
-    /* keep / */
-  }
-  const { service, method } = parseGrpcPath(path);
+  const { service, method } = parseGrpcPath(grpcWebPath(grpcPathOf(url)));
   const deadlineMs = parseGrpcTimeout(headers['grpc-timeout']);
   return {
     kind: 'grpc',
+    requestHeaders: recordedHeaders(headers), // over HTTP/2 (a resend) without its pseudo headers, like native calls
     frames: [],
     grpc: { service, method, messagesSent: 0, messagesReceived: 0, web, ...(deadlineMs !== undefined ? { deadlineMs } : {}) },
   };
@@ -63,9 +61,10 @@ export class GrpcWebFlow {
    * Read a gRPC-Web call's bodies from the taps as they pass (any route), into frames / trailers on its exchange.
    * Bounded by work (REVIEW-13 #1): ≤ GRPC_WEB_RECORD_FRAMES recorded frames and ≤ GRPC_WEB_DECOMPRESS_MESSAGES
    * decompressed messages per direction, the rest counted from frame headers; the reader stops at its frame / decode
-   * caps and is stopped (decoders destroyed, nothing queued) once the call is forgotten.
+   * caps and is stopped (decoders destroyed, nothing queued) once the call is forgotten. `hooked`: directions the hooks
+   * read and record themselves (CONTRACTS §27.5).
    */
-  watchGrpcWeb(req: OngoingRequest, variant: GrpcWebVariant): void {
+  watchGrpcWeb(req: OngoingRequest, variant: GrpcWebVariant, hooked?: GrpcPlan): void {
     const tap = getTap(req.id);
     if (!tap) return;
     const id = req.id;
@@ -117,7 +116,7 @@ export class GrpcWebFlow {
       compressedKeep: GRPC_COMPRESSED_KEEP_BYTES,
     });
     this.grpcWebCalls.set(id, st);
-    tap.onRequestData = (b) => st.rec.requestData(b);
+    if (!hooked?.send) tap.onRequestData = (b) => st.rec.requestData(b);
     const reqEnd = tap.onRequestEnd;
     tap.onRequestEnd = () => {
       st.rec.requestEnd();
@@ -127,12 +126,15 @@ export class GrpcWebFlow {
       st.resEnc = grpcEncodingOf(h['grpc-encoding']);
       const s = grpcStatusOf(h);
       if (s.code !== undefined) st.headStatus = s; // trailers-only (status in the headers)
-      st.rec.responseHead(h);
+      if (!hooked?.receive) st.rec.responseHead(h);
       this.scheduleGrpcWebSync(id, st);
     };
-    tap.onResponseData = (b) => st.rec.responseData(b);
+    if (!hooked?.receive) tap.onResponseData = (b) => st.rec.responseData(b);
     const done = tap.onResponseDone;
-    tap.onResponseDone = (finished) => {
+    tap.onResponseDone = (ended) => {
+      // An HTTP/2 response (a resend) says 'finish' for a cancelled stream too.
+      const finished = ended && !(tap.response as { stream?: { aborted?: boolean } }).stream?.aborted;
+      if (!finished) this.appLeft(id);
       done?.(finished);
       st.rec.requestEnd();
       if (finished) st.rec.responseEnd();
@@ -150,6 +152,20 @@ export class GrpcWebFlow {
           this.grpcWebCalls.delete(id);
         });
     };
+  }
+
+  /**
+   * The app's connection ended before the answer did: a gRPC-Web call on any route ends like a native one (texts of
+   * GrpcRelay.onGrpcClosed); a pause, a hold and what they keep end with it.
+   */
+  private appLeft(id: string): void {
+    const live = this.px.book.live.get(id);
+    if (!live?.ex.grpc?.web || live.flow.truncated) return;
+    const { ex } = live;
+    const hold = this.px.holds.get(id);
+    if (hold) return hold(true); // the timeout fault: the app gave up
+    ex.error = `${deadlinePassed(ex) ?? APP_CLOSED_TEXT}${this.px.paused.has(id) ? PAUSED_SUFFIX : ''}`;
+    this.px.book.finish(ex, 'aborted');
   }
 
   /** One sync per tick for a call (REVIEW-13 #1: never one exchange event per frame). */

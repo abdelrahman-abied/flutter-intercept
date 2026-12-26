@@ -90,7 +90,7 @@ Settings → Tools → Flutter Intercept turns the automatic part off. Step by s
 
 No test server? **Tools → Flutter Intercept → Mock from a Collection…** (or the **Collections** tab) links a Postman
 collection (v2.0 / v2.1), OpenAPI 3 or Swagger 2.0 document (JSON or YAML), Insomnia export (v4 JSON / v5 YAML) or a
-Bruno folder (`bruno.json`); the app's requests are answered from its saved examples (or schema-generated bodies for
+Bruno collection (`bruno.json` or `opencollection.yml`); the app's requests are answered from its saved examples (or schema-generated bodies for
 OpenAPI / Swagger). Same panel and behaviour as the VS Code extension:
 
 - **Collections that remember.** REST resources (`GET`/`POST /todos`, `GET`/`PUT`/`PATCH`/`DELETE /todos/:id`) are
@@ -123,14 +123,19 @@ Step-by-step walkthroughs: [No test server](../extension/README.md#mock-your-app
   [Step by step](../extension/README.md#check-how-the-app-takes-bad-answers).
 - **WebSocket messages**: send one to the app or the server, or hold, change and drop them.
   [Step by step](../extension/README.md#send-pause-and-edit-websocket-messages).
+- **WebSocket mock**: answer a socket without its server, by hand or made from a recorded connection.
+  [Step by step](../extension/README.md#answer-a-websocket-without-its-server).
+- **Several apps at once**: a button for each shows only its requests.
+  [Step by step](../extension/README.md#tell-several-running-apps-apart).
 
 ## Differences from VS Code
 
-- The resilience check can't restart the app between its tests.
-
 - Android Studio shows the traffic through the Flutter plugin's embedded browser (see above).
 - No editor diagnostics for the model check (the results show in the traffic view).
-- Agents can't start or stop the app (`launch_app`, `stop_app`, `hot_restart`): use the IDE's Run and Stop.
+- Agents can't start or stop the app (`launch_app`, `stop_app`): use the IDE's Run and Stop. They can restart it
+  (`hot_restart`) in debug mode.
+- `hot_restart` and the resilience check's **Restart the app between tests** use the Flutter plugin's own hot restart. If a new
+  version of that plugin changes it, they aren't offered and `idea.log` says so; the check still runs without restarts.
 - GitHub Copilot's VS Code tools aren't available; MCP clients (Claude Code, Cursor, Windsurf, Gemini CLI) work.
 - iOS simulator trust is a setting only: there are no **Trust** / **Remove** actions.
 

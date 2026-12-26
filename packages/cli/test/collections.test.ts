@@ -15,6 +15,7 @@ const SHOP_SWAGGER2 = path.join(FIXTURES, 'shop.swagger2.json');
 const SHOP_INSOMNIA_V4 = path.join(FIXTURES, 'shop.insomnia-v4.json');
 const SHOP_INSOMNIA_V5 = path.join(FIXTURES, 'shop.insomnia-v5.yaml');
 const SHOP_BRUNO = path.join(FIXTURES, 'shop-bruno', 'bruno.json');
+const SHOP_OPENCOLLECTION = path.join(FIXTURES, 'shop-opencollection', 'opencollection.yml');
 
 let dir: string;
 beforeEach(() => {
@@ -169,6 +170,42 @@ describe('loadCollections', () => {
       fs.symlinkSync(path.join(symDir, 'real.json'), path.join(symDir, 'bruno.json'));
       await expect(loadCollections({ files: [path.join(symDir, 'bruno.json')], cwd: dir })).rejects.toThrow(/symbolic link/);
     }
+  });
+
+  it("Bruno's YAML format: the file or its folder, with the name it gives itself (CONTRACTS §27.7)", async () => {
+    for (const file of [SHOP_OPENCOLLECTION, path.dirname(SHOP_OPENCOLLECTION)]) {
+      const c = await loadCollections({ files: [file], envFile: 'dev', cwd: dir, store: { folder: dir } });
+      expect(c.collections[0]).toMatchObject({ id: 'shop-api', name: 'Shop API', format: 'bruno', file: SHOP_OPENCOLLECTION });
+      expect(c.collections[0].mocked).toBeGreaterThan(0);
+      expect(c.rules.some((r) => r.match.url.includes('api\\.shop\\.example'))).toBe(true);
+    }
+    const staging = await loadCollections({ files: [SHOP_OPENCOLLECTION], envFile: 'staging', cwd: dir });
+    expect(staging.rules.some((r) => r.match.url.includes('staging\\.shop\\.example'))).toBe(true);
+  });
+
+  it('a Bruno folder with both formats is read as YAML, as in Bruno; one with neither is refused', async () => {
+    write('api/both/bruno.json', { version: '1', name: 'Old', type: 'collection' });
+    expect((await loadCollections({ files: ['api/both'], cwd: dir })).collections[0]).toMatchObject({ name: 'Old', file: path.join('api/both/bruno.json') });
+    write('api/both/opencollection.yml', 'opencollection: "1.0.0"\ninfo:\n  name: " New "\n');
+    expect((await loadCollections({ files: ['api/both'], cwd: dir })).collections[0]).toMatchObject({ id: 'new', name: 'New', file: path.join('api/both/opencollection.yml') });
+    write('api/none/x.yml', 'info: {name: x}');
+    await expect(loadCollections({ files: ['api/none'], cwd: dir })).rejects.toThrow('collection file api/none is not a regular file');
+  });
+
+  it("takes the folder's name when opencollection.yml has none that can be read", async () => {
+    for (const [i, yaml] of ['opencollection: "1.0.0"\ninfo:\n', 'opencollection: "1.0.0"\ninfo: {name: [a]}\n', 'opencollection: "1.0.0"\ninfo: {name: "\n'].entries()) {
+      write(`api/shop-${i}/opencollection.yml`, yaml);
+      expect((await loadCollections({ files: [`api/shop-${i}`], cwd: dir })).collections[0]?.id, yaml).toBe(`shop-${i}`);
+    }
+  });
+
+  it('a Bruno collection exported as one file keeps its name (CONTRACTS §27.7)', async () => {
+    write('export.yml', [
+      'opencollection: "1.0.0"', 'info:', '  name: Whole shop', 'bundled: true', 'items:', '  - info: {name: Health, type: http, seq: 1}',
+      '    http: {method: GET, url: "https://api.shop.example/health"}', '',
+    ].join('\n'));
+    const c = await loadCollections({ files: ['export.yml'], cwd: dir });
+    expect(c.collections[0]).toMatchObject({ id: 'whole-shop', name: 'Whole shop', format: 'bruno', endpoints: 1 });
   });
 
   it('refuses --collection-auth when no loaded collection has a login request (CONTRACTS §24.1)', async () => {

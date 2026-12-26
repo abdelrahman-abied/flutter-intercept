@@ -1,0 +1,23 @@
+opencollection: "1.0.0"
+
+info:
+  name: Shop API
+
+request:
+  auth:
+    type: bearer
+    token: "{{token}}"
+  variables:
+    - name: apiVersion
+      value: v2
+  scripts:
+    - type: before-request
+      code: bru.setVar("ts", Date.now());
+
+bundled: false
+
+extensions:
+  bruno:
+    ignore:
+      - node_modules
+      - .git

@@ -168,3 +168,8 @@ Releases are made by the owner, one version at a time.
 ## License
 
 [MIT](../LICENSE) © Abdulrahman Obaid
+
+## mockttp stays at `~4.6.5`
+
+4.8.0 pauses request bodies until `asStream()` is taken and rewrites the upstream layer: 58 of 1 003 proxy tests failed with it, 5 still with a first set
+of changes (docs/PERF-8.md §6). The `npm audit` findings it would remove are in `pac-proxy-agent`'s tree, which the bundles stub out.

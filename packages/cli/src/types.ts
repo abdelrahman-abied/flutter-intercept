@@ -29,7 +29,7 @@ export interface CliOptions {
   record?: string;
   /** Expectations file: JSON array of `assert_traffic` inputs (CONTRACTS §10.6); any failure → exit code 1. */
   assert?: string;
-  /** Write a JUnit XML report of the assertions. */
+  /** Write a JUnit XML report of the assertions and the app's errors. */
   junit?: string;
   noRedact?: boolean;
   /** Extra args passed to `flutter test` after `--`. */
@@ -64,10 +64,31 @@ export interface CliOptions {
   collectionAuthTtl?: number;
   /** CONTRACTS §23.6: `--record-collection <name>`: write a collection from the run's traffic. */
   recordCollection?: string;
+  /** CONTRACTS §27.6: `--app-errors`: list the app's uncaught errors (default `report`), fail the run on one, or don't read the output. */
+  appErrors?: AppErrorsMode;
+}
+
+export const APP_ERRORS_MODES = ['report', 'fail', 'off'] as const;
+export type AppErrorsMode = (typeof APP_ERRORS_MODES)[number];
+
+/** CONTRACTS §27.6: an uncaught error of the app, as it is told. All texts are the app's (redacted unless `noRedact`). */
+export interface CliAppError {
+  /** Reported by the framework (build, layout, gesture…) | uncaught. */
+  source: 'flutter' | 'unhandled';
+  message: string;
+  /** How often it came. */
+  count: number;
+  library?: string;
+  widget?: string;
+  /** The app's own line, `package:app/api.dart:20:17`, and the function it is in. */
+  location?: string;
+  function?: string;
+  /** The requests that may explain it, best first (≤ 3). */
+  requests: { route: string; status?: number; state: string; screen?: string; confidence: 'likely' | 'possible'; why: string }[];
 }
 
 export interface CliResult {
-  /** Process exit code: flutter's when it fails, else 1 if an assertion failed, else 0. */
+  /** Process exit code: flutter's when it fails, else 1 if an assertion failed or (`--app-errors fail`) the app had an error, else 0. */
   exitCode: number;
   exchanges: number;
   assertions: { passed: number; failed: number };
@@ -76,4 +97,6 @@ export interface CliResult {
   stores?: { collection: string; resource: string; records: number; created: number; updated: number; deleted: number }[];
   /** CONTRACTS §24.1: collections with sign-in simulation on and their active session counts at the end of the run. */
   auth?: { collection: string; sessions: number }[];
+  /** CONTRACTS §27.6: the app's uncaught errors, oldest first; absent when flutter's output wasn't read (`off`, `run`). */
+  appErrors?: CliAppError[];
 }

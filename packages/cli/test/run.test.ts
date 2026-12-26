@@ -6,10 +6,12 @@ import type { AddressInfo } from 'net';
 import * as os from 'os';
 import * as path from 'path';
 import * as net from 'net';
+import { PassThrough } from 'stream';
 import * as tls from 'tls';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { lanIPv4Addresses } from '@flutter-intercept/proxy';
 import { flutterExecutable, flutterTestArgs, networkProfileFor, runCli, SetupError, stripOwnDefines, type ChildLike, type RunDeps } from '../src/run';
+import { ReportFile } from '../src/reportFile';
 import type { CliOptions } from '../src/types';
 
 let server: http.Server;
@@ -49,7 +51,7 @@ function viaProxy(proxy: string, url: string): Promise<number> {
 interface Fake {
   deps: RunDeps;
   exitHooks: (() => void)[];
-  calls: { cmd: string; args: string[]; cwd: string }[];
+  calls: { cmd: string; args: string[]; cwd: string; readOutput: boolean }[];
   logs: string[];
   out: string[];
   signals: EventEmitter;
@@ -74,8 +76,8 @@ function fake(behaviour: (args: string[], child: FakeChild) => void, devices = [
       out: (m) => out.push(m),
       version: 'test',
       listDevices: async () => devices,
-      spawn: (cmd, args, cwd) => {
-        calls.push({ cmd, args, cwd });
+      spawn: (cmd, args, cwd, readOutput) => {
+        calls.push({ cmd, args, cwd, readOutput });
         const c = new FakeChild();
         setImmediate(() => behaviour(args, c));
         return c;
@@ -671,6 +673,245 @@ describe('runCli: part 3 pipeline (sign-in, seeded dynamic values) & --record-co
       await new Promise<void>((r) => secretServer.close(() => r()));
     }
   });
+});
+
+describe('runCli: app errors (CONTRACTS §27.6)', () => {
+  /** What flutter writes: the wrapper's test, whose app reads `$.path` (a string) of the answer as an int. */
+  const LINE = "    final n = body['path'] as int;";
+  const BLOCK = Buffer.from(
+    [
+      '00:00 +0: loads',
+      `══╡ EXCEPTION CAUGHT BY FLUTTER TEST FRAMEWORK ╞${'═'.repeat(52)}`,
+      'The following _TypeError was thrown running a test:',
+      "type 'String' is not a subtype of type 'int' in type cast",
+      '',
+      'When the exception was thrown, this was the stack:',
+      '#0      Api.load (package:app/api.dart:3:28)',
+      '<asynchronous suspension>',
+      '',
+      '═'.repeat(100),
+      '00:01 +0 -1: loads [E]',
+      '  Test failed. See exception logs above.',
+      '',
+    ].join('\n'),
+  );
+
+  /** A flutter with `code` whose app asks for /users/1 and then has the error. */
+  function failing(code: number, opts: { keepOpen?: boolean; output?: Buffer } = {}) {
+    const passedOn = { stdout: new PassThrough(), stderr: new PassThrough() };
+    const got = { stdout: [] as Buffer[], stderr: [] as Buffer[] };
+    passedOn.stdout.on('data', (c: Buffer) => got.stdout.push(c));
+    passedOn.stderr.on('data', (c: Buffer) => got.stderr.push(c));
+    const pipes: PassThrough[] = [];
+    const f = fake(async (args, child) => {
+      await viaProxy(proxyOf(args), `${origin}/users/1?token=s3cret-in-url`);
+      const c = child as FakeChild & { stdout?: PassThrough; stderr?: PassThrough };
+      const out = opts.output ?? BLOCK;
+      for (let i = 0; i < out.length; i += 101) c.stdout?.write(out.subarray(i, i + 101));
+      c.stderr?.write('from stderr\n');
+      if (!opts.keepOpen) {
+        c.stdout?.end();
+        c.stderr?.end();
+      }
+      child.exit(code);
+    });
+    const spawn = f.deps.spawn;
+    f.deps.spawn = (cmd, args, cwd, readOutput) => {
+      const c = spawn(cmd, args, cwd, readOutput);
+      if (!readOutput) return c;
+      const [stdout, stderr] = [new PassThrough(), new PassThrough()];
+      pipes.push(stdout, stderr);
+      return Object.assign(c, { stdout, stderr });
+    };
+    f.deps.passOn = passedOn;
+    return { ...f, pipes, got: () => ({ stdout: Buffer.concat(got.stdout), stderr: Buffer.concat(got.stderr) }) };
+  }
+
+  beforeEach(() => {
+    fs.mkdirSync(path.join(dir, 'lib'));
+    fs.writeFileSync(path.join(dir, 'lib', 'api.dart'), `class Api {\n  static load() async {\n${LINE}\n  }\n}\n`);
+    fs.mkdirSync(path.join(dir, '.dart_tool'));
+    fs.writeFileSync(path.join(dir, '.dart_tool', 'package_config.json'), JSON.stringify({ configVersion: 2, packages: [{ name: 'app', rootUri: '../', packageUri: 'lib/' }] }));
+  });
+
+  it('report (default): passes the output on unchanged, names the request, writes JUnit without assertions, keeps the exit code', async () => {
+    const f = failing(0);
+    const r = await runCli(base({ junit: 'out/j.xml' }), f.deps);
+    expect(f.got()).toEqual({ stdout: BLOCK, stderr: Buffer.from('from stderr\n') });
+    expect(f.calls[0].args.join(' ')).not.toContain('--file-reporter');
+    expect(r.exitCode).toBe(0);
+    expect(r.appErrors).toEqual([
+      {
+        source: 'unhandled', count: 1, message: "type 'String' is not a subtype of type 'int' in type cast", function: 'Api.load', location: 'package:app/api.dart:3:28',
+        requests: [{ route: `GET ${origin}/users/1`, status: 200, state: 'completed', confidence: 'likely', why: 'path is of type String, the app expects int' }],
+      },
+    ]);
+    const out = f.out.join('\n');
+    expect(out).toContain(`APP ERRORS (1)\n1. type 'String' is not a subtype of type 'int' in type cast\n   at Api.load (package:app/api.dart:3:28), uncaught\n   likely cause: GET ${origin}/users/1 → 200: path is of type String`);
+    expect(out).not.toContain('s3cret');
+    const xml = fs.readFileSync(path.join(dir, 'out/j.xml'), 'utf8');
+    expect(xml).toContain('<testsuite name="App errors" tests="1" failures="0"');
+    expect(xml).toContain('<system-out>');
+    expect(f.logs.some((l) => l.startsWith('JUnit: 1 app error(s) → '))).toBe(true);
+  });
+
+  it("fail: exit code 1 when flutter's tests pass, flutter's own code when they don't, 0 without errors", async () => {
+    const f = failing(0);
+    expect((await runCli(base({ appErrors: 'fail', junit: 'j.xml' }), f.deps)).exitCode).toBe(1);
+    expect(fs.readFileSync(path.join(dir, 'j.xml'), 'utf8')).toContain('<testsuite name="App errors" tests="1" failures="1"');
+    expect((await runCli(base({ appErrors: 'fail' }), failing(3).deps)).exitCode).toBe(3);
+    const clean = failing(0, { output: Buffer.from('00:00 +1: All tests passed!\n') });
+    const r = await runCli(base({ appErrors: 'fail' }), clean.deps);
+    expect([r.exitCode, r.appErrors]).toEqual([0, []]);
+    expect(clean.out.join('\n')).toContain('No app errors.');
+  });
+
+  it("off: flutter keeps this process's output, and nothing is told about errors", async () => {
+    const f = failing(0);
+    const r = await runCli(base({ appErrors: 'off' }), f.deps);
+    expect(f.calls.map((c) => c.readOutput)).toEqual([false]);
+    expect(r).not.toHaveProperty('appErrors');
+    expect(f.out.join('\n')).not.toMatch(/app errors/i);
+  });
+
+  describe('in a terminal', () => {
+    /** The SDK `--flutter` is in; `old` has no --file-reporter. */
+    function sdk(old = false): string {
+      const commands = path.join(dir, 'sdk/packages/flutter_tools/lib/src/commands');
+      fs.mkdirSync(commands, { recursive: true });
+      fs.writeFileSync(path.join(commands, 'test.dart'), old ? '' : "addOption('file-reporter')");
+      fs.mkdirSync(path.join(dir, 'sdk/bin'));
+      fs.writeFileSync(path.join(dir, 'sdk/bin/flutter'), '');
+      return path.join(dir, 'sdk/bin/flutter');
+    }
+    const reporters = (args: string[]) => args.flatMap((a, i) => (a.startsWith('--file-reporter') ? [args[i + 1]] : []));
+    const NOT_READ = /^\nApp errors were not read: .*\. --app-errors report reads them from flutter's output \(without colors\)\.$/;
+
+    const eventsOf = (block: Buffer, time: number) => block.toString('utf8').split('\n').map((message) => `${JSON.stringify({ testID: 3, message, type: 'print', time })}\n`).join('');
+
+    /** Writes the block as the JSON reporter does, unless `during` does it. */
+    function inTerminal(code = 0, during?: (file: string, child: FakeChild) => void) {
+      const seen = { file: '', mode: 0, dir: 0 };
+      const f = fake(async (args, child) => {
+        await viaProxy(proxyOf(args), `${origin}/users/1?token=s3cret-in-url`);
+        const file = reporters(args)[0]?.replace(/^json:/, '');
+        if (file) {
+          Object.assign(seen, { file, mode: fs.statSync(file).mode & 0o777, dir: fs.statSync(path.dirname(file)).mode & 0o777 });
+          if (during) return during(file, child);
+          fs.writeFileSync(file, `${JSON.stringify({ protocolVersion: '0.1.1', type: 'start', time: 0 })}\n${eventsOf(BLOCK, 900)}`);
+        }
+        child.exit(code);
+      });
+      f.deps.terminal = true;
+      return { ...f, seen };
+    }
+
+    it('flutter keeps it, and the errors come from a file in the temp dir: the same as from its output', async () => {
+      const flutter = sdk();
+      const f = inTerminal();
+      const r = await runCli(base({ flutter, appErrors: 'fail', junit: 'tty.xml', flutterArgs: ['--name', 'x'] }), f.deps);
+      expect(f.calls[0].readOutput).toBe(false);
+      expect(f.calls[0].args).toEqual(expect.arrayContaining(['--name', 'x', '--file-reporter', `json:${f.seen.file}`]));
+      expect(path.basename(path.dirname(f.seen.file))).toMatch(/^flutter-intercept-run-/);
+      if (process.platform !== 'win32') expect([f.seen.mode, f.seen.dir]).toEqual([0o600, 0o700]);
+      expect(fs.existsSync(path.dirname(f.seen.file))).toBe(false);
+      const piped = failing(0);
+      const p = await runCli(base({ flutter, appErrors: 'fail', junit: 'pipe.xml' }), piped.deps);
+      expect(r.appErrors).toHaveLength(1);
+      expect(r.appErrors).toEqual(p.appErrors);
+      expect([r.exitCode, p.exitCode]).toEqual([1, 1]);
+      const errorsIn = (out: string[]) => out.find((l) => l.includes('APP ERRORS'));
+      expect(errorsIn(f.out)).toBe(errorsIn(piped.out));
+      const xml = (name: string) => fs.readFileSync(path.join(dir, name), 'utf8').replace(/ time(stamp)?="[^"]*"/g, '');
+      expect(xml('tty.xml')).toBe(xml('pipe.xml'));
+    });
+
+    it('nothing is left after Ctrl-C, nor when the process ends without cleaning up', async () => {
+      const flutter = sdk();
+      const f = inTerminal(0, (file) => {
+        fs.writeFileSync(file, eventsOf(BLOCK, 900));
+        f.signals.emit('SIGINT');
+      });
+      const r = await runCli(base({ flutter }), f.deps);
+      expect([r.exitCode, r.appErrors?.length]).toEqual([130, 1]);
+      expect(fs.existsSync(path.dirname(f.seen.file))).toBe(false);
+      const g = inTerminal(0, (file, child) => {
+        for (const hook of [...g.exitHooks]) hook();
+        expect(fs.existsSync(path.dirname(file))).toBe(false);
+        child.exit(0);
+      });
+      expect((await runCli(base({ flutter }), g.deps)).exitCode).toBe(0);
+      expect(g.seen.file).not.toBe('');
+    });
+
+    it('an error that is read late is not blamed on a request that came after it', async () => {
+      const started = Date.now();
+      const f = inTerminal(0, async (file, child) => {
+        const time = Date.now() - started;
+        await new Promise((r) => setTimeout(r, 300));
+        await viaProxy(proxyOf(f.calls[0].args), `${origin}/users/2`);
+        fs.writeFileSync(file, `${eventsOf(BLOCK, time)}${JSON.stringify({ testID: 3, type: 'testDone', time: Date.now() - started })}\n`);
+        child.exit(0);
+      });
+      const r = await runCli(base({ flutter: sdk() }), f.deps);
+      expect(r.exchanges).toBe(2);
+      expect(r.appErrors?.map((e) => e.requests.map((q) => q.route))).toEqual([[`GET ${origin}/users/1`]]);
+    });
+
+    it('stops reading when flutter can not be started', async () => {
+      const stop = vi.spyOn(ReportFile.prototype, 'stop');
+      const f = fake((_, child) => void child.emit('error', new Error('spawn EACCES')));
+      f.deps.terminal = true;
+      await expect(runCli(base({ flutter: sdk() }), f.deps)).rejects.toThrow('spawn EACCES');
+      expect(stop).toHaveBeenCalled();
+      stop.mockRestore();
+    });
+
+    it('where the file is not possible: by default flutter keeps the terminal and one line says so', async () => {
+      const own = ['--file-reporter', 'json:mine.json'];
+      const flutter = sdk();
+      const f = failing(0);
+      f.deps.terminal = true;
+      const r = await runCli(base({ flutter, flutterArgs: own }), f.deps);
+      expect(f.calls[0].readOutput).toBe(false);
+      expect(reporters(f.calls[0].args)).toEqual(['json:mine.json']);
+      expect(r).not.toHaveProperty('appErrors');
+      expect(r.exitCode).toBe(0);
+      expect(f.out.filter((l) => NOT_READ.test(l))).toHaveLength(1);
+    });
+
+    it.each([
+      ['--app-errors report', { appErrors: 'report' as const }],
+      ['--app-errors fail', { appErrors: 'fail' as const }],
+      ['--junit without --assert, which has nothing else to write', { junit: 'j.xml' }],
+    ])('… and its output is read with %s', async (_, o) => {
+      const f = failing(0);
+      f.deps.terminal = true;
+      const r = await runCli(base({ flutter: sdk(true), ...o }), f.deps);
+      expect(f.calls[0].readOutput).toBe(true);
+      expect(reporters(f.calls[0].args)).toEqual([]);
+      expect(f.got().stdout).toEqual(BLOCK);
+      expect(r.appErrors).toHaveLength(1);
+      expect(f.out.some((l) => NOT_READ.test(l))).toBe(false);
+    });
+
+    it('off: as before, without a file', async () => {
+      const f = inTerminal();
+      const r = await runCli(base({ flutter: sdk(), appErrors: 'off' }), f.deps);
+      expect([f.calls[0].readOutput, reporters(f.calls[0].args)]).toEqual([false, []]);
+      expect(r).not.toHaveProperty('appErrors');
+      expect(f.out.join('\n')).not.toMatch(/app errors/i);
+    });
+  });
+
+  it('a process that keeps the output open after flutter has ended does not hold the run', async () => {
+    const f = failing(0, { keepOpen: true });
+    const started = Date.now();
+    const r = await runCli(base(), f.deps);
+    expect(r.appErrors).toHaveLength(1);
+    expect(Date.now() - started).toBeLessThan(10_000);
+    for (const p of f.pipes) p.end();
+  }, 15_000);
 });
 
 describe('physical iPhone: LAN listener (CONTRACTS §7, §14.1)', () => {

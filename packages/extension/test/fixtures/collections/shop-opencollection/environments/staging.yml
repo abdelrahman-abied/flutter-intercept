@@ -1,0 +1,7 @@
+name: staging
+
+extends: dev
+
+variables:
+  - name: baseUrl
+    value: https://staging.shop.example

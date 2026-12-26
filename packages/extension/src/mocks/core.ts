@@ -132,7 +132,7 @@ const MAX_VARIABLE_VALUE = 2048;
 const COLLECTION_FILE_SPEC: WorkspaceFileSpec = { what: 'collection file', maxBytes: COLLECTION_LIMITS.fileBytes, maxLabel: '20 MB' };
 const ENVIRONMENT_FILE_SPEC: WorkspaceFileSpec = { what: 'environment file', maxBytes: 5 * 1024 * 1024, maxLabel: '5 MB' };
 /** What a file that is none of the supported formats is told. */
-export const NOT_A_COLLECTION = 'not a Postman collection, an OpenAPI 3 or Swagger 2.0 document, an Insomnia export or a Bruno collection (bruno.json)';
+export const NOT_A_COLLECTION = 'not a Postman collection, an OpenAPI 3 or Swagger 2.0 document, an Insomnia export or a Bruno collection (bruno.json or opencollection.yml)';
 /** CONTRACTS §24.4: directory entries looked at while walking a Bruno folder (files of every kind, before filtering). */
 export const BRUNO_MAX_ENTRIES = 20_000;
 const BRUNO_FILE_SPEC: WorkspaceFileSpec = { what: 'Bruno file', maxBytes: brunoLimits.totalBytes, maxLabel: '20 MB' };
@@ -183,6 +183,8 @@ export interface CollectionParsers {
   parseSwagger2Doc?: ParseOpenApi;
   parseInsomniaDoc?(doc: unknown, opts?: SourceOptions): SourceParsed;
   parseBruno?(files: readonly BrunoFile[], opts?: SourceOptions): SourceParsed;
+  /** §27.7: a Bruno collection in one file. */
+  parseOpenCollectionDoc?(doc: unknown, opts?: SourceOptions): SourceParsed;
 }
 
 export interface MockCollectionsCoreDeps {
@@ -542,10 +544,16 @@ export class MockCollectionsCore {
 
   private usedFormats = new Set<string>();
 
+  /** The reader of a file that holds its environments itself (§24.4, §27.7). */
+  private sourceParser(format: CollectionFormat): CollectionParsers['parseInsomniaDoc'] {
+    const { parsers } = this.deps;
+    return format === 'insomnia' ? parsers.parseInsomniaDoc : format === 'bruno' ? parsers.parseOpenCollectionDoc : undefined;
+  }
+
   private async load(entry: Entry): Promise<void> {
     const { link, folderPath } = entry;
     const { fs, parsers } = this.deps;
-    // CONTRACTS §24.4: a Bruno collection is the folder next to its bruno.json
+    // CONTRACTS §24.4: a Bruno collection is the folder next to its bruno.json / opencollection.yml
     if (isBrunoLinkFile(link.file)) return this.loadBruno(entry);
     let col: FileRead;
     let env: FileRead | undefined;
@@ -555,13 +563,13 @@ export class MockCollectionsCore {
       this.keepOrFail(entry, (e as Error).message);
       return;
     }
-    // `environment` is a file for Postman / OpenAPI / Swagger and a name inside the file for Insomnia: the format
-    // (remembered per file version) says which
+    // `environment` is a file for Postman / OpenAPI / Swagger and a name inside the file for Insomnia and Bruno: the
+    // format (remembered per file version) says which
     const statKey = JSON.stringify([col.real, col.size, col.mtimeMs]);
     this.usedFormats.add(statKey);
     let format = this.formats.get(statKey);
     const statEnvironment = async (): Promise<boolean> => {
-      if (!link.environment || format === 'insomnia') return true;
+      if (!link.environment || format === 'insomnia' || format === 'bruno') return true;
       try {
         env = await this.readFile(link.environment, folderPath, ENVIRONMENT_FILE_SPEC);
         return true;
@@ -634,9 +642,9 @@ export class MockCollectionsCore {
         parsed = parsers.parseOpenApi(doc, fileVars());
       } else if (format === 'swagger' && parsers.parseSwagger2Doc) {
         parsed = parsers.parseSwagger2Doc(doc, fileVars());
-      } else if (format === 'insomnia' && parsers.parseInsomniaDoc) {
-        const src = parsers.parseInsomniaDoc(doc, sourceOptions(link));
-        // REVIEW-16 #9: the chosen sub-environment's values stay on the host, for masking only
+      } else if (this.sourceParser(format)) {
+        const src = this.sourceParser(format)!(doc, sourceOptions(link));
+        // REVIEW-16 #9: the chosen environment's values stay on the host, for masking only
         let srcEnv: ReadonlyMap<string, string> | undefined;
         ({ environments, envValues: srcEnv, ...parsed } = src);
         if (srcEnv) envValues = new Map(srcEnv);
@@ -657,9 +665,10 @@ export class MockCollectionsCore {
 
   /**
    * CONTRACTS §24.4: the files of the Bruno collection whose `bruno.json` is `rel` — `bruno.json` and every `.bru`
-   * below its folder. Realpath-checked (the folder inside the workspace, no symbolic link anywhere below it), hidden
-   * folders and `node_modules` skipped, within `brunoLimits` (≤ 2 000 files, depth ≤ 32, ≤ 20 MB): past a limit the
-   * collection is refused, never read in part. Nothing is read here but directory listings and sizes.
+   * below its folder; for an `opencollection.yml` (§27.7) every `.yml`. Realpath-checked (the folder inside the
+   * workspace, no symbolic link anywhere below it), hidden folders and `node_modules` skipped, within `brunoLimits`
+   * (≤ 2 000 files, depth ≤ 32, ≤ 20 MB): past a limit the collection is refused, never read in part. Nothing is read
+   * here but directory listings and sizes.
    */
   private async walkBruno(rel: string, folderPath: string): Promise<{ root: string; files: WalkedFile[]; dirs: string[]; problems: string[] }> {
     const { fs } = this.deps;
@@ -673,7 +682,10 @@ export class MockCollectionsCore {
       throw new Error('The workspace folder is no longer there');
     }
     if (plain !== top.real) throw new Error(`${rel} goes through a symbolic link; a Bruno collection is only read as plain files in the project`);
-    const files: WalkedFile[] = [{ ...top, rel: 'bruno.json' }];
+    const yml = /\.yml$/i.test(rel);
+    const rootFile = yml ? 'opencollection.yml' : 'bruno.json';
+    const requestFile = yml ? /\.yml$/i : /\.bru$/i;
+    const files: WalkedFile[] = [{ ...top, rel: rootFile }];
     const dirs = [root];
     const problems: string[] = [];
     let total = top.size;
@@ -696,7 +708,8 @@ export class MockCollectionsCore {
         const name = ent.name;
         if (name.startsWith('.') || name === 'node_modules') continue;
         const isDir = ent.isDirectory();
-        if (dir.rel === '' && name === 'bruno.json') continue; // already listed
+        if (dir.rel === '' && name === path.basename(top.real)) continue; // already listed
+        if (dir.rel === '' && name === 'opencollection.yml') problems.push('This folder has an opencollection.yml too, and Bruno reads that one: link it instead of bruno.json');
         const abs = path.join(dir.abs, name);
         const relPath = dir.rel ? `${dir.rel}/${name}` : name;
         let real: string;
@@ -716,7 +729,7 @@ export class MockCollectionsCore {
           queue.push({ abs, rel: relPath, depth: dir.depth + 1 });
           continue;
         }
-        if (!/\.bru$/i.test(name)) continue; // only request files are ever read (never .env, scripts, data files)
+        if (!requestFile.test(name)) continue; // only request files are ever read (never .env, scripts, data files)
         bru.push({ abs, relPath });
       }
       // PERF-5 #3: this folder's request files stat-ed a few at a time, taken in name order as before
@@ -788,7 +801,7 @@ export class MockCollectionsCore {
       this.deps.log?.(`collection ${link.file}: parser failed: ${(e as Error).message}`);
       throw new Error(`${link.file}: couldn't be read (an internal error; see the Flutter Intercept log)`);
     }
-    // REVIEW-16 #9: `environments/<name>.bru` values stay on the host, for masking only
+    // REVIEW-16 #9: the values of `environments/` stay on the host, for masking only
     const { environments, envValues, ...parsed } = src;
     return { key, parsed: { ...parsed, problems: [...problems, ...parsed.problems] }, credentials: [], contentHash: hash.digest('hex'), envValues: new Map(envValues ?? []), dynVars: dynamicVars(link, new Map()), environments };
   }
@@ -1538,7 +1551,7 @@ export class MockCollectionsCore {
       if (all.length >= COLLECTION_LIMITS.linksPerFile) throw new Error(`At most ${COLLECTION_LIMITS.linksPerFile} collections can be linked`);
       const existing = all.find((l) => l.file === file);
       if (existing) throw new Error(`${file} is already linked (collection "${existing.id}")`);
-      const fallbackName = peek.format === 'bruno' ? path.basename(path.dirname(`/${file}`)) || 'bruno' : path.basename(file).replace(/\.(postman_collection\.)?(json|ya?ml)$/i, '');
+      const fallbackName = isBrunoLinkFile(file) ? path.basename(path.dirname(`/${file}`)) || 'bruno' : path.basename(file).replace(/\.(postman_collection\.)?(json|ya?ml)$/i, '');
       const id = slugId(peek.name ?? fallbackName, new Set(all.map((l) => l.id)));
       if (!LINK_ID.test(id)) throw new Error('No usable name for the collection');
       if (pick.unmatched !== undefined && pick.unmatched !== 'passthrough' && pick.unmatched !== 'fail') throw new Error('unmatched must be "passthrough" or "fail"');
@@ -1552,7 +1565,7 @@ export class MockCollectionsCore {
 
   /**
    * Reads and checks a collection inside the workspace: its format, its name (Postman `info.name`, OpenAPI / Swagger
-   * `info.title`, the Insomnia workspace, Bruno's `bruno.json`) and — CONTRACTS §24.4 — the environments an Insomnia
+   * `info.title`, the Insomnia workspace, Bruno's root file) and — CONTRACTS §24.4 — the environments an Insomnia
    * or Bruno collection offers (names only).
    */
   private async peekFile(rel: string, folderPath: string): Promise<{ format: CollectionFormat; name?: string; environments: string[] }> {
@@ -1568,10 +1581,10 @@ export class MockCollectionsCore {
     if (r.problem !== undefined) throw new Error(r.problem);
     const detected = parsers.detectFormat(r.value);
     if (!detected.format) throw new Error(`${rel}: ${detected.problem ?? NOT_A_COLLECTION}`);
-    if (detected.format === 'insomnia') {
-      if (!parsers.parseInsomniaDoc) throw new Error(`${rel}: Insomnia files can't be read here`);
-      const src = parsers.parseInsomniaDoc(r.value, {});
-      return { format: 'insomnia', name: named(src.name), environments: src.environments };
+    if (detected.format === 'insomnia' || detected.format === 'bruno') {
+      const src = this.sourceParser(detected.format)?.(r.value, {});
+      if (!src) throw new Error(`${rel}: ${formatLabel(detected.format)} files can't be read here`);
+      return { format: detected.format, name: named(src.name), environments: src.environments };
     }
     const info = (r.value as { info?: { name?: unknown; title?: unknown } }).info;
     return { format: detected.format, name: named(detected.format === 'postman' ? info?.name : info?.title), environments: [] };
@@ -2985,7 +2998,7 @@ export class MockCollectionsCore {
       const editable = (parsed.format === 'postman' || parsed.format === 'openapi') && !yaml && !isBrunoLinkFile(e.link.file);
       if (mode === 'merge' && existing?.generated) return copy(existing.name, existing.body, mergedFrom(existing.body), 'the example is generated from the schema');
       if (!editable) {
-        const why = yaml ? 'OpenAPI YAML files are not edited here' : `${formatLabel(parsed.format)} files are not edited here`;
+        const why = `${formatLabel(parsed.format)}${yaml && parsed.format === 'openapi' ? ' YAML' : ''} files are not edited here`;
         return mode === 'merge' && existing ? copy(existing.name, existing.body, mergedFrom(existing.body), why) : copy(addName(ep.examples.map((x) => x.name), `${status} (from the server, ${day})`), undefined, fresh, why);
       }
       const { text, rel } = await this.collectionText(e);
@@ -3064,12 +3077,12 @@ export class MockCollectionsCore {
 }
 
 /**
- * CONTRACTS §24.4: why a Swagger / Insomnia file or a Bruno folder outside the project isn't copied in (a copy without
- * credentials can't be made for them in this release, and a Bruno collection is a whole folder).
+ * CONTRACTS §24.4: why a Swagger / Insomnia / Bruno file or a Bruno folder outside the project isn't copied in (a copy
+ * without credentials can't be made for them in this release, and a Bruno collection is mostly a whole folder).
  */
 export function copyRefusal(fileName: string, format: CollectionFormat): string {
   const shown = cleanLine(fileName, 120);
-  if (format === 'bruno') return `${shown} is outside the project. A Bruno collection is a folder: put the folder in the project (e.g. api/), then choose its bruno.json.`;
+  if (isBrunoLinkFile(fileName)) return `${shown} is outside the project. A Bruno collection is a folder: put the folder in the project (e.g. api/), then choose its ${/\.yml$/i.test(fileName) ? 'opencollection.yml' : 'bruno.json'}.`;
   return `${shown} is outside the project. Put the ${formatLabel(format)} file in the project (e.g. api/) and choose it there: a copy without credentials can't be made for this format yet.`;
 }
 

@@ -27,6 +27,7 @@ describe('devices', () => {
     expect(classifyDevice({ id: 'linux', targetPlatform: 'linux-x64' })).toBe('desktop');
     expect(classifyDevice({ id: 'x', targetPlatform: 'fuchsia' })).toBe('unknown');
     expect(kindFromId('windows')).toBe('desktop');
+    expect(kindFromId('flutter-tester')).toBe('desktop'); // `flutter devices` doesn't list it
     expect(kindFromId('emulator-5556')).toBe('android-emulator');
     expect(kindFromId('web-server')).toBe('web');
     expect(kindFromId('PIXEL0001')).toBeUndefined();

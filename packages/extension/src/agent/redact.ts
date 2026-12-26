@@ -581,8 +581,8 @@ function redactInside(text: string, nested: number): string {
   return redactUrlsIn(text);
 }
 
-/** The last value may be cut (a truncated body): it ends with the text. */
-const PAIR = /("((?:[^"\\]|\\.)*)"\s*:\s*)("(?:[^"\\]|\\.)*(?:"|\\?$)|-?\d[\d.eE+-]*|true|false|null)/g;
+/** The last value may be cut (a truncated body): it ends with the text. No name begins at an escaped quote: each would be read to the end. */
+const PAIR = /((?<!\\)"((?:[^"\\]|\\.)*)"\s*:\s*)("(?:[^"\\]|\\.)*(?:"|\\?$)|-?\d[\d.eE+-]*|true|false|null)/g;
 
 /** Fallback for text that isn't valid JSON: redact `"name": value` pairs by regex. */
 export function redactJsonLikeText(text: string): string {
@@ -627,7 +627,7 @@ const HEADER_LINE = /^([A-Za-z0-9_-]+)([ \t]*:[ \t]*)(\S.*)$/gm;
  */
 export function redactFrameText(text: string): string {
   const t = text.trimStart();
-  if (t.startsWith('{') || t.startsWith('[')) {
+  if (/^[[{"]/.test(t)) {
     try {
       return redactJsonText(text);
     } catch {
@@ -640,9 +640,37 @@ export function redactFrameText(text: string): string {
   return lines.includes('"') ? redactJsonLikeText(lines) : redactSecretValues(lines);
 }
 
+/** CONTRACTS §27.4: how long a message of the app may be to be compared with a rule of an agent: what `get_frames` has of one. */
+export const AGENT_VIEW_MAX_CHARS = 64 * 1024;
+
+/** CONTRACTS §27.4: what the rules of agents are compared with while secrets are redacted: exactly what the tools show. */
+export function agentView(what: 'url' | 'message', text: string): string | undefined {
+  if (what === 'url') return redactUrl(text);
+  return text.length > AGENT_VIEW_MAX_CHARS ? undefined : redactFrameText(text);
+}
+
+/**
+ * CONTRACTS §27.4: a frame that a WebSocket mock sent. The `{{$.…}}` of a mock of the user took values out of a message of the app as it was
+ * (those of an agent's have them redacted already). In JSON the rules that hid one there hide it here; JSON inside it breaks that, and then more
+ * is hidden.
+ */
+export function redactMockFrameText(text: string): string {
+  try {
+    JSON.parse(text);
+    return redactFrameText(text);
+  } catch {
+    // `{"x":{\"token\":…}}`: the inside of a text, without its quotes
+    return redactLogLine(redactFrameText(text.replace(/\\(["\\/])/g, '$1')))
+      .split('"')
+      .map((s) => redactSecretValues(s, true))
+      .join('"');
+  }
+}
+
 const LOG_PAIR = /([A-Za-z0-9_.-]+)(["']?\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s,;&)]+)/g;
 /** REVIEW-7 #8: `context.log('token', value)` → `token <value>`: a sensitive name, whitespace, the value (optionally after "to" / "is" …). */
 const LOG_WS_PAIR = /(^|[\s,;(\[{])([A-Za-z0-9_.-]+)(\s+)(?:(to|is|was|as|for|of|=)(\s+))?([^\s,;)}]+)/gi;
+const NAME_WORD = /^[("'`[{<]*([A-Za-z0-9_.-]*[A-Za-z0-9_-])["'`:]*$/;
 /** REVIEW-7 #8: well-known credential prefixes (GitHub, Stripe, Slack, AWS access keys, Google API keys). */
 const TOKEN_PREFIX = /^(gh[pousr]_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{10,}|[sr]k_(live|test)_[A-Za-z0-9]{6,}|xox[abprs]-[A-Za-z0-9-]{6,}|AKIA[0-9A-Z]{12,}|AIza[0-9A-Za-z_-]{20,})/;
 const WORD_EDGE = /^([("'`\[{<]*)(.*?)([)"'`\]}>,;:.!?]*)$/s;
@@ -689,9 +717,13 @@ function redactLogLineText(line: string): string {
       return `${lead}${name}${sp}${link ? `${link}${sp2}` : ''}${REDACTED}${/[\]"'.]+$/.exec(value)?.[0] ?? ''}`;
     })
     .split(/(\s+)/)
-    .map((word) => {
+    .map((word, n, all) => {
       const m = WORD_EDGE.exec(word);
-      if (!m || !m[2] || m[2] === REDACTED) return word;
+      if (!m || !m[2] || word.includes(REDACTED)) return word;
+      // LOG_WS_PAIR takes words two by two: `login failed for password hunter2x` has the name where it looks for a value. Prose goes on there
+      // ("unexpected token in"), so only what has a digit.
+      const name = n > 1 && /\d/.test(m[2]) ? NAME_WORD.exec(all[n - 2])?.[1] : undefined;
+      if (name !== undefined && sensitive(name)) return `${m[1]}${REDACTED}${m[3]}`;
       return isOpaqueToken(m[2]) || TOKEN_PREFIX.test(m[2]) ? `${m[1]}${REDACTED}${m[3]}` : word;
     })
     .join('');

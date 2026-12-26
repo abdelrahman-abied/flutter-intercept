@@ -39,12 +39,13 @@
  */
 import * as crypto from 'crypto';
 import { EventEmitter } from 'events';
-import type { ClientCertificate, Exchange, GrpcBreakerEvent, LearnedPassthrough, GrpcEdit, RequestEdit, ResponseEdit, GrpcProxyCodec, InterceptProxy, InterceptProxyOptions, ReplayEntry, ReplayOptions, RequestHandler, Rule, RuleAction, SendRequest, WsEdit, WsOutgoing } from '@flutter-intercept/proxy';
+import type { AgentView, ClientCertificate, Exchange, GrpcBreakerEvent, LearnedPassthrough, GrpcEdit, RequestEdit, ResponseEdit, GrpcProxyCodec, InterceptProxy, InterceptProxyOptions, ReplayEntry, ReplayOptions, RequestHandler, Rule, RuleAction, SendRequest, WsEdit, WsOutgoing } from '@flutter-intercept/proxy';
 // PERF-1 #1: the dependency-free subpath, so activation never evaluates the proxy (and mockttp).
 import { parseHostPattern } from '@flutter-intercept/proxy/hosts';
 import { targetsProxy } from '@flutter-intercept/proxy/grpc-meta';
 import { LEARNED_MAX } from '@flutter-intercept/proxy/learned-meta';
 import type { NetworkProfile } from '@flutter-intercept/proxy/network';
+import { AGENT_RULE_ID } from './agent/types';
 import type { GrpcMessageEncoder } from './grpc/service';
 import type { SessionWarning } from './ui/protocol';
 import type { VmHostDeps } from './vm/types';
@@ -70,7 +71,7 @@ export type ProxyLike = Pick<
   | 'setTlsPassthrough' | 'tlsPassthrough' | 'setClientCertificates'
   | 'setGrpcDecryptHosts' | 'grpcSupport' | 'setGrpcDecryptAll' | 'setGrpcCodec' | 'setHttpPinLearning' | 'setHandler'
   | 'learnedPassthrough' | 'forgetLearnedPassthrough' | 'setAutoPassthrough' | 'autoPassthrough'
-  | 'sendWsMessage' | 'setCheckRule'
+  | 'sendWsMessage' | 'setCheckRule' | 'setAgentView'
 >;
 
 /** CONTRACTS §20.2: one learned passthrough host as Status / agents show it (`until` absent = until the proxy stops). */
@@ -514,6 +515,8 @@ export class InterceptProxyHost extends EventEmitter implements ProxyHost {
   private grpcCodec?: GrpcProxyCodec;
   /** CONTRACTS §22.1: request handlers by id (stateful mocks), re-applied to every new proxy. */
   private readonly handlers = new Map<string, RequestHandler>();
+  /** CONTRACTS §27.4: re-applied to every new proxy. */
+  private agentView?: AgentView;
   // CONTRACTS §19.3
   private decryptAll = false;
   private httpPinLearning = true;
@@ -583,6 +586,7 @@ export class InterceptProxyHost extends EventEmitter implements ProxyHost {
         if (isAddrInUse(e)) continue;
         throw e;
       }
+      if (this.agentView) proxy.setAgentView(this.agentView);
       proxy.setRules(this.proxyRules);
       if (this.upstream) {
         try {
@@ -820,6 +824,12 @@ export class InterceptProxyHost extends EventEmitter implements ProxyHost {
     if (this.proxy) this.applyHandler(this.proxy, id, fn);
   }
 
+  /** CONTRACTS §27.4: what the rules of agents are compared with. Kept across restarts. */
+  setAgentView(view: AgentView | undefined): void {
+    this.agentView = view;
+    this.proxy?.setAgentView(view);
+  }
+
   private applyHandler(proxy: ProxyLike, id: string, fn: RequestHandler | undefined): void {
     try {
       proxy.setHandler(id, fn);
@@ -865,7 +875,9 @@ export class InterceptProxyHost extends EventEmitter implements ProxyHost {
 
   private applyRules(): void {
     const gen = ++this.rulesGen;
-    const { kept: rules, problems: selfProblems } = this.dropSelfMaps(this.rules);
+    const { kept, problems: selfProblems } = this.dropSelfMaps(this.rules);
+    // CONTRACTS §27.4: told by the id, so no edit in the panel and no restart loses it
+    const rules = kept.map((r) => (r.id.startsWith(AGENT_RULE_ID) ? { ...r, byAgent: true as const } : r));
     if (!rules.some(needsResolve)) {
       this.proxyRules = [...rules, ...this.collectionRules];
       this.proxy?.setRules(this.proxyRules);
@@ -1467,10 +1479,10 @@ export class InterceptProxyHost extends EventEmitter implements ProxyHost {
 
   /**
    * CONTRACTS §26.9: the resilience check's rule, before all others. Only passed on, never kept: it is not in `getRules()`,
-   * and a proxy that starts later doesn't have it.
+   * and a proxy that starts later doesn't have it. `app` (§27.2): not for requests known to be another app's.
    */
-  setCheckRule(rule: Rule | undefined): void {
-    if (this.proxy) this.proxy.setCheckRule(rule);
+  setCheckRule(rule: Rule | undefined, opts?: { app?: string }): void {
+    if (this.proxy) this.proxy.setCheckRule(rule, opts);
     else if (rule) throw new Error('The proxy is not running.');
   }
 

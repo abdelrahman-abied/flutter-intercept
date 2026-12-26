@@ -7,8 +7,10 @@
  *   value) the first time it is read; it is stored ("materialised") only on its first change, so reads never grow the
  *   store. `counts`, `items` without a scope and `dump` see stored scopes only.
  * - Request bodies: a body that parses as JSON is accepted whatever its content-type (Dart's `http` sends
- *   `text/plain` for a string body); `415` for `application/json-patch+json`, form and multipart bodies, and for a
- *   non-JSON content-type whose body doesn't parse. An empty body is `{}` for create, `400` for replace / patch.
+ *   `text/plain` for a string body); `415` for form and multipart bodies, and for a non-JSON content-type whose body
+ *   doesn't parse. An empty body is `{}` for create, `400` for replace / patch.
+ * - `application/json-patch+json` (CONTRACTS §27.7, `jsonPatch.ts`) on `PATCH` only, elsewhere `415`: all or nothing;
+ *   the record that comes out is stored like any other `PATCH` (id first, scope fields and `writeOnly` as below).
  * - `writeOnly` fields are never stored (so never answered, listed, dumped).
  * - Create: the POST example's response body is used as the base when it is a JSON object; the id goes first.
  * - Paging without a size parameter in the request uses 20 per page. Sorting: `sort=name`, `sort=-name`,
@@ -18,6 +20,7 @@
  *   collection's starting snapshot).
  * - `problems` lists store-full refusals and seed records left out (unique lines, at most 20).
  */
+import { applyJsonPatch, JSON_PATCH_TYPE } from './jsonPatch';
 import {
   cleanJson,
   copyKey,
@@ -173,6 +176,11 @@ function isJsonType(ct: string | undefined): boolean {
   if (!ct) return false;
   const base = lower(ct.split(';')[0].trim());
   return base === JSON_TYPE || base.endsWith('/json') || base.endsWith('+json');
+}
+
+/** The request's media type, lower case, without parameters; `''` when it names none. */
+function baseType(req: StoreRequest): string {
+  return typeof req.contentType === 'string' ? lower(req.contentType.split(';')[0].trim()) : '';
 }
 
 /** JSON text of a store value: numbers as the seed or the app wrote them (REVIEW-16 #15c). */
@@ -980,27 +988,35 @@ export class ResourceStore {
     return this.error(507, 'store_full', `The stateful mock can't keep this: ${reason}. Reset the data or remove records.`, `${st.label}: store full (${reason})`);
   }
 
-  /** The request body as a JSON object, or the error answer. */
-  private readBody(st: State, req: StoreRequest, allowEmpty: boolean): { rec: Rec } | { answer: StoreAnswer } {
+  /** The request body as parsed JSON (undefined: empty, when that is allowed), or the error answer. */
+  private readJson(st: State, req: StoreRequest, allowEmpty: boolean, patch: boolean): { value: unknown } | { answer: StoreAnswer } {
     const body = req.body;
     if (body?.truncated) {
       return { answer: this.error(413, 'too_large', 'The request body is over 5 MB.', `${st.label}: rejected, body over 5 MB`) };
     }
-    const ct = typeof req.contentType === 'string' ? lower(req.contentType.split(';')[0].trim()) : '';
+    const ct = baseType(req);
     const unsupported = (): { answer: StoreAnswer } => ({
       answer: this.error(415, 'unsupported_media_type', 'Send the body as a JSON object (application/json).', `${st.label}: rejected, body is ${oneLine(ct || 'not JSON', 60)}`),
     });
-    if (ct === 'application/json-patch+json' || ct === 'application/x-www-form-urlencoded' || ct.startsWith('multipart/')) return unsupported();
+    if ((ct === JSON_PATCH_TYPE && !patch) || ct === 'application/x-www-form-urlencoded' || ct.startsWith('multipart/')) return unsupported();
     const text = typeof body?.text === 'string' ? body.text : '';
     if (text.trim() === '') {
-      if (allowEmpty) return { rec: nullObject() };
-      return { answer: this.error(400, 'bad_request', 'The request body is empty: send a JSON object.', `${st.label}: rejected, empty body`) };
+      if (allowEmpty) return { value: undefined };
+      return { answer: this.error(400, 'bad_request', `The request body is empty: send a JSON ${patch ? 'Patch' : 'object'}.`, `${st.label}: rejected, empty body`) };
     }
     const parsed = parseJsonText(text);
     if (!parsed.ok) {
       if (ct && !isJsonType(ct)) return unsupported();
       return { answer: this.error(400, 'bad_request', "The request body isn't valid JSON.", `${st.label}: rejected, body isn't JSON`) };
     }
+    return { value: parsed.value };
+  }
+
+  /** The request body as a JSON object, or the error answer. */
+  private readBody(st: State, req: StoreRequest, allowEmpty: boolean): { rec: Rec } | { answer: StoreAnswer } {
+    const parsed = this.readJson(st, req, allowEmpty, false);
+    if ('answer' in parsed) return parsed;
+    if (parsed.value === undefined) return { rec: nullObject() };
     if (!isRecord(parsed.value)) {
       return { answer: this.error(400, 'bad_request', 'The request body must be a JSON object.', `${st.label}: rejected, body isn't a JSON object`) };
     }
@@ -1009,6 +1025,26 @@ export class ResourceStore {
       return { answer: this.error(400, 'bad_request', `The request body can't be stored: ${c.ok ? 'not an object' : c.reason}.`, `${st.label}: rejected, body too deep`) };
     }
     return { rec: this.withoutWriteOnly(st, c.value) };
+  }
+
+  /** CONTRACTS §27.7: `record` with the request's JSON Patch applied to a copy of it, or the error answer. */
+  private readPatched(st: State, req: StoreRequest, id: string, record: Rec): { rec: Rec } | { answer: StoreAnswer } {
+    const parsed = this.readJson(st, req, false, true);
+    if ('answer' in parsed) return parsed;
+    // `writeOnly` fields are never kept, so an operation on one can't find it: passed over like a dropped field
+    const r = applyJsonPatch(record, parsed.value, st.res.writeOnly.filter((w) => w !== st.res.idField));
+    const shown = oneLine(id, MAX_NOTE_ID);
+    if (!r.ok) {
+      const what = `${r.operation !== undefined ? `operation ${r.operation}: ` : ''}${r.reason}`;
+      if (r.status === 507) return { answer: this.full(st, what) };
+      const [code, text] = r.status === 409 ? ['conflict', `The JSON Patch doesn't fit ${st.res.name} ${shown}`] : ['bad_request', 'The JSON Patch is wrong'];
+      return { answer: this.error(r.status, code, `${text} (${what}). Nothing was changed.`, `${st.label}: patch refused, ${what}`, id) };
+    }
+    // the same id written another way (`"1"` for 1) keeps the type it has; anything else would be another record
+    if (idText(r.record[st.res.idField]) !== id) {
+      return { answer: this.error(409, 'conflict', `The JSON Patch changes the ${st.res.idField} of ${st.res.name} ${shown}. Nothing was changed.`, `${st.label}: patch refused, it changes the ${oneLine(st.res.idField, MAX_NOTE_ID)}`, id) };
+    }
+    return { rec: r.record };
   }
 
   private itemIdOf(st: State, params: Record<string, string>): string {
@@ -1087,7 +1123,9 @@ export class ResourceStore {
     const id = this.itemIdOf(st, params);
     const existing = id ? this.readScope(st, params).index.get(id) : undefined;
     if (!existing) return this.notFound(st, op, id);
-    const read = this.readBody(st, req, false);
+    // a JSON Patch gives the whole record, as a PUT does; a JSON object is merged into the old one
+    const jsonPatch = op === 'patch' && baseType(req) === JSON_PATCH_TYPE;
+    const read = jsonPatch ? this.readPatched(st, req, id, existing) : this.readBody(st, req, false);
     if ('answer' in read) return read.answer;
     const body = read.rec;
     const scope = this.writeScope(st, params);
@@ -1098,7 +1136,7 @@ export class ResourceStore {
     const idField = st.res.idField;
     const rec = nullObject();
     copyKey(rec, idField, old);
-    if (op === 'patch') {
+    if (op === 'patch' && !jsonPatch) {
       for (const k of Object.keys(old)) if (k !== idField) copyKey(rec, k, old);
     }
     for (const k of Object.keys(body)) if (k !== idField) copyKey(rec, k, body);

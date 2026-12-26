@@ -10,7 +10,8 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import type { Body, Exchange, Frame } from '@flutter-intercept/proxy';
-import { Headers, ownHeaderEntries, redactBody, redactFrameText, redactGrpcMetadata, redactHeaders, redactSecretValues, redactText, redactUrl } from './redact';
+import { Headers, ownHeaderEntries, redactBody, redactFrameText, redactGrpcMetadata, redactHeaders, redactMockFrameText, redactSecretValues, redactText, redactUrl } from './redact';
+import { isWsMocked } from './shared';
 import { redactJsonValue } from './samples';
 import { agentState } from './shared';
 
@@ -112,12 +113,13 @@ const OPCODES: Record<string, number> = { text: 1, binary: 2, close: 8, ping: 9,
 function frameFields(e: Exchange, redact: boolean): Record<string, unknown> {
   if (!e.kind || !e.frames?.length || e.kind === 'grpc') return {};
   const text = (t: string | undefined) => (t === undefined ? '' : redact ? redactFrameText(t) : t);
+  const mocked = redact && isWsMocked(e);
   if (e.kind === 'websocket') {
     return {
       _webSocketMessages: e.frames.map((f) => {
         // Redacted: binary summarised like get_frames (REVIEW-5 #17).
         const bytes = f.base64 !== undefined && f.text === undefined;
-        const data = bytes ? (redact ? `[binary ${f.size} bytes]` : f.base64!) : text(f.text);
+        const data = bytes ? (redact ? `[binary ${f.size} bytes]` : f.base64!) : mocked && f.dir === 'receive' && f.text !== undefined ? redactMockFrameText(f.text) : text(f.text);
         return {
           type: f.dir,
           time: finiteOr(f.at, 0) / 1000,

@@ -23,6 +23,7 @@ export function fakeProxy(opts: InterceptProxyOptions, overrides: object = {}): 
     abort: () => undefined,
     sendWsMessage: () => undefined,
     setCheckRule: () => undefined,
+    setAgentView: () => undefined,
     on: (ev: string, l: (...a: unknown[]) => void) => ee.on(ev, l),
     emit: (ev: string, ...a: unknown[]) => ee.emit(ev, ...a),
     openLan: async (o: { host: string; port?: number }) => ({ host: o.host, port: o.port ?? 0 }),

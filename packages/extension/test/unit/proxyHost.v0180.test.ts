@@ -25,10 +25,11 @@ describe('the rule of the resilience check', () => {
     const { host, proxies } = setup();
     await host.start();
     host.setCheckRule(rule);
-    expect(proxies[0].setCheckRule.mock.calls).toEqual([[rule]]);
+    host.setCheckRule(rule, { app: 'android:1' }); // CONTRACTS §27.2
+    expect(proxies[0].setCheckRule.mock.calls).toEqual([[rule, undefined], [rule, { app: 'android:1' }]]);
     expect(host.getRules()).toEqual([]);
     host.setCheckRule(undefined);
-    expect(proxies[0].setCheckRule).toHaveBeenLastCalledWith(undefined);
+    expect(proxies[0].setCheckRule).toHaveBeenLastCalledWith(undefined, undefined);
   });
 
   it('is not kept: a proxy that starts later doesn\'t get it, in no form', async () => {

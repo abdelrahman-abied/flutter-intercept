@@ -23,6 +23,8 @@ const common = {
   jsxImportSource: 'preact',
   logLevel: 'info',
   legalComments: 'none',
+  // The proxy's modules from their source: its dist is CommonJS, of which every export would be kept, used or not.
+  alias: { '@flutter-intercept/proxy': join(root, '../proxy/src') },
 };
 
 const app = {

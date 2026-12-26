@@ -29,12 +29,12 @@ object Collections {
     private val ORIGIN_SHAPE = Regex("""^https?://[^\s/?#<>]+$""", RegexOption.IGNORE_CASE)
     private val VAR_URL_SHAPE = Regex("""^https?://[^\s/?#]+""", RegexOption.IGNORE_CASE)
 
-    /** File chooser for a Postman collection (.json) or an OpenAPI 3 document (.json, .yaml, .yml). */
+    /** File chooser for every collection format the sidecar reads (CONTRACTS §21, §24.4, §27.7). */
     fun chooserDescriptor(): FileChooserDescriptor =
         FileChooserDescriptor(true, false, false, false, false, false)
             .withTitle("Mock from a Collection")
-            .withDescription("Choose a Postman collection (.json) or an OpenAPI 3 document (.json, .yaml, .yml).")
-            .withExtensionFilter("Postman collection or OpenAPI", "json", "yaml", "yml")
+            .withDescription("Choose a Postman collection, an OpenAPI or Swagger file, an Insomnia export, or bruno.json / opencollection.yml in a Bruno folder.")
+            .withExtensionFilter("Postman, OpenAPI, Insomnia or Bruno", "json", "yaml", "yml")
 
     /** Why a chosen collection file path is refused, or null. Never repeats the path. */
     fun pathProblem(path: String): String? = when {

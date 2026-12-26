@@ -1,0 +1,47 @@
+00:00 +0: loading /work/err_app/integration_test/err_test.dart
+00:00 +0: plain failing
+00:00 +0 -1: plain failing [E]
+  Expected: 'Bob'
+    Actual: 'Ann'
+     Which: is different.
+            Expected: Bob
+              Actual: Ann
+                      ^
+             Differ at offset 0
+  
+  package:matcher                                     expect
+  package:flutter_test/src/widget_tester.dart 473:18  expect
+  integration_test/err_test.dart 57:5                 main.<fn>
+  ===== asynchronous gap ===========================
+  package:stream_channel                              _GuaranteeSink.add
+  build/test/listener_0.dart 56:22                    main.<fn>
+  
+00:00 +0 -1: plain uncaught
+00:00 +0 -2: plain uncaught [E]
+  type 'Null' is not a subtype of type 'String' in type cast
+  package:err_app/api.dart 11:22       new User.fromJson
+  package:err_app/api.dart 20:17       Api.user
+  ===== asynchronous gap ===========================
+  dart:async                           Zone.registerUnaryCallback
+  package:err_app/api.dart 19:15       Api.user
+  integration_test/err_test.dart 60:9  main.<fn>
+  ===== asynchronous gap ===========================
+  package:stream_channel               _GuaranteeSink.add
+  build/test/listener_0.dart 56:22     main.<fn>
+  
+00:00 +0 -2: plain test
+00:00 +0 -3: plain test [E]
+  type 'Null' is not a subtype of type 'String' in type cast
+  package:err_app/api.dart 11:22    new User.fromJson
+  package:err_app/api.dart 20:17    Api.user
+  ===== asynchronous gap ===========================
+  package:stream_channel            _GuaranteeSink.add
+  build/test/listener_0.dart 56:22  main.<fn>
+  
+00:00 +0 -3: (tearDownAll)
+00:00 +0 -3: Some tests failed.
+
+Failing tests:
+  /work/err_app/integration_test/err_test.dart: plain failing
+  /work/err_app/integration_test/err_test.dart: plain test
+  /work/err_app/integration_test/err_test.dart: plain uncaught

@@ -889,7 +889,7 @@ describe('more sources through the core (§24.4, §24.7)', () => {
   const SHOP = 'https://api.shop.example';
   const mocked = (c = core) => c.state()[0];
 
-  function putBruno(root = `${ROOT}/api/shop-bruno`): void {
+  function putBruno(root = `${ROOT}/api/shop-bruno`, name = 'shop-bruno'): void {
     const walk = (dir: string, rel: string) => {
       for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
         const abs = path.join(dir, ent.name);
@@ -897,7 +897,7 @@ describe('more sources through the core (§24.4, §24.7)', () => {
         else files.put(`${root}${rel}/${ent.name}`, fs.readFileSync(abs, 'utf8'));
       }
     };
-    walk(path.join(FIXTURES, 'shop-bruno'), '');
+    walk(path.join(FIXTURES, name), '');
   }
 
   it('Swagger 2.0', async () => {
@@ -983,6 +983,88 @@ describe('more sources through the core (§24.4, §24.7)', () => {
     await core.reload();
     await expect(core.addLink({ file: 'api/shop-bruno/bruno.json', environment: 'prod' })).rejects.toThrow(/"prod" is not an environment of this Bruno collection; it has: dev, staging/);
     expect((await core.addLink({ file: 'api/shop-bruno/bruno.json', environment: 'staging' })).id).toBe('shop-api');
+  });
+
+  it('§27.7 Bruno as YAML: a folder is walked from opencollection.yml (.yml only) and its environments are names', async () => {
+    const root = `${ROOT}/api/shop-yml`;
+    putBruno(root, 'shop-opencollection');
+    files.put(`${root}/.env`, 'TOKEN=planted-env-secret');
+    files.put(`${root}/old.bru`, 'meta {\n  name: Old\n}\nget {\n  url: https://old.example/x\n}\n');
+    files.put(`${root}/openapi.yaml`, 'openapi: 3.0.0\n');
+    files.put(FILE, link('api/shop-yml/opencollection.yml', { environment: 'dev' }));
+    await shared.reload();
+    core = makeCore();
+    await core.reload();
+    const s = mocked();
+    expect(s).toMatchObject({ format: 'bruno', name: 'Shop API', file: 'api/shop-yml/opencollection.yml' });
+    expect(s.problems).toEqual([expect.stringMatching(/^GET \/users: examples chosen by query parameters/)]); // about the store, none about the files
+    expect(s.origins).toContain(SHOP);
+    expect(core.endpoints('shop')).toHaveLength(11);
+    expect(findRule(compileRules(core.rules()), 'GET', `${SHOP}/users/7`)).toBeTruthy();
+    expect(everythingShown()).not.toMatch(/planted-env-secret|old\.example|hunter2|refresh-token-literal|live-key-123/);
+    expect(watchedFolders).toContain(`${root}/Users/Orders`);
+    // a change in one of the files
+    files.put(`${root}/Health.yml`, files.text(`${root}/Health.yml`)!.replaceAll('/health', '/healthz'));
+    expect(await core.reload()).toBe(true);
+    expect(core.endpoints('shop').some((e) => e.url.endsWith('/healthz'))).toBe(true);
+
+    files.put(FILE, JSON.stringify({ version: 1, rules: [] }));
+    await shared.reload();
+    await core.reload();
+    await expect(core.addLink({ file: 'api/shop-yml/opencollection.yml', environment: 'prod' })).rejects.toThrow(/it has: dev, staging/);
+    expect((await core.addLink({ file: 'api/shop-yml/opencollection.yml', environment: 'staging' })).id).toBe('shop-api');
+    // both formats in one folder: Bruno reads the YAML one
+    files.put(`${root}/bruno.json`, '{"version":"1","name":"Old","type":"collection"}');
+    files.put(FILE, link('api/shop-yml/bruno.json'));
+    await shared.reload();
+    core = makeCore();
+    await core.reload();
+    expect(mocked()).toMatchObject({ name: 'Old', endpoints: 1 });
+    expect(mocked().problems).toContain('This folder has an opencollection.yml too, and Bruno reads that one: link it instead of bruno.json');
+  });
+
+  it('§27.7 Bruno as one YAML file: any name, environments by name, never a file; outside the project it is not copied', async () => {
+    const one = [
+      'opencollection: "1.0.0"',
+      'info:',
+      '  name: One file',
+      'config:',
+      '  environments:',
+      '    - name: Dev EU',
+      '      variables:',
+      '        - name: baseUrl',
+      `          value: ${SHOP}`,
+      '        - name: token',
+      '          value: planted-env-value',
+      'items:',
+      '  - info: { name: Me, type: http }',
+      '    http: { method: GET, url: "{{baseUrl}}/me", auth: { type: bearer, token: planted-token } }',
+      '    examples:',
+      '      - name: OK',
+      '        response: { status: 200, body: { type: json, data: "{}" } }',
+      'bundled: true',
+      '',
+    ].join('\n');
+    files.put(`${ROOT}/api/one.yml`, one);
+    files.put(FILE, JSON.stringify({ version: 1, rules: [] }));
+    await shared.reload();
+    core = makeCore();
+    await core.reload();
+    expect(await core.environmentsOf('api/one.yml')).toEqual(['Dev EU']);
+    await expect(core.addLink({ file: 'api/one.yml', environment: 'api/dev.json' })).rejects.toThrow(/is not an environment of this Bruno collection; it has: Dev EU/);
+    expect((await core.addLink({ file: 'api/one.yml', environment: 'Dev EU' })).id).toBe('one-file');
+    await shared.reload();
+    await core.reload();
+    expect(core.state()[0]).toMatchObject({ format: 'bruno', name: 'One file', endpoints: 1, mocked: 1, problems: [], origins: [SHOP] });
+    expect(await core.reload()).toBe(false); // from the cache, with an environment that is no file
+    expect(everythingShown()).not.toMatch(/planted/);
+
+    expect(core.formatOf(one, 'one.yml')).toBe('bruno');
+    await expect(core.copyIn(one, 'one.yml', 'as-is')).rejects.toThrow(/Put the Bruno file in the project/);
+    await expect(core.copyIn(one, 'opencollection.yml', 'as-is')).rejects.toThrow(/A Bruno collection is a folder.*choose its opencollection\.yml/);
+    // the root file of a folder under another name
+    files.put(`${ROOT}/api/other.yml`, 'opencollection: "1.0.0"\ninfo:\n  name: x\n');
+    await expect(core.addLink({ file: 'api/other.yml' })).rejects.toThrow(/link the file named opencollection\.yml itself/);
   });
 
   it('Bruno: a .bru change, a new file and a removed file reload (cache key = paths + sizes + mtimes); unchanged → the cached parse', async () => {

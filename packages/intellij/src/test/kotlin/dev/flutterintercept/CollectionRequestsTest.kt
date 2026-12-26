@@ -37,8 +37,7 @@ class CollectionRequestsTest {
         assertFalse(d.isChooseMultiple)
         assertEquals("Mock from a Collection", d.title)
         assertNotNull(d.extensionFilter)
-        assertTrue(d.description.contains(".json"))
-        assertTrue(d.description.contains(".yaml"))
+        for (name in listOf("Postman", "OpenAPI", "Swagger", "Insomnia", "bruno.json", "opencollection.yml")) assertTrue(name, d.description.contains(name))
     }
 
     /** CONTRACTS §26.7: "Open HAR File…". */

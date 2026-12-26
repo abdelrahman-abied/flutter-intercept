@@ -32,10 +32,10 @@ export function canSendWs(ex: Pick<Exchange, 'id' | 'kind' | 'state' | 'captured
 export { wsPauseKey } from './state/wsDecision';
 
 /** "Message 3 from the app is held before the server gets it." */
-export function wsPauseTitle(p: Pick<WsPause, 'dir' | 'index'>): string {
+export function wsPauseTitle(p: Pick<WsPause, 'dir' | 'index'>, peer: 'server' | 'mock' = 'server'): string {
   return p.dir === 'send'
-    ? `Message ${p.index + 1} from the app is held: the server hasn't got it yet.`
-    : `Message ${p.index + 1} from the server is held: the app hasn't got it yet.`;
+    ? `Message ${p.index + 1} from the app is held: the ${peer} hasn't got it yet.`
+    : `Message ${p.index + 1} from the ${peer} is held: the app hasn't got it yet.`;
 }
 
 export const wsOriginal = (p: WsPause): { mode: WsMode; text: string } =>

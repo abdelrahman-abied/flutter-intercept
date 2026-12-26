@@ -152,6 +152,36 @@ describe('the setting flutterIntercept.appErrors', () => {
     expect(seen).toEqual([true, false]);
   });
 
+  // CONTRACTS §27.2
+  it('says it for one app, and knows the apps again after the setting was off', async () => {
+    vi.useFakeTimers();
+    let on = true;
+    const errors = createAppErrors({ exchanges: () => [], projectRoots: () => [], appPackages: () => ['app'], enabled: () => on });
+    const told = vi.fn();
+    errors.onDidChangeAppStopped(told);
+    errors.sessionStarted('a');
+    errors.sessionStarted('b');
+    errors.appIs('a', 'android:1');
+    errors.appIs('b', 'ios:2');
+    errors.stopped('a', 'exception');
+    expect([errors.appStopped, errors.isStopped('android:1'), errors.isStopped('ios:2'), errors.isStopped('ios:3')]).toEqual([true, true, false, false]);
+    errors.stopped('b', 'other'); // nothing new for "any app", but for this one
+    expect(errors.isStopped('ios:2')).toBe(true);
+    expect(told).toHaveBeenCalledTimes(2);
+    errors.sessionEnded('b');
+    expect(errors.isStopped('ios:2')).toBe(false);
+    expect(told).toHaveBeenCalledTimes(3);
+
+    on = false;
+    errors.settingChanged();
+    on = true;
+    errors.settingChanged();
+    errors.console('a', thrown('Bad state: no'));
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(errors.errors().map((e) => e.app)).toEqual(['android:1']);
+    errors.dispose();
+  });
+
   it('after dispose nothing starts again', () => {
     const { errors, set } = make();
     errors.dispose();

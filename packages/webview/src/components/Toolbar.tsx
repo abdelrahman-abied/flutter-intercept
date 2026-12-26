@@ -14,6 +14,7 @@ import { shortRouteLabel } from './actions';
 import { Button, MenuButton, type MenuItem } from './bits';
 import { Icon } from './Icon';
 import { AppErrorsControl } from './AppErrors';
+import { AppChips } from './Apps';
 import { FilterChip, IssuesControl } from './Issues';
 import { OpenFileControl } from './OpenedFile';
 import { CheckControl } from './Resilience';
@@ -32,9 +33,9 @@ export function Toolbar() {
   const browserHidden = hiddenBrowserCount(all, filters);
   // CONTRACTS §26.5: how many requests are from before the last restart; without one there is nothing to leave out.
   const old = useMemo(() => {
-    const runs = appRuns(state.exchanges);
+    const runs = appRuns(state.exchanges, state.insight.apps);
     return runs.over.size ? state.exchanges.filter((e, i) => beforeRestart(runs, e, i)).length : 0;
-  }, [state.exchanges]);
+  }, [state.exchanges, state.insight.apps]);
   const alerts = authAlerts(state.authFlows);
   const collections = status.collections ?? [];
   const picked = exchangeById(state, state.compareId);
@@ -179,6 +180,7 @@ export function Toolbar() {
               </button>
             )}
           </div>
+          {!file && <AppChips />}
           {!file && <><AppErrorsControl /><IssuesControl /><CheckControl /></>}
           {filters.issue && (
             <FilterChip text={filters.issue.label} title={`Only the requests of this issue are listed: ${filters.issue.label}`}

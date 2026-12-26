@@ -1,3 +1,4 @@
+import { flushHead } from './proxy-util';
 import type * as http from 'http';
 import { STATUS_CODES } from 'http';
 import type * as stream from 'stream';
@@ -253,7 +254,7 @@ function attach(id: string, req: http.IncomingMessage, raw: http.ServerResponse,
     const r = (writeHead as (...x: unknown[]) => unknown).apply(this, a);
     if (flush) {
       try {
-        this.flushHeaders();
+        flushHead(this);
       } catch {
         /* ignore */
       }

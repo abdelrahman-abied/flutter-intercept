@@ -269,7 +269,7 @@ describe('rules on gRPC-Web calls', () => {
     });
   }
 
-  it('grpcMock without messages and a non-zero code is trailers-only; block → trailers-only 14; mutate has no effect (note)', async () => {
+  it('grpcMock without messages and a non-zero code is trailers-only; block → trailers-only 14; mutate without a schema: unchanged (note)', async () => {
     proxy.setRules([rule('m', '*/t.Web/Unary', { kind: 'grpcMock', code: 7 })]);
     let r = await call('/t.Web/Unary');
     expect(r.headers['grpc-status']).toBe('7');
@@ -283,8 +283,8 @@ describe('rules on gRPC-Web calls', () => {
     proxy.setRules([rule('mu', '*/t.Web/Unary', { kind: 'mutate', ops: [{ path: '$.a', op: 'null' }] })]);
     r = await call('/t.Web/Unary', { message: 'm' });
     expect(r.frames[0].payload.toString()).toBe('echo:m');
-    const mu = await waitFor(proxy, (e) => done('/t.Web/Unary')(e) && notesOf(e).includes('Mutate'));
-    expect(notesOf(mu)).toMatch(/Mutate rules edit JSON bodies/);
+    const mu = await waitFor(proxy, (e) => done('/t.Web/Unary')(e) && notesOf(e).includes('mutate:'));
+    expect(notesOf(mu)).toContain('mutate: no schema for /t.Web/Unary; messages were forwarded unchanged.');
   });
 
   it('a preflight for a gRPC-Web call that a grpcMock answers is answered locally', async () => {

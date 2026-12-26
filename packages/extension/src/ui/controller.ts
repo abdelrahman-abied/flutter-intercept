@@ -17,9 +17,7 @@
  * `openViolation`, `generateModel`, `generateFixture` go through injected deps (`error` on failure).
  *
  * CONTRACTS §11: `status` (with `warnings`) after every host 'warnings' event; rules can't be made from read-only
- * `captured: 'vm-profile'` exchanges (nor resent); WebSocket exchanges only get block rules (ws(s):// patterns
- * only block / fault). WebSocket/SSE
- * exchanges are sent to the panel with at most UI_MAX_FRAMES newest frames (and UI_MAX_FRAME_CHARS of payload);
+ * `captured: 'vm-profile'` exchanges (nor resent). WebSocket/SSE exchanges are sent to the panel with at most UI_MAX_FRAMES newest frames (and UI_MAX_FRAME_CHARS of payload);
  * the rest is folded into `framesDropped` (the agent API reads the host's full list).
  *
  * CONTRACTS §12.7 (v0.6.0): the host's rule list is `[...shared, ...personal]` (`setSharedRules` replaces the
@@ -62,7 +60,11 @@
  * with every snapshot and on change, `openErrorSource` through the injected `openStackFrame`. Opened files
  * (src/ui/openedTraffic.ts): `exchange(id)` finds their `open-…` ids and only theirs, everything that lists traffic reads
  * the host and so never sees them. The resilience check (src/ui/faultCheck.ts): `faultRun` on `ready` and on change.
- * On `ready`: snapshot, appErrors, contract, authFlows, trafficIssues, faultRun, openedTraffic, recordings.
+ *
+ * CONTRACTS §27 (v0.19.0): `apps` (injected list, src/ui/apps.ts) on `ready`, also when it is empty, and on change; a check may
+ * be for one of them, and agents run the same check (`agentCheck`). `createRuleFromExchange` on a WebSocket makes a `wsMock`; what
+ * isn't in it goes to the panel that asked, as `notes` of the first `rules` with the new rule.
+ * On `ready`: snapshot, appErrors, apps, contract, authFlows, trafficIssues, faultRun, openedTraffic, recordings.
  */
 import * as fs from 'fs';
 import * as path from 'path';
@@ -93,6 +95,8 @@ import { OpenedTrafficView, readTrafficFile } from './openedTraffic';
 import { LEARNED_SHOWN_MAX } from '@flutter-intercept/proxy/learned-meta';
 import type { ClientCertUi } from './clientCertUi';
 import type { MockCollectionsHost } from '../mocks/service';
+import type { AgentCheck } from '../agent/shared';
+import type { AppList } from './apps';
 import type { AgentStatus, AuthFlowSummary, ContractSummary, ExportFormat, GrpcDecoded, GrpcStatus, HostMsg, SessionWarning, Status, TrafficIssue, ViewMsg } from './protocol';
 
 export type { GrpcDecoded, GrpcDecodedMessage, GrpcStatus } from './protocol';
@@ -103,7 +107,7 @@ import { decodeGrpcForPanel } from './grpcHost';
 // QUALITY-1 Q3: moved to ./validate, ./views and ./grpcHost; re-exported so existing imports keep working.
 export { InvalidMessageError, MAX_MUTATE_OPS, validateRule, MAX_SEQUENCE_STEPS, MAX_REWRITE_HEADERS, MAX_REWRITE_REPLACEMENTS, MAX_REWRITE_REPLACE, MAX_REWRITE_TEXT_TOTAL, MAX_BODY_FILE_PATH, MAX_GRPC_MOCK_MESSAGES, MAX_GRPC_MOCK_BYTES, MAX_GRPC_MESSAGE_TEXT, validateGrpcEdit, checkBodyFile, MAX_SCRIPT_BYTES, checkScriptFile, MAX_BODY_FILE_BYTES, checkMapTarget, grpcRewriteProblem, expireTokenRule, validateRules, validateEdit, sanitizeSendHeaders, validateSendDraft, sanitizeGrpcSendHeaders, validateNetworkProfile } from './validate';
 export { pendingView, isRecordable, recordingSummary, authFlowSummaries, sharedRulesStatus, contractSummary, fixtureApi, UI_MAX_FRAMES, UI_MAX_FRAME_CHARS, UI_STREAM_UPDATE_MS, uiFrameCost, uiExchange, readOnlyReason, tunnelBlockRule, tunnelReason, ruleFromExchangeErrorMessage, snippetFor } from './views';
-export { UI_MAX_GRPC_JSON_CHARS, UI_MAX_PAUSED_JSON_CHARS, resolveGrpcEdit, grpcMockRuleFromExchange, GRPC_WEB_RESEND, grpcResendMessages, resolveSendGrpc } from './grpcHost';
+export { UI_MAX_GRPC_JSON_CHARS, UI_MAX_PAUSED_JSON_CHARS, resolveGrpcEdit, grpcMockRuleFromExchange, grpcResendMessages, resolveSendGrpc } from './grpcHost';
 
 export type Sink = (msg: HostMsg) => void;
 
@@ -128,8 +132,11 @@ export interface ControllerHost {
   abort(id: string): void;
   /** CONTRACTS §26.6: one message on an open WebSocket; throws a readable error. Optional on older hosts. */
   sendWsMessage?(id: string, message: WsOutgoing): void;
-  /** CONTRACTS §26.9: the resilience check's rule, never in `getRules()`; dropped when the proxy stops. Optional on older hosts. */
-  setCheckRule?(rule: Rule | undefined): void;
+  /**
+   * CONTRACTS §26.9: the resilience check's rule, never in `getRules()`; dropped when the proxy stops. `app` (§27.2): not for
+   * requests known to be another app's. Optional on older hosts.
+   */
+  setCheckRule?(rule: Rule | undefined, opts?: { app?: string }): void;
   on(event: 'exchange', l: (e: Exchange) => void): unknown;
   on(event: 'removed', l: (ids: string[]) => void): unknown;
   on(event: 'state', l: (running: boolean) => void): unknown;
@@ -340,9 +347,16 @@ export interface ControllerDeps {
   chooseTrafficFile?: () => Promise<string | undefined>;
   /** §26.7: shows that something takes a moment, where the IDE has a place for it. */
   withProgress?: <T>(title: string, task: () => Promise<T>) => Promise<T>;
-  /** §26.9: hot restart of the running app(s), resolved when they have started again (VS Code only). */
-  restartApp?: () => Promise<void>;
-  canRestartApp?: () => boolean;
+  /**
+   * §26.9: hot restart of every app in debug mode, or of `app` alone (§27.2), resolved when they have started again
+   * (`createCheckRestart` of src/ui/apps.ts). Absent where the IDE offers no restart.
+   */
+  restartApp?: (app?: string) => Promise<void>;
+  canRestartApp?: (app?: string) => boolean;
+
+  // ---- CONTRACTS §27 (v0.19.0). Optional: without it no `apps` message, and no check for one app alone.
+  /** §27.2: the apps of the sessions (src/ui/apps.ts); the host feeds it. */
+  apps?: AppList;
 
   // ---- CONTRACTS §16.4 (v0.10.0). Optional: without it gRPC messages are shown raw only where possible.
   /** The gRPC schema service (src/grpc/service.ts `createGrpcSchemaService`); its `onDidChange` re-broadcasts status. */
@@ -413,6 +427,10 @@ export class InterceptController {
   private openingFile = false;
   /** CONTRACTS §26.9 (only with the app errors it needs). */
   private readonly check?: FaultCheck;
+  /** CONTRACTS §27.3: the same check for the agent API. */
+  readonly agentCheck?: AgentCheck;
+  /** CONTRACTS §27.9: what "Mock this" left out, for the panel that asked; it goes with the first `rules` that has the new rule. */
+  private ruleNotes?: { to: Sink; notes: string[] };
   /** The panels were last told that there are no app errors: "Clear traffic" says so itself, not once more for the change. */
   private noErrorsShown = false;
   private readonly appErrorSubs: { dispose(): void }[] = [];
@@ -439,13 +457,16 @@ export class InterceptController {
       this.check = new FaultCheck({
         host: deps.host,
         appErrors,
+        ...(deps.apps ? { apps: deps.apps } : {}),
         ...(deps.restartApp ? { restartApp: deps.restartApp } : {}),
         ...(deps.canRestartApp ? { canRestartApp: deps.canRestartApp } : {}),
         sessions: () => this.sessions,
         interceptOn: () => deps.getEnabled(),
+        ...(deps.getAgentStatus ? { agentsMayWrite: () => deps.getAgentStatus!()?.access === 'readWrite' } : {}),
         changed: (run) => this.broadcast({ type: 'faultRun', ...(run ? { run } : {}) }),
         ...(deps.log ? { log: deps.log } : {}),
       });
+      this.agentCheck = this.check.forAgents();
       this.appErrorSubs.push(
         // At most every 250 ms (errors/service.ts)
         appErrors.onDidChange(() => {
@@ -458,6 +479,7 @@ export class InterceptController {
         appErrors.onDidChangeAppStopped(() => this.check?.onAppStopped()),
       );
     }
+    this.appsSub = deps.apps?.onDidChange(() => this.broadcast({ type: 'apps', apps: deps.apps!.list() }));
     deps.host.on('exchange', (e) => this.onExchange(e));
     deps.host.on('removed', (ids) => this.onRemoved(ids));
     // Start/stop/restart: the exchange list belongs to the proxy instance, so resend everything.
@@ -672,6 +694,7 @@ export class InterceptController {
     this.broadcast({ type: 'status', status: this.status() });
   }
 
+  private appsSub?: { dispose(): void };
   private grpcSub?: { dispose(): void };
   private collectionsSub?: { dispose(): void };
   /** CONTRACTS §21.8: ids the panel asked endpoints for since its last `ready` (most recent last). */
@@ -949,8 +972,9 @@ export class InterceptController {
    * ones are applied after the current shared ones and persisted; when the shared ones differ from the current
    * shared list (edited or removed in the panel), the new list is written to the shared file (asynchronously:
    * the shared part changes when the service reports the new file; a failed write is reported as an `error`).
+   * `told`: sentences about the new rule, for one panel only (CONTRACTS §27.9).
    */
-  applyRules(input: Rule[]): void {
+  applyRules(input: Rule[], told?: { to: Sink; notes: string[] }): void {
     const rules = validateRules(input); // drops `used`
     // CONTRACTS §18.6 / REVIEW-12 #1: a Map Remote to the proxy's own port would loop (shared rules are filtered by the host)
     const own = this.deps.host.ownListeners;
@@ -969,7 +993,12 @@ export class InterceptController {
     const current = this.sharedRules();
     const sharedChanged = !sameRules(sharedIn, current);
     if (sharedChanged && !this.deps.shared) fail('setRules', 'shared rules come from .vscode/flutter-intercept.json and cannot be changed here');
-    this.setEffective(current, personal);
+    this.ruleNotes = told?.notes.length ? told : undefined;
+    try {
+      this.setEffective(current, personal);
+    } finally {
+      this.ruleNotes = undefined;
+    }
     this.deps.saveRules(personal);
     if (sharedChanged) void this.writeShared(sharedIn).catch((e: unknown) => this.reportError('saving the shared rules', e));
   }
@@ -1013,8 +1042,15 @@ export class InterceptController {
     this.deps.host.setRules(rules);
     const ids = new Set(rules.map((r) => r.id));
     for (const id of [...this.used.keys()]) if (!ids.has(id)) this.used.delete(id);
+    this.sendRules();
+  }
+
+  private sendRules(): void {
     this.rulesDirty = false;
-    this.broadcast({ type: 'rules', rules: this.rulesView() });
+    const told = this.ruleNotes;
+    this.ruleNotes = undefined;
+    const rules = this.rulesView();
+    for (const s of this.sinks) this.send(s, { type: 'rules', rules, ...(s === told?.to ? { notes: told.notes } : {}) });
   }
 
   private sharedOrThrow(): SharedRulesDeps {
@@ -1278,6 +1314,11 @@ export class InterceptController {
     if (this.deps.appErrors) this.send(sink, { type: 'appErrors', errors: this.deps.appErrors.errors() });
   }
 
+  /** @internal (handlers) §27.2: also when there are none: the panel then drops a filter it kept for one that is gone. */
+  sendApps(sink: Sink): void {
+    if (this.deps.apps) this.send(sink, { type: 'apps', apps: this.deps.apps.list() });
+  }
+
   /** @internal (handlers) §26.4: a frame of an app error; `undefined` = the app's own line. */
   async openErrorSource(id: string, frame: number | undefined): Promise<void> {
     const err = this.deps.appErrors?.errors().find((e) => e.id === id);
@@ -1397,6 +1438,7 @@ export class InterceptController {
     this.contractQueue.clear();
     this.contractGen++;
     this.modelsSub?.dispose();
+    this.appsSub?.dispose();
     this.grpcSub?.dispose();
     this.collectionsSub?.dispose();
     this.storeSub?.dispose();
@@ -1712,10 +1754,7 @@ export class InterceptController {
   flush(): void {
     if (this.timer) clearTimeout(this.timer);
     this.timer = undefined;
-    if (this.rulesDirty) {
-      this.rulesDirty = false;
-      this.broadcast({ type: 'rules', rules: this.rulesView() });
-    }
+    if (this.rulesDirty) this.sendRules();
     for (const id of this.removed) this.pending.delete(id); // a late update of an evicted exchange
     if (this.pending.size) {
       const batch = [...this.pending.values()];

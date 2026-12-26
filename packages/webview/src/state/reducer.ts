@@ -48,7 +48,7 @@ export function reducer(state: State, action: Action): State {
     }
 
     case 'move': {
-      const list = filterExchanges(shownExchanges(state), state.filters, state.contracts, state.bodies.found);
+      const list = filterExchanges(shownExchanges(state), state.filters, state.contracts, state.bodies.found, state.insight.apps);
       if (!list.length) return state;
       const cur = state.selectedId ? list.findIndex((e) => e.id === state.selectedId) : -1;
       let idx: number;
@@ -82,7 +82,7 @@ export function reducer(state: State, action: Action): State {
       const s = showFile(state, undefined);
       const cur = paused.findIndex((e) => e.id === s.selectedId);
       const ex = paused[(cur + 1) % paused.length];
-      const visible = filterExchanges(s.exchanges, s.filters, s.contracts, s.bodies.found).some((e) => e.id === ex.id);
+      const visible = filterExchanges(s.exchanges, s.filters, s.contracts, s.bodies.found, s.insight.apps).some((e) => e.id === ex.id);
       return {
         ...s,
         view: 'traffic',
@@ -136,10 +136,13 @@ export function reducer(state: State, action: Action): State {
     }
 
     case 'editRule':
-      return { ...state, editingRuleId: action.id, view: action.id ? 'rules' : state.view, ruleTemplate: undefined };
+      return {
+        ...state, editingRuleId: action.id, view: action.id ? 'rules' : state.view, ruleTemplate: undefined,
+        ruleNotes: action.id === state.editingRuleId ? state.ruleNotes : undefined, // a double click on the open one keeps them
+      };
 
     case 'newRuleFrom':
-      return { ...state, editingRuleId: NEW_RULE, view: 'rules', ruleTemplate: action.rule };
+      return { ...state, editingRuleId: NEW_RULE, view: 'rules', ruleTemplate: action.rule, ruleNotes: undefined };
 
     case 'patchGrpcComposer':
       if (!state.composer?.grpc) return state;
@@ -208,7 +211,7 @@ export function reducer(state: State, action: Action): State {
       const filter = { id: issue.id, label: issueLabel(issue), ids: issue.ids };
       // Other filters stay unless they hide one of the requests.
       const filters = { ...s.filters, issue: filter };
-      const all = filterExchanges(s.exchanges, filters, s.contracts, s.bodies.found).length === want;
+      const all = filterExchanges(s.exchanges, filters, s.contracts, s.bodies.found, s.insight.apps).length === want;
       return { ...s, view: 'traffic', filters: all ? filters : { ...EMPTY_FILTERS, showBrowser: s.filters.showBrowser, issue: filter } };
     }
 

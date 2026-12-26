@@ -99,6 +99,8 @@ interface Group {
   calls: Target[];
   count: number;
   last: number;
+  /** Who called it last, of those that name their app (§27.2). */
+  app?: string;
   samples: Exchange[];
 }
 
@@ -132,6 +134,7 @@ function groups(exchanges: readonly Exchange[]): Map<string, Group> {
     let g = out.get(key);
     if (!g) out.set(key, (g = { key, calls: [], count: 0, last: e.startedAt, samples: [] }));
     g.count++;
+    g.app ??= e.app;
     if (g.calls.length < MAX_CALLS) g.calls.push(t);
     if (g.samples.length < MAX_SAMPLES && isJsonAnswer(e)) g.samples.push(e);
   }
@@ -144,7 +147,7 @@ function candidateOf(g: Group): (FaultCandidate & { match: Matcher }) | undefine
   const t = g.calls[0];
   // secrets in a path are blanked, as everywhere a route is shown (§25.4)
   const route = redactUrl(t.origin + t.template).slice(t.origin.length) + (t.operation ? ` (${t.operation})` : '');
-  return { key: g.key, method: 'GET', host: t.host, route: route.length > MAX_ROUTE_CHARS ? `${route.slice(0, MAX_ROUTE_CHARS)}…` : route, count: g.count, match };
+  return { key: g.key, method: 'GET', host: t.host, route: route.length > MAX_ROUTE_CHARS ? `${route.slice(0, MAX_ROUTE_CHARS)}…` : route, count: g.count, ...(g.app !== undefined ? { app: g.app } : {}), match };
 }
 
 /** What the user can choose from: at most 30, the ones the app called last first. */

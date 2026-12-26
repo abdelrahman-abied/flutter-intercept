@@ -15,6 +15,10 @@ export interface FakeHost {
   add(ex: Exchange): void;
   update(ex: Exchange, patch: Partial<Exchange>): Exchange;
   canRestart: boolean;
+  /** v0.19.0: which app called an endpoint last. */
+  withApp?(c: FaultCandidate, i: number): FaultCandidate;
+  /** Errors of other samples (dev/fake-v19.ts). */
+  moreErrors?(): AppError[];
 }
 
 const API = 'https://api.shop.example.com/v1';
@@ -69,7 +73,7 @@ const CANDIDATES: FaultCandidate[] = [
   { key: 'GET cdn.shop.example.com /config/feature-flags.json', method: 'GET', host: 'cdn.shop.example.com', route: '/config/feature-flags.json', count: 1 },
 ];
 
-export interface V18 { /** True when the message was one of §26.13 or about a held WebSocket message. */ handle(msg: ViewMsg): boolean; ready(): void; opened(id: string): Exchange | undefined }
+export interface V18 { /** True when the message was one of §26.13 or about a held WebSocket message. */ handle(msg: ViewMsg): boolean; ready(): void; opened(id: string): Exchange | undefined; startRun(keys: string[], cases: FaultCase[], restart: boolean, over?: Pick<FaultRun, 'app' | 'by'>): void }
 
 export function createV18(host: FakeHost): V18 {
   const { send, find, update } = host;
@@ -200,9 +204,9 @@ export function createV18(host: FakeHost): V18 {
     '/v1/me': { unauthorized: 'error', 'null-fields': 'error' }, '/v1/products': { empty: 'ok', timeout: 'error' },
     '/config/feature-flags.json': { empty: 'not-applicable' },
   };
-  function startRun(keys: string[], cases: FaultCase[], restart: boolean) {
+  function startRun(keys: string[], cases: FaultCase[], restart: boolean, over: Pick<FaultRun, 'app' | 'by'> = {}) {
     run = {
-      state: 'running', restart, startedAt: Date.now(),
+      state: 'running', restart, startedAt: Date.now(), ...over,
       endpoints: CANDIDATES.filter((c) => keys.includes(c.key)).map(({ key, method, host: h, route }) => ({
         key, method, host: h, route, cases: Object.fromEntries(cases.map((c) => [c, { state: OUTCOME[route]?.[c] === 'not-applicable' ? 'not-applicable' : 'waiting' }])),
       })),
@@ -236,9 +240,10 @@ export function createV18(host: FakeHost): V18 {
   const opened = (id: string) => [...open.values()].flat().find((e) => e.id === id);
   return {
     opened,
+    startRun,
     ready() {
       if (!errors.length && host.params.get('v18') !== '0') traffic();
-      send({ type: 'appErrors', errors });
+      send({ type: 'appErrors', errors: [...errors, ...(host.moreErrors?.() ?? [])] });
       if (run) send({ type: 'faultRun', run });
       for (const [id, exchanges] of open) openFile(FILES.find((f) => f.file.id === id)?.file ?? { id, name: 'Recording', kind: 'recording', count: exchanges.length, skipped: 0, problems: [] }, exchanges);
     },
@@ -286,8 +291,8 @@ export function createV18(host: FakeHost): V18 {
           setTimeout(() => send({ type: 'bodyMatches', seq: msg.seq, ids }), 30);
           return true;
         }
-        case 'getFaultEndpoints': send({ type: 'faultEndpoints', endpoints: CANDIDATES, canRestart: host.canRestart }); return true;
-        case 'startFaultRun': startRun(msg.endpoints, msg.cases, msg.restart); return true;
+        case 'getFaultEndpoints': send({ type: 'faultEndpoints', endpoints: host.withApp ? CANDIDATES.map(host.withApp) : CANDIDATES, canRestart: host.canRestart }); return true;
+        case 'startFaultRun': startRun(msg.endpoints, msg.cases, msg.restart, msg.app ? { app: msg.app } : {}); return true;
         case 'stopFaultRun':
           clearInterval(timer);
           if (run?.state === 'running') { run = { ...run, state: 'stopped' }; send({ type: 'faultRun', run }); }

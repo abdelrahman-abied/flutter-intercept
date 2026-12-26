@@ -1,0 +1,30 @@
+{"protocolVersion":"0.1.1","runnerVersion":null,"pid":1,"type":"start","time":0}
+{"suite":{"id":0,"platform":"vm","path":"/work/err_app/integration_test/err_test.dart"},"type":"suite","time":0}
+{"test":{"id":1,"name":"loading /work/err_app/integration_test/err_test.dart","suiteID":0,"groupIDs":[],"metadata":{"skip":false,"skipReason":null},"line":null,"column":null,"url":null},"type":"testStart","time":0}
+{"count":1,"time":1,"type":"allSuites"}
+{"testID":1,"result":"success","skipped":false,"hidden":true,"type":"testDone","time":4579}
+{"group":{"id":2,"suiteID":0,"parentID":null,"name":"","metadata":{"skip":false,"skipReason":null},"testCount":1,"line":null,"column":null,"url":null},"type":"group","time":4580}
+{"test":{"id":3,"name":"own code","suiteID":0,"groupIDs":[2],"metadata":{"skip":false,"skipReason":null},"line":174,"column":5,"url":"package:flutter_test/src/widget_tester.dart","root_line":70,"root_column":3,"root_url":"file:///work/err_app/integration_test/err_test.dart"},"type":"testStart","time":4580}
+{"testID":3,"messageType":"print","message":"══╡ EXCEPTION CAUGHT BY FLUTTER TEST FRAMEWORK ╞════════════════════════════════════════════════════","type":"print","time":4716}
+{"testID":3,"messageType":"print","message":"The following StateError was thrown running a test:","type":"print","time":4717}
+{"testID":3,"messageType":"print","message":"Bad state: No element","type":"print","time":4717}
+{"testID":3,"messageType":"print","message":"","type":"print","time":4717}
+{"testID":3,"messageType":"print","message":"When the exception was thrown, this was the stack:","type":"print","time":4717}
+{"testID":3,"messageType":"print","message":"#0      ListBase.firstWhere (dart:collection/list.dart:132:5)","type":"print","time":4718}
+{"testID":3,"messageType":"print","message":"#1      main.<anonymous closure> (file:///work/err_app/integration_test/err_test.dart:72:16)","type":"print","time":4718}
+{"testID":3,"messageType":"print","message":"<asynchronous suspension>","type":"print","time":4718}
+{"testID":3,"messageType":"print","message":"#2      testWidgets.<anonymous closure>.<anonymous closure> (package:flutter_test/src/widget_tester.dart:192:15)","type":"print","time":4718}
+{"testID":3,"messageType":"print","message":"<asynchronous suspension>","type":"print","time":4718}
+{"testID":3,"messageType":"print","message":"#3      TestWidgetsFlutterBinding._runTestBody (package:flutter_test/src/binding.dart:1968:5)","type":"print","time":4718}
+{"testID":3,"messageType":"print","message":"<asynchronous suspension>","type":"print","time":4718}
+{"testID":3,"messageType":"print","message":"<asynchronous suspension>","type":"print","time":4718}
+{"testID":3,"messageType":"print","message":"(elided one frame from package:stack_trace)","type":"print","time":4718}
+{"testID":3,"messageType":"print","message":"","type":"print","time":4718}
+{"testID":3,"messageType":"print","message":"The test description was:","type":"print","time":4718}
+{"testID":3,"messageType":"print","message":"  own code","type":"print","time":4718}
+{"testID":3,"messageType":"print","message":"════════════════════════════════════════════════════════════════════════════════════════════════════","type":"print","time":4718}
+{"testID":3,"error":"Test failed. See exception logs above.\nThe test description was: own code","stackTrace":"","isFailure":false,"type":"error","time":4720}
+{"testID":3,"result":"error","skipped":false,"hidden":false,"type":"testDone","time":4720}
+{"test":{"id":4,"name":"(tearDownAll)","suiteID":0,"groupIDs":[2],"metadata":{"skip":false,"skipReason":null},"line":50,"column":5,"url":"package:integration_test/integration_test.dart"},"type":"testStart","time":4720}
+{"testID":4,"result":"success","skipped":false,"hidden":true,"type":"testDone","time":4722}
+{"success":false,"type":"done","time":4728}

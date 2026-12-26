@@ -134,18 +134,20 @@ export async function resendGrpc(ag: AgentViews, e: Exchange, edit: RequestEdit 
   if (edit?.body !== undefined) throw bad('a gRPC call has no body: pass grpc.messagesJson or grpc.messages');
   if (edit?.method !== undefined && edit.method.toUpperCase() !== 'POST') throw bad('a gRPC call is sent with method POST');
   const original = new URL(e.url);
+  // CONTRACTS §27.5: a gateway may serve gRPC-Web below a path of its own; the method is the last two parts
+  const web = !!e.grpc?.web;
   let url = e.url;
   if (edit?.url !== undefined) {
     const target = new URL(edit.url);
     if (target.origin !== original.origin || target.username || target.password) throw bad(`edit.url must keep the original origin ${original.origin}`);
-    if (!grpcMethodPath(target.href)) throw bad('edit.url must name a gRPC method (…/package.Service/Method)');
+    if (!grpcMethodPath(target.href, web)) throw bad('edit.url must name a gRPC method (…/package.Service/Method)');
     url = target.href;
   }
   let grpcIn: { messages?: string[]; messagesJson?: unknown[] };
   if (g?.messagesJson !== undefined && g.messages !== undefined) throw bad('pass grpc.messagesJson or grpc.messages, not both');
   if (g?.messagesJson !== undefined) {
     // REVIEW-12 #4: "[redacted]" values are restored only from the same method's recorded messages
-    const sameMethod = grpcMethodPath(url) === grpcMethodPath(e.url);
+    const sameMethod = grpcMethodPath(url, web) === grpcMethodPath(e.url, web);
     const originals = sameMethod ? decodeGrpcMessages(e, ag.deps.grpc, { filter: (f) => f.kind === 'message' && f.dir === 'send' && !f.dropped }).messages : [];
     grpcIn = {
       messagesJson: g.messagesJson.map((m, n) => {
@@ -165,8 +167,8 @@ export async function resendGrpc(ag: AgentViews, e: Exchange, edit: RequestEdit 
   }
   let resolved: { messages: string[] };
   try {
-    const checked = validateSendDraft({ method: 'POST', url, grpc: grpcIn });
-    resolved = resolveSendGrpc(url, checked.grpc!, ag.deps.grpc);
+    const checked = validateSendDraft({ method: 'POST', url, grpc: grpcIn }, web);
+    resolved = resolveSendGrpc(url, checked.grpc!, ag.deps.grpc, web);
   } catch (err) {
     throw bad((err as Error).message);
   }

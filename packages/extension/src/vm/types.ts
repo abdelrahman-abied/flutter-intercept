@@ -42,6 +42,11 @@ export interface VmHostDeps {
    * end of the session). An app stopped at an error prints and posts that error only after Continue.
    */
   onStopped?(sessionId: string, why: AppStop | undefined): void;
+  /**
+   * CONTRACTS §27.2: the app's process as its requests name it (`Exchange.app`, `<os>:<pid>`), from `getVM`; undefined when the
+   * connection is lost for good or the session ends.
+   */
+  onApp?(sessionId: string, app: string | undefined): void;
   /** Setting `flutterIntercept.appErrors`, read when a session starts; absent = true. */
   appErrors?(): boolean;
 }

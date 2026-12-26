@@ -347,8 +347,8 @@ export function createMockCollectionsService(deps: MockCollectionsDeps): MockCol
       openLabel: 'Mock from this file',
       canSelectMany: false,
       defaultUri: vscode.Uri.file(primary),
-      // CONTRACTS §24.4: a Bruno collection is chosen by its bruno.json
-      filters: { 'Postman, OpenAPI / Swagger, Insomnia or Bruno (bruno.json)': ['json', 'yaml', 'yml'] },
+      // CONTRACTS §24.4: a Bruno collection is chosen by its bruno.json / opencollection.yml
+      filters: { 'Postman, OpenAPI / Swagger, Insomnia or Bruno (bruno.json, opencollection.yml)': ['json', 'yaml', 'yml'] },
     });
     const uri = picked?.[0];
     if (!uri || uri.scheme !== 'file') return undefined;
@@ -373,8 +373,8 @@ export function createMockCollectionsService(deps: MockCollectionsDeps): MockCol
         const text = new TextDecoder().decode(await files.readFile(real));
         const shown = cleanLine(path.basename(real), 120);
         const format = core.formatOf(text, path.basename(real));
-        // CONTRACTS §24.4: no copy without credentials exists for Swagger / Insomnia files yet, so none is made
-        if (format === 'swagger' || format === 'insomnia') throw new Error(copyRefusal(path.basename(real), format));
+        // CONTRACTS §24.4: no copy without credentials exists for Swagger / Insomnia / Bruno files yet, so none is made
+        if (format === 'swagger' || format === 'insomnia' || format === 'bruno') throw new Error(copyRefusal(path.basename(real), format));
         // REVIEW-15 #8: only a Postman collection can be copied without credentials; say so for OpenAPI documents
         const postman = format === 'postman';
         const choice = postman

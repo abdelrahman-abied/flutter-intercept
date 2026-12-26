@@ -5,7 +5,7 @@ import type { Exchange, Rule } from '@flutter-intercept/proxy';
 import { matches } from '@flutter-intercept/proxy/rules';
 import type { AppError, ErrorLink } from '../../src/errors/types';
 import { createFaultRunner, FAULT_CASES, isCheckRuleId, report, type FaultCase, type FaultRunner, type FaultRunnerDeps } from '../../src/faults';
-import { AFTER_STOP_MS, BY_HAND_MS, ANSWER_LIMIT_MS, CALL_WAIT_MS, LINK_WAIT_MS, PROBLEMS, RESEND_MS, RESTART_LIMIT_MS, SAY_STOPPED_MS, WATCH_MS } from '../../src/faults/runner';
+import { AFTER_STOP_MS, BY_HAND_MS, ANSWER_LIMIT_MS, CALL_WAIT_MS, LINK_WAIT_MS, MAX_ATTEMPTS, MAX_FOREIGN, PROBLEMS, RESEND_MS, RESTART_LIMIT_MS, SAY_STOPPED_MS, WATCH_MS } from '../../src/faults/runner';
 
 const T0 = Date.UTC(2026, 2, 1);
 const USERS = 'https://api.example.com/users/1';
@@ -15,6 +15,10 @@ const ME = 'https://api.example.com/me';
 /** The app, the proxy and the host in one: requests follow the rule the way the proxy applies it. */
 class Fake {
   rule: Rule | undefined;
+  /** CONTRACTS §27.2: whose requests the rule is for. */
+  ruleApp: string | undefined;
+  /** What `restartApp` was asked for. */
+  restartedApps: (string | undefined)[] = [];
   /** Every call of setCheckRule. */
   sets: (string | undefined)[] = [];
   used = new Map<string, number>();
@@ -34,9 +38,10 @@ class Fake {
   constructor(over: Partial<FaultRunnerDeps> = {}, withRestart = false) {
     this.runner = createFaultRunner({
       exchanges: () => this.list,
-      setCheckRule: (r) => {
+      setCheckRule: (r, app) => {
         this.sets.push(r?.id);
         this.rule = r;
+        this.ruleApp = app;
       },
       errors: () => this.errs,
       appStopped: () => this.stopped,
@@ -44,8 +49,9 @@ class Fake {
       release: (id) => void this.released.push(id),
       ...(withRestart
         ? {
-            restartApp: () => {
+            restartApp: (app?: string) => {
               this.restarts++;
+              this.restartedApps.push(app);
               return new Promise<void>((resolve, reject) => {
                 this.restarted = resolve;
                 this.restartFailed = reject;
@@ -59,9 +65,10 @@ class Fake {
 
   /** The app calls `url`; `over` = how it ends up in the list. Returns the exchange (its final state when it's over at once). */
   call(url: string, over: Partial<Exchange> = {}): Exchange {
-    const rule = this.rule && !over.initiator && (this.used.get(this.rule.id) ?? 0) < this.rule.times! && matches(this.rule.match, 'GET', url) ? this.rule : undefined;
+    const foreign = this.ruleApp !== undefined && over.app !== undefined && over.app !== this.ruleApp;
+    const rule = this.rule && !foreign && !over.initiator && (this.used.get(this.rule.id) ?? 0) < this.rule.times! && matches(this.rule.match, 'GET', url) ? this.rule : undefined;
     if (rule) this.used.set(rule.id, (this.used.get(rule.id) ?? 0) + 1);
-    const pending: Exchange = { id: `e${++this.n}`, startedAt: Date.now(), method: 'GET', url, requestHeaders: {}, state: 'pending', ...(rule ? { matchedRuleId: rule.id } : {}), ...(this.runId ? { run: this.runId } : {}), ...(over.initiator ? { initiator: over.initiator } : {}) };
+    const pending: Exchange = { id: `e${++this.n}`, startedAt: Date.now(), method: 'GET', url, requestHeaders: {}, state: 'pending', ...(rule ? { matchedRuleId: rule.id } : {}), ...(this.runId ? { run: this.runId } : {}), ...(over.initiator ? { initiator: over.initiator } : {}), ...(over.app ? { app: over.app } : {}) };
     this.list.push(pending);
     this.runner.onExchange(pending);
     const a = rule?.action;
@@ -95,8 +102,8 @@ class Fake {
     return urls.map((u) => this.runner.candidates().find((c) => u.startsWith(`https://${c.host}${c.route.replace('/{id}', '')}`))!.key);
   }
 
-  start(urls: string[], cases: readonly FaultCase[], restart = false): void {
-    this.runner.start({ endpoints: this.keys(...urls), cases: [...cases], restart });
+  start(urls: string[], cases: readonly FaultCase[], restart = false, app?: string): void {
+    this.runner.start({ endpoints: this.keys(...urls), cases: [...cases], restart, ...(app ? { app } : {}) });
   }
 
   /** `error-500: ok, …` of one endpoint. */
@@ -803,6 +810,217 @@ describe('with restart', () => {
   });
 });
 
+// CONTRACTS §27.2. A phone and a simulator run the same app side by side; the check is for the phone's.
+describe('for one app', () => {
+  const MINE = 'android:1';
+  const OTHER = 'ios:2';
+
+  it('the run says so, the proxy is told, and its requests alone are tests', async () => {
+    f.start([USERS], ['error-500'], false, MINE);
+    expect(f.runner.run()).toMatchObject({ app: MINE });
+    expect(f.runner.run()).not.toHaveProperty('by');
+    expect(f.ruleApp).toBe(MINE);
+    const other = f.call(USERS, { app: OTHER });
+    expect(other.matchedRuleId).toBeUndefined();
+    expect(f.rule).toBeDefined(); // still waiting
+    const e = f.call(USERS, { app: MINE });
+    await tick(WATCH_MS);
+    expect(f.runner.run()).toMatchObject({ state: 'done', endpoints: [{ cases: { 'error-500': { state: 'ok', exchangeId: e.id } } }] });
+  });
+
+  it('without an app nothing changes: whoever calls', async () => {
+    f.start([USERS], ['error-500']);
+    expect(f.runner.run()).not.toHaveProperty('app');
+    expect(f.ruleApp).toBeUndefined();
+    f.call(USERS, { app: OTHER });
+    await tick(WATCH_MS);
+    expect(f.states()['error-500']).toBe('ok');
+  });
+
+  it('one that turns out to be the other app\'s is no test: it is tried again, and no try is used up', async () => {
+    f.start([USERS], ['error-500'], false, MINE);
+    for (let i = 0; i <= MAX_ATTEMPTS; i++) {
+      const id = f.rule!.id;
+      const e = f.call(USERS); // nobody knows yet
+      await tick(100);
+      f.end(e, { state: 'mocked', status: 500, app: OTHER }); // its first trace is in
+      expect(f.rule!.id).not.toBe(id);
+      expect(f.runner.run()!.endpoints[0].cases['error-500']).toEqual({ state: 'testing' });
+    }
+    f.error([likely('e4')], { app: OTHER });
+    f.call(USERS, { app: MINE });
+    await tick(WATCH_MS);
+    expect(f.states()['error-500']).toBe('ok');
+  });
+
+  it('also when the trace comes after the test had its result', async () => {
+    f.start([USERS], ['error-500', 'offline'], false, MINE);
+    const e = f.call(USERS);
+    await tick(WATCH_MS);
+    expect(f.states()['error-500']).toBe('ok');
+    f.end(e, { state: 'mocked', status: 500, app: OTHER });
+    expect(f.states()['error-500']).toBe('waiting');
+    f.call(USERS, { app: MINE, state: 'blocked' });
+    await tick(RESEND_MS + WATCH_MS);
+    expect(f.states()).toEqual({ 'error-500': 'testing', offline: 'ok' });
+    const again = f.call(USERS, { app: MINE });
+    await tick(WATCH_MS);
+    expect(f.runner.run()).toMatchObject({ state: 'done', endpoints: [{ cases: { 'error-500': { state: 'ok', exchangeId: again.id } } }] });
+  });
+
+  it('the other app calling all the time does not keep the check busy for ever', async () => {
+    f.start([USERS], ['error-500'], false, MINE);
+    for (let i = 0; i < MAX_FOREIGN + MAX_ATTEMPTS + 5 && f.runner.run()!.state === 'running'; i++) {
+      const e = f.call(USERS);
+      await tick(10);
+      f.end(e, { state: 'mocked', status: 500, app: OTHER });
+    }
+    expect(f.runner.run()!.state).toBe('done');
+  });
+
+  it('a held answer of the other app is let go at once', async () => {
+    f.start([USERS], ['timeout'], false, MINE);
+    const e = f.call(USERS);
+    f.end(e, { state: 'pending', durationMs: undefined, app: OTHER });
+    expect(f.released).toEqual([e.id]);
+    expect(f.rule).toBeDefined();
+    f.runner.stop();
+    expect(f.released).toEqual([e.id]);
+  });
+
+  it('an error of the other app is not its error; one of nobody is', async () => {
+    const result = async (app: string | undefined) => {
+      f.start([USERS], ['error-500'], false, MINE);
+      f.call(USERS, { app: MINE });
+      await tick(200);
+      f.error([], app ? { app } : {});
+      await tick(WATCH_MS);
+      return f.states()['error-500'];
+    };
+    expect(await result(OTHER)).toBe('ok');
+    expect(await result(MINE)).toBe('error');
+    expect(await result(undefined)).toBe('error');
+  });
+
+  it('only a stop of this app stops the clock', async () => {
+    const asked: (string | undefined)[] = [];
+    f = new Fake({ appStopped: (app) => (asked.push(app), app !== MINE) });
+    f.call(USERS);
+    f.start([USERS], ['error-500'], false, MINE);
+    f.debugger(true);
+    f.call(USERS, { app: MINE });
+    await tick(WATCH_MS);
+    expect(f.states()['error-500']).toBe('ok');
+    expect(new Set(asked)).toEqual(new Set([MINE]));
+  });
+
+  it('only this app is restarted, and a run of the other one is not "the app before the restart"', async () => {
+    withRestart();
+    f.runId = 'run-mine';
+    f.call(ME, { app: MINE });
+    f.runId = 'run-other';
+    f.call(ME, { app: OTHER });
+    f.start([USERS], ['error-500'], true, MINE);
+    expect(f.restartedApps).toEqual([MINE]);
+    f.runId = 'run-mine'; // from before: not the test
+    const id = f.rule!.id;
+    f.call(USERS, { app: MINE });
+    expect(f.rule!.id).not.toBe(id);
+    f.runId = 'run-new';
+    f.restarted!();
+    await tick(1);
+    f.call(USERS, { app: MINE });
+    await tick(WATCH_MS);
+    expect(f.states()['error-500']).toBe('ok');
+  });
+
+  it('an endpoint only the other app calls is not in its traffic; one its process before this one called is', () => {
+    f = new Fake({ processesOf: (app) => new Set([app, 'android:0']) });
+    f.call(USERS, { app: OTHER });
+    f.call(ITEMS, { app: 'android:0' });
+    f.call(ME);
+    expect(() => f.start([USERS], ['error-500'], false, MINE)).toThrow(/not in the recorded traffic of this app/);
+    expect(f.sets).toEqual([]);
+    f.start([ITEMS, ME], ['error-500'], false, MINE);
+    expect(f.runner.run()!.state).toBe('running');
+  });
+
+  // The links of an error depend on its whole text, which an agent can have a hand in (REVIEW: it would read a guess off the clock).
+  it.each<[FaultCase, number]>([['error-500', 100], ['error-500', 2800], ['error-500', 4000], ['offline', 100], ['timeout', 5000]])('started by an agent, %s, an error after %i ms: the next test begins at the same time whatever the error is linked to', async (c, after) => {
+    const nextAt = async (links: (id: string) => ErrorLink[] | undefined) => {
+      f.runner.dispose();
+      f = new Fake();
+      for (const u of [USERS, ITEMS]) f.call(u);
+      await tick(1000);
+      f.runner.start({ endpoints: f.keys(USERS), cases: [c, 'unauthorized'], restart: false, by: 'agent' });
+      const e = f.call(USERS);
+      const t = Date.now();
+      let resent: Exchange | undefined;
+      let ended = false;
+      while (f.states().unauthorized === 'waiting') {
+        const ms = Date.now() - t;
+        if (ms === after) {
+          const l = links(e.id);
+          if (l) f.error(l);
+        }
+        if (c === 'offline' && ms === 200) resent = f.call(USERS);
+        if (c === 'timeout' && ms === 35_000 && !ended) ended = !!f.end(e, { state: 'mocked', status: 504 });
+        await tick(50);
+      }
+      return [Date.now() - t, f.states()[c], !!resent];
+    };
+    const times = [];
+    for (const l of [() => undefined, () => [], (id: string) => [likely(id)], (id: string) => [possible(id)], () => [likely('e1')]]) times.push(await nextAt(l));
+    expect(new Set(times.map(([ms]) => ms)).size).toBe(1);
+    expect(times[0][0]).toBeGreaterThanOrEqual((c === 'timeout' ? 35_000 : 0) + WATCH_MS + LINK_WAIT_MS);
+    expect(times[2][1]).toBe('error');
+    expect([times[0][1], times[4][1]]).toEqual(['ok', 'ok']);
+  });
+
+  it('started by an agent: the debugger stops the app, and the time after Continue is the same too', async () => {
+    const took = [];
+    for (const links of [undefined, [], [likely('e3')]]) {
+      f.runner.dispose();
+      f = new Fake();
+      for (const u of [USERS, ITEMS]) f.call(u);
+      await tick(1000);
+      f.runner.start({ endpoints: f.keys(USERS), cases: ['error-500'], restart: false, by: 'agent' });
+      expect(f.call(USERS).id).toBe('e3');
+      await tick(2900);
+      f.debugger(true);
+      await tick(10_000);
+      f.debugger(false);
+      const t = Date.now();
+      await tick(50);
+      if (links) f.error(links);
+      while (f.runner.run()!.state === 'running') await tick(50);
+      took.push([Date.now() - t, f.states()['error-500']]);
+    }
+    expect(took).toEqual([[AFTER_STOP_MS + LINK_WAIT_MS, 'ok'], [AFTER_STOP_MS + LINK_WAIT_MS, 'error'], [AFTER_STOP_MS + LINK_WAIT_MS, 'error']]);
+  });
+
+  it('started by an agent: an error without a link that comes again and again does not hold the check up', async () => {
+    f.runner.start({ endpoints: f.keys(USERS), cases: ['error-500'], restart: false, by: 'agent' });
+    f.call(USERS);
+    const e = f.error([]);
+    for (let ms = 0; ms < WATCH_MS + LINK_WAIT_MS; ms += 100) {
+      expect(f.runner.run()!.state).toBe('running');
+      await tick(100);
+      e.lastAt = Date.now() - 50;
+      f.runner.onAppErrors();
+    }
+    expect([f.runner.run()!.state, f.states()['error-500']]).toEqual(['done', 'error']);
+  });
+
+  it('started by an agent: the run says it', () => {
+    f.runner.start({ endpoints: f.keys(USERS), cases: ['error-500'], restart: false, by: 'agent' });
+    expect(f.runner.run()).toMatchObject({ by: 'agent' });
+    f.runner.stop();
+    f.start([USERS], ['error-500']);
+    expect(f.runner.run()).not.toHaveProperty('by');
+  });
+});
+
 describe('however it ends, nothing is left', () => {
   /** How far the check has come when it ends. */
   const moments: Record<string, () => Promise<void>> = {
@@ -915,6 +1133,7 @@ describe('however it ends, nothing is left', () => {
             log: () => undefined,
             release: () => undefined,
             appStopped: () => f.stopped,
+            processesOf: (app: never) => new Set<string>([app]),
           };
           const wrapped = {
             ...real,

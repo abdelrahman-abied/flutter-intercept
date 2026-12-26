@@ -14,7 +14,7 @@ export type {
 export type HostMsg =
   | { type: 'snapshot'; exchanges: Exchange[]; rules: Rule[]; status: Status }
   | { type: 'exchange'; exchange: Exchange }
-  | { type: 'rules'; rules: Rule[] }
+  | { type: 'rules'; rules: Rule[]; notes?: string[] } // notes (§27.9): what "Mock this" left out of the rule it just made
   | { type: 'status'; status: Status }
   | { type: 'removed'; ids: string[] }
   | { type: 'error'; message: string }
@@ -36,6 +36,8 @@ export type HostMsg =
   | { type: 'bodyMatches'; seq: number; ids: string[] }                // all matches so far
   | { type: 'faultEndpoints'; endpoints: FaultCandidate[]; canRestart: boolean }
   | { type: 'faultRun'; run?: FaultRun }
+  // CONTRACTS §27.9 (v0.19.0)
+  | { type: 'apps'; apps: AppInfo[] }                                  // all of them, oldest first
   // CONTRACTS §13.7
   | { type: 'select'; id: string }                                     // focus this exchange (from a notification's "Show")
   | { type: 'exported'; format: ExportFormat; path: string }           // after a successful 'export'
@@ -95,7 +97,7 @@ export type ViewMsg =
   | { type: 'getBodies'; id: string }                                  // host answers 'bodies'
   | { type: 'searchBodies'; seq: number; text: string }                // host answers 'bodyMatches'; '' = stop
   | { type: 'getFaultEndpoints' }                                      // host answers 'faultEndpoints'
-  | { type: 'startFaultRun'; endpoints: string[]; cases: FaultCase[]; restart: boolean }
+  | { type: 'startFaultRun'; endpoints: string[]; cases: FaultCase[]; restart: boolean; app?: string }
   | { type: 'stopFaultRun' }
   | { type: 'ready' }
   | { type: 'resume'; id: string; edit?: RequestEdit | ResponseEdit | GrpcEdit | WsEdit } // GrpcEdit: CONTRACTS §17.2, WsEdit: §26.6
@@ -396,6 +398,8 @@ export interface AppError {
   /** The same error again (same source, message and top app frame) in the same run of the app. */
   count: number;
   sessionId: string;
+  /** CONTRACTS §27.2: `Exchange.app` of its session, when that is known. */
+  app?: string;
   /** Reported by the Flutter framework (build, layout, gesture…) | uncaught async. */
   source: 'flutter' | 'unhandled';
   /** ≤ 2 000 chars, control characters removed. App-controlled text. */
@@ -468,6 +472,10 @@ export interface FaultRun {
   endpoints: FaultEndpoint[];
   /** The debugger has stopped the app: the check waits until it runs again. */
   appStopped?: true;
+  /** CONTRACTS §27.2: only this app's requests get bad answers (`Exchange.app`). */
+  app?: string;
+  /** CONTRACTS §27.3: an agent started it; absent = the user. */
+  by?: 'agent';
   /** Why it stopped by itself, e.g. the restart failed. One readable sentence. */
   problem?: string;
 }
@@ -479,4 +487,18 @@ export interface FaultCandidate {
   host: string;
   route: string;
   count: number;
+  /** CONTRACTS §27.2: the app that called it last, when requests name one. */
+  app?: string;
+}
+
+/** CONTRACTS §27.2: an app that is or was running with interception, as its requests name it (`Exchange.app`). */
+export interface AppInfo {
+  app: string;
+  /** The package's name. */
+  name: string;
+  /** Readable ("macOS", "Pixel 9"), never a serial or UDID. */
+  device: string;
+  /** Opaque: the same for the same project on the same device. */
+  place: string;
+  running: boolean;
 }

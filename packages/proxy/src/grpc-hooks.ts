@@ -15,6 +15,7 @@ import {
   GRPC_HOOK_CAP_BYTES,
   grpcHookTesting,
   GrpcMessageTransform,
+  type GrpcTransformOptions,
   type HookedMessage,
   type HookOutcome,
   parseGrpcStatus,
@@ -26,14 +27,34 @@ import {
   GRPC_MUTATE_MAX_BYTES,
   GRPC_SCRIPT_MAX_MESSAGES,
 } from './grpc-meta';
-import { SCRIPT_BODY_MAX_BYTES } from './script';
-import type { Frame, GrpcEdit, GrpcProxyCodec, GrpcScriptMessage, GrpcScriptStatus, MutateOp } from './types';
-import type { ScriptAction, Decision, GrpcCall } from './flow-types';
-import { HTTP_TOKEN, grpcPathOf } from './proxy-util';
+import { mentionsGrpcHooks, SCRIPT_BODY_MAX_BYTES } from './script';
+import type { Exchange, Frame, GrpcEdit, GrpcProxyCodec, GrpcScriptMessage, GrpcScriptStatus, MutateOp } from './types';
+import type { ScriptAction, Decision, Flow, GrpcHookCall } from './flow-types';
+import { HTTP_TOKEN } from './proxy-util';
 import { validHeaderValue } from './rewrite-flow';
 import type { ProxyContext } from './proxy-context';
 
-/** Per-message gRPC hooks: breakpoints, mutate, rewrite metadata, scripts. */
+/** Why a call ended that the app gave up on, native or gRPC-Web. */
+export const APP_CLOSED_TEXT = 'The app closed the connection before the call ended.';
+export const PAUSED_SUFFIX = ' (it was paused at a breakpoint)';
+
+/** The text for an app that gave up when the call's own deadline (`grpc-timeout`) passed, or undefined. */
+export function deadlinePassed(ex: Exchange): string | undefined {
+  const ms = ex.grpc?.deadlineMs;
+  return ms !== undefined && Date.now() - ex.startedAt >= ms - 50 ? `The app cancelled the call when its deadline (${ms} ms) passed.` : undefined;
+}
+
+/** What a call's rule hooks: the messages of each direction, the end of the call. */
+export interface GrpcPlan {
+  send: boolean;
+  receive: boolean;
+  status?: 'pause' | 'script';
+}
+
+/**
+ * Per-message gRPC hooks: breakpoints, mutate, rewrite metadata, scripts. One place for native calls (grpc-relay.ts) and
+ * gRPC-Web ones (grpc-web-relay.ts, CONTRACTS §27.5).
+ */
 export class GrpcHooks {
   /** CONTRACTS §17.3: protobuf codec the host injects for mutate rules (setGrpcCodec). */
   grpcCodec?: GrpcProxyCodec;
@@ -42,10 +63,31 @@ export class GrpcHooks {
 
   constructor(private readonly px: ProxyContext) {}
 
-  /** The hooked link of one direction: whole messages through grpcHook; oversized ones recorded and passed on. */
-  grpcTransform(call: GrpcCall, dir: Frame['dir'], recording: { parser: GrpcMessageParser; rec: GrpcFrameRecorder }): GrpcMessageTransform {
+  /** CONTRACTS §17.1–17.3, §18.2: a direction nothing hooks keeps the fast path (no per-message copies). */
+  grpcPlan(flow: Flow): GrpcPlan {
+    const a = flow.action;
+    if (a?.kind === 'mutate') return { send: false, receive: true };
+    if (a?.kind === 'breakpoint') {
+      const receive = a.phase !== 'request';
+      return { send: a.phase !== 'response', receive, ...(receive ? { status: 'pause' as const } : {}) };
+    }
+    if (a?.kind !== 'script') return { send: false, receive: false };
+    const has = mentionsGrpcHooks(a.code); // only when the code defines them
+    return { send: has.message, receive: has.message, ...(has.status ? { status: 'script' as const } : {}) };
+  }
+
+  /**
+   * The hooked link of one direction: whole messages through grpcHook; oversized ones recorded and passed on. `create`:
+   * the transform for another framing (gRPC-Web).
+   */
+  grpcTransform(
+    call: GrpcHookCall,
+    dir: Frame['dir'],
+    recording: { parser: GrpcMessageParser; rec: GrpcFrameRecorder },
+    create: (o: GrpcTransformOptions) => GrpcMessageTransform = (o) => new GrpcMessageTransform(o),
+  ): GrpcMessageTransform {
     const cap = () => grpcHookTesting.hookCap ?? GRPC_HOOK_CAP_BYTES;
-    const t = new GrpcMessageTransform({
+    const t = create({
       cap,
       reserve: (n) => this.grpcReserve(n),
       release: (n) => this.grpcRelease(n),
@@ -72,7 +114,7 @@ export class GrpcHooks {
   }
 
   /** One whole message of a hooked direction: mutate (response) or pause it; record what was delivered. */
-  async grpcHook(call: GrpcCall, dir: Frame['dir'], m: HookedMessage, rec: GrpcFrameRecorder): Promise<HookOutcome> {
+  async grpcHook(call: GrpcHookCall, dir: Frame['dir'], m: HookedMessage, rec: GrpcFrameRecorder): Promise<HookOutcome> {
     const { info, flow } = call;
     const cap = grpcHookTesting.hookCap ?? GRPC_HOOK_CAP_BYTES;
     const count = () => {
@@ -122,18 +164,13 @@ export class GrpcHooks {
 
   /** CONTRACTS §17.3: decode with the injected codec, applyOps, encode; any failure forwards the original with a note. */
   grpcMutate(
-    call: GrpcCall,
+    call: GrpcHookCall,
     ops: MutateOp[],
     plain: Buffer,
     forward: () => HookOutcome,
     record: (p: Buffer, c: boolean, extra?: Pick<Frame, 'dropped' | 'edited'>) => void,
   ): HookOutcome {
-    let path = '/';
-    try {
-      path = new URL(call.ex.url).pathname;
-    } catch {
-      /* keep / */
-    }
+    const { path } = call;
     const codec = this.grpcCodec;
     // REVIEW-11 #6: the codec runs on the event loop — small messages only, and a budget per call.
     if (plain.length > GRPC_MUTATE_MAX_BYTES) {
@@ -182,7 +219,7 @@ export class GrpcHooks {
    * that aren't base64 are skipped with a note (ruleProblem refuses them up front).
    */
   grpcRewriteMeta(
-    call: GrpcCall,
+    call: GrpcHookCall,
     h: Record<string, string | string[]>,
     set: Record<string, string> | undefined,
     remove: string[] | undefined,
@@ -211,7 +248,7 @@ export class GrpcHooks {
    * throw or a timeout logs to scriptLog and sends the original.
    */
   async grpcScriptMessage(
-    call: GrpcCall,
+    call: GrpcHookCall,
     action: ScriptAction,
     dir: Frame['dir'],
     m: HookedMessage,
@@ -229,7 +266,7 @@ export class GrpcHooks {
       this.px.grpc.grpcNote(call, `script: onGrpcMessage ran for the first ${GRPC_SCRIPT_MAX_MESSAGES} messages of this call; later ones were forwarded unchanged.`);
       return forward();
     }
-    const path = grpcPathOf(ex.url);
+    const { path } = call;
     const json = this.grpcDecodeBounded(call, path, dir, plain);
     const input: GrpcScriptMessage = { path, dir, index: m.index, ...(json !== undefined ? { json } : {}), base64: plain.toString('base64'), size: plain.length };
     const out = await this.px.edits.runScript(ex, flow, action, 'onGrpcMessage', [input]);
@@ -271,7 +308,7 @@ export class GrpcHooks {
   }
 
   /** Decode for a hook with the host codec (≤ 1 MB, the per-call codec budget of REVIEW-11 #6); undefined = unknown. */
-  grpcDecodeBounded(call: GrpcCall, path: string, dir: Frame['dir'], plain: Buffer): unknown {
+  grpcDecodeBounded(call: GrpcHookCall, path: string, dir: Frame['dir'], plain: Buffer): unknown {
     const codec = this.grpcCodec;
     if (!codec || plain.length > GRPC_MUTATE_MAX_BYTES || call.mutateStopped) return undefined;
     if ((call.mutateBytes ?? 0) + plain.length > GRPC_MUTATE_CALL_BYTES || (call.mutateMs ?? 0) > GRPC_MUTATE_CALL_MS) {
@@ -291,17 +328,29 @@ export class GrpcHooks {
   }
 
   /**
+   * CONTRACTS §17.2 / §18.2: the end of the call (`t`: its trailers, or the metadata of a trailers-only answer) held or
+   * scripted. The trailers for the app, and whether they were changed; undefined when the call ended meanwhile.
+   */
+  async grpcEnd(call: GrpcHookCall, t: Record<string, string | string[]>): Promise<{ trailers: Record<string, string | string[]>; changed: boolean } | undefined> {
+    const edited = call.statusHook === 'pause' ? await this.grpcStatusBreakpoint(call, t) : call.statusHook === 'script' ? await this.grpcStatusScript(call, t) : { headers: {}, removed: [] };
+    if (!edited) return undefined;
+    const trailers = { ...t, ...edited.headers };
+    for (const k of edited.removed) delete trailers[k];
+    return { trailers, changed: edited.removed.length > 0 || Object.keys(edited.headers).length > 0 };
+  }
+
+  /**
    * CONTRACTS §18.2: `onGrpcStatus(status, context)` before the trailers go to the app. Returns the headers to set /
    * remove (like a breakpoint status edit), or undefined when the call ended meanwhile.
    */
-  async grpcStatusScript(call: GrpcCall, t: HeaderBag): Promise<{ headers: Record<string, string>; removed: string[] } | undefined> {
+  async grpcStatusScript(call: GrpcHookCall, t: HeaderBag): Promise<{ headers: Record<string, string>; removed: string[] } | undefined> {
     const { ex, flow, info } = call;
     const action = flow.action as ScriptAction;
     const custom = recordedHeaders(t);
     for (const k of ['grpc-status', 'grpc-message', 'content-type']) delete custom[k];
     const code = parseGrpcStatus(t['grpc-status']) ?? 0;
     const message = decodeGrpcMessage(t['grpc-message']);
-    const input: GrpcScriptStatus = { path: grpcPathOf(ex.url), code, ...(message !== undefined ? { message } : {}), trailers: custom };
+    const input: GrpcScriptStatus = { path: call.path, code, ...(message !== undefined ? { message } : {}), trailers: custom };
     const out = await this.px.edits.runScript(ex, flow, action, 'onGrpcStatus', [input]);
     if (!call.isLive()) return undefined;
     const none = { headers: {}, removed: [] };
@@ -352,7 +401,7 @@ export class GrpcHooks {
   }
 
   /** Run `fn` as this call's next pause (one pause at a time per call; each has its own deadline). */
-  grpcSerialPause<T>(call: GrpcCall, fn: () => Promise<T>): Promise<T> {
+  grpcSerialPause<T>(call: GrpcHookCall, fn: () => Promise<T>): Promise<T> {
     const p = (call.pauseChain ?? Promise.resolve()).then(fn);
     call.pauseChain = p.catch(() => undefined);
     return p;
@@ -360,7 +409,7 @@ export class GrpcHooks {
 
   /** CONTRACTS §17.2: hold one message until resume (edit / drop), abort, the app leaving or the timeout. */
   grpcPauseMessage(
-    call: GrpcCall,
+    call: GrpcHookCall,
     dir: Frame['dir'],
     m: HookedMessage,
     plain: Buffer,
@@ -388,7 +437,7 @@ export class GrpcHooks {
       }
       if (d.kind === 'gone' || !call.isLive()) return { kind: 'drop' };
       if (d.kind === 'abort') {
-        this.px.grpc.grpcAbort(call);
+        call.abort();
         return { kind: 'drop' };
       }
       ex.state = 'pending';
@@ -411,7 +460,7 @@ export class GrpcHooks {
    * CONTRACTS §17.2: hold the end of the call (its trailers, or a trailers-only answer). Resolves with the headers
    * to set / remove on the status frame, or undefined when the call ended meanwhile (aborted, the app left).
    */
-  grpcStatusBreakpoint(call: GrpcCall, t: HeaderBag): Promise<{ headers: Record<string, string>; removed: string[] } | undefined> {
+  grpcStatusBreakpoint(call: GrpcHookCall, t: HeaderBag): Promise<{ headers: Record<string, string>; removed: string[] } | undefined> {
     return this.grpcSerialPause(call, async () => {
       const { ex, info } = call;
       if (!call.isLive()) return undefined;
@@ -426,7 +475,7 @@ export class GrpcHooks {
       delete ex.grpcPause;
       if (d.kind === 'gone' || !call.isLive()) return undefined;
       if (d.kind === 'abort') {
-        this.px.grpc.grpcAbort(call);
+        call.abort();
         return undefined;
       }
       ex.state = 'pending';

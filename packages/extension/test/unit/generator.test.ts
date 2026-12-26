@@ -120,6 +120,23 @@ describe('paths and imports', () => {
   const template = (v: number) => fs.readFileSync(path.join(repo, 'scripts', 'e2e', 'templates', `entry_v${v}.dart.tmpl`), 'utf8');
   const v5 = template(5);
   const v6 = template(6);
+  const v7 = template(7);
+
+  /** CONTRACTS §27.2: everything v8 adds to v7, as [v8, v7]. */
+  const V8: [string, string][] = [
+    [
+      '// Which app this is (CONTRACTS §27.2): the two facts the VM service also tells the IDE, the same in every isolate.\n' +
+        'final Map<String, Object>? _app = () {\n  try {\n' +
+        "    return <String, Object>{'os': Platform.operatingSystem, 'pid': pid};\n" +
+        '  } catch (_) {\n    return null; // the sources go without it\n  }\n}();\n\n',
+      '',
+    ],
+    [
+      '    final app = _app;\n    final body = utf8.encode(jsonEncode(\n' +
+        "        <String, Object>{'traces': traces, if (_mainIsolate) 'main': true, if (app != null) 'app': app}));\n",
+      "    final body = utf8.encode(jsonEncode(<String, Object>{'traces': traces, if (_mainIsolate) 'main': true}));\n",
+    ],
+  ];
 
   /** CONTRACTS §26.5: everything v7 adds to v6, as [v7, v6]. */
   const V7: [string, string][] = [
@@ -140,14 +157,22 @@ describe('paths and imports', () => {
     ['  _mainIsolate = true;\n', ''],
   ];
 
-  it('template v7 is template v6 plus the screen with each trace, nothing else (docs/spikes/template-v7.md)', () => {
-    expect(ENTRY_TEMPLATE_VERSION).toBe(7);
-    let back = ENTRY_TEMPLATE;
-    for (const [now, before] of V7) {
-      expect(back.split(now), now).toHaveLength(2);
-      back = back.replace(now, () => before);
+  /** `text` without what each pair added; every addition is there exactly once. */
+  const undo = (text: string, pairs: [string, string][]) => {
+    for (const [now, before] of pairs) {
+      expect(text.split(now), now).toHaveLength(2);
+      text = text.replace(now, () => before);
     }
-    expect(back).toBe(v6);
+    return text;
+  };
+
+  it("template v8 is template v7 plus the app's process with each batch, nothing else (docs/spikes/app-identity.md)", () => {
+    expect(ENTRY_TEMPLATE_VERSION).toBe(8);
+    expect(undo(ENTRY_TEMPLATE, V8)).toBe(v7);
+  });
+
+  it('template v7 is template v6 plus the screen with each trace, nothing else (docs/spikes/template-v7.md)', () => {
+    expect(undo(v7, V7)).toBe(v6);
   });
 
   // CONTRACTS §16.1: v6 = v5 + the gRPC block (before the install function) + `_installIO();` in `_install()`, nothing else.
@@ -180,7 +205,7 @@ describe('paths and imports', () => {
 
   it('the device scripts use the same files (scripts/e2e/templates)', () => {
     const file = (name: string) => fs.readFileSync(path.join(repo, 'scripts', 'e2e', 'templates', name), 'utf8');
-    expect(template(7)).toBe(ENTRY_TEMPLATE);
+    expect(template(ENTRY_TEMPLATE_VERSION)).toBe(ENTRY_TEMPLATE);
     expect(file(SCREEN_NONE_FILE)).toBe(SCREEN_NONE);
     expect(file(SCREEN_FLUTTER_FILE)).toBe(SCREEN_FLUTTER);
   });
@@ -397,7 +422,7 @@ describe.skipIf(!hasDart)('request → source traces (real dart, template v4)', 
   let proxy: Mockttp;
   let proxyPort: number;
   const seen: { path: string; fi?: string }[] = [];
-  const posts: { contentType?: string; main?: boolean; traces: { id: string; stack: string; screen?: string }[] }[] = [];
+  const posts: { contentType?: string; main?: boolean; app?: { os: string; pid: number }; traces: { id: string; stack: string; screen?: string }[] }[] = [];
 
   const runEntry = (defines: string[] = []) =>
     new Promise<{ out: string; ms: number }>((resolve) => {
@@ -456,7 +481,7 @@ describe.skipIf(!hasDart)('request → source traces (real dart, template v4)', 
         'Future<void> main(List<String> args) async {',
         "  await directCall('${args.first}/direct');",
         "  await afterAsyncGap('${args.first}/gap');",
-        "  print('DONE');",
+        "  print('DONE ${Platform.operatingSystem}:$pid');",
         '}',
         '',
       ].join('\n'),
@@ -486,6 +511,8 @@ describe.skipIf(!hasDart)('request → source traces (real dart, template v4)', 
     for (const p of posts) {
       expect(p.contentType).toMatch(/application\/json/);
       expect(p.main).toBe(true); // CONTRACTS §26.5; a plain Dart program has no screen
+      expect(`DONE ${p.app?.os}:${p.app?.pid}`).toBe(/DONE .*/.exec(out)![0]); // §27.2
+      expect(Object.keys(p.app!)).toEqual(['os', 'pid']);
       for (const t of p.traces) expect(Object.keys(t).sort()).toEqual(['id', 'stack']);
       expect(p.traces.length).toBeLessThanOrEqual(50);
     }
@@ -500,7 +527,7 @@ describe.skipIf(!hasDart)('request → source traces (real dart, template v4)', 
     for (const s of byId.values()) expect(s.length).toBeLessThanOrEqual(16_000);
   }, 60_000);
 
-  it('CONTRACTS §26.5: only the main isolate says `main`', async () => {
+  it('CONTRACTS §26.5, §27.2: only the main isolate says `main`; both name the same app', async () => {
     reset();
     write(
       path.join(app, 'bin', 'iso.dart'),
@@ -541,6 +568,26 @@ describe.skipIf(!hasDart)('request → source traces (real dart, template v4)', 
     expect(mainOf('/main')).toMatchObject({ main: true });
     expect(mainOf('/isolate')).toBeDefined();
     expect(mainOf('/isolate')).not.toHaveProperty('main');
+    expect(mainOf('/isolate')!.app).toEqual({ os: expect.stringMatching(/^[a-z]+$/), pid: expect.any(Number) });
+    expect(mainOf('/isolate')!.app).toEqual(mainOf('/main')!.app);
+  }, 60_000);
+
+  it("CONTRACTS §27.2: a program that can't say which app it is loses neither a request nor its source", async () => {
+    reset();
+    const good = fs.readFileSync(entryFile, 'utf8');
+    const bad = good.replace("'pid': pid}", "'pid': int.parse('none')}");
+    expect(bad).not.toBe(good);
+    fs.writeFileSync(entryFile, bad);
+    try {
+      const { out } = await runEntry();
+      expect(out).toContain('DONE');
+      expect(out).not.toContain('[flutter_intercept]');
+    } finally {
+      fs.writeFileSync(entryFile, good);
+    }
+    expect(seen.map((s) => s.path)).toEqual(['/direct', '/gap']);
+    expect(traces().map((t) => t.id).sort()).toEqual(seen.map((s) => s.fi).sort());
+    for (const p of posts) expect(p).not.toHaveProperty('app');
   }, 60_000);
 
   it('ids stay unique across runs (hot restart re-runs main in a fresh isolate state)', async () => {
@@ -884,8 +931,8 @@ describe.skipIf(!hasDart)('template v6: gRPC connects (real dart)', () => {
   }, 60_000);
 });
 
-// The entry inherits the app's language version (§1): v7 must parse and compile in a 2.12 package.
-describe.skipIf(!hasDart)('template v7 under old language versions (real dart)', () => {
+// The entry inherits the app's language version (§1): v8 must parse and compile in a 2.12 package.
+describe.skipIf(!hasDart)('template v8 under old language versions (real dart)', () => {
   it('dart analyze: no errors with language version 2.12', async () => {
     const app = tmpDir('fi-lang-');
     try {

@@ -15,6 +15,7 @@ import { Button } from './bits';
 import { BodyEditor, HeadersEditor } from './Editors';
 import { Icon } from './Icon';
 import { GrpcMockEditor, type GrpcHooks } from './GrpcMockEditor';
+import { WsMockEditor } from './WsMockEditor';
 
 export type { GrpcHooks } from './GrpcMockEditor';
 
@@ -273,6 +274,9 @@ export function ActionEditor({ kind, f, v, set, uid, compact, bodyFile, scriptFi
 
     case 'grpcMock':
       return <GrpcMockEditor uid={uid} f={f} v={v} set={set} compact={compact} grpc={grpc} />;
+
+    case 'wsMock':
+      return <WsMockEditor f={f.wsMock} check={v.ws} set={set} />;
 
     case 'sequence':
       return null; // the steps editor is its own fieldset (SequenceEditor)

@@ -217,7 +217,9 @@ export async function runAgentSuite(): Promise<RunOutcome[]> {
   }
 
   const allOutputs: string[] = [];
-  const devices = (process.env.FI_AGENT_DEVICES || 'macos').split(',').filter(Boolean);
+  const allDevices = (process.env.FI_AGENT_DEVICES || 'macos').split(',').filter(Boolean);
+  // FI_AGENT_ONLY=apps: only the case with two apps at once.
+  const devices = process.env.FI_AGENT_ONLY === 'apps' ? [] : allDevices;
   for (const dev of devices) {
     const out: RunOutcome = { name: `AGENT ${dev} launch → wait → mock + hot restart → stop (${path})`, output: '', proxyHits: [], failures: [], ms: 0 };
     const t0 = Date.now();
@@ -794,11 +796,28 @@ export async function runAgentSuite(): Promise<RunOutcome[]> {
         ruleIds.push(mk.result.ruleId);
         const rules = (await mcpCall('list_rules')).result.rules as Rule[];
         if (rules[0]?.id !== mk.result.ruleId || rules[0]?.match.graphqlOperation !== 'CountryByCode') f.push(`list_rules: ${JSON.stringify(rules.slice(0, 2)).slice(0, 300)}`);
+        // v0.19.0 (CONTRACTS §27.4): the socket's server made up. The demo waits 15 s for its echo, so the connection stays open.
+        const wsMock = await mcpCall('add_ws_mock', { url: servers.wsUrl, onOpen: [{ text: 'welcome from the mock' }], replies: [{ messages: [{ text: 'answer from the mock' }], times: 1 }], name: 'ws mock' });
+        if (wsMock.isError || !wsMock.result.ruleId) throw new Error(`add_ws_mock: ${wsMock.text.slice(0, 300)}`);
+        ruleIds.push(wsMock.result.ruleId);
         const session = sessions.get(sessionId!);
         const from = session ? outputOf(session).length : 0;
         const restartAt = Date.now();
         const h = await mcpCall('hot_restart', { sessionId });
         if (h.isError) f.push(`hot_restart: ${h.text.slice(0, 200)}`);
+        const mocked = await findItem({ kind: 'websocket', sinceMs: restartAt }, (i) => onPort.test(i.url) && i.state === 'pending', 60_000);
+        if (!mocked) f.push('no open WebSocket after the restart');
+        else {
+          const toServer = await mcpCall('send_ws_message', { id: mocked.id, to: 'server', text: 'x' });
+          if (!toServer.isError || !/a mock answers this connection/.test(toServer.text)) f.push(`send_ws_message to the server of a mock: ${toServer.text.slice(0, 200)}`);
+          const sent = await mcpCall('send_ws_message', { id: mocked.id, to: 'app', text: 'sent by the agent' });
+          if (sent.isError || sent.result.sent !== true) f.push(`send_ws_message: ${sent.text.slice(0, 200)}`);
+          const got = ((await mcpCall('get_frames', { id: mocked.id })).result.frames ?? []) as any[];
+          for (const text of ['welcome from the mock', 'answer from the mock', 'sent by the agent']) {
+            if (!got.some((x) => x.dir === 'receive' && x.text === text)) f.push(`the app did not get "${text}": ${JSON.stringify(got).slice(0, 400)}`);
+          }
+          notes.push(`ws mock: ${got.length} frames`);
+        }
         const w2 = await mcpCall('wait_for_request', { url: GQL, method: 'POST', sinceMs: restartAt, timeoutMs: 120_000 });
         if (w2.isError || w2.result.timedOut) f.push(`wait_for_request (gql after restart): ${w2.text.slice(0, 200)}`);
         else if (w2.result.matchedRuleId !== mk.result.ruleId || w2.result.state !== 'mocked') f.push(`graphqlOperation mock did not match: ${w2.text.slice(0, 300)}`);
@@ -812,6 +831,18 @@ export async function runAgentSuite(): Promise<RunOutcome[]> {
         for (const id of ruleIds.splice(0)) {
           const rm = await mcpCall('remove_rule', { ruleId: id });
           if (rm.isError || rm.result.removed !== true) f.push(`remove_rule ${id}: ${rm.text.slice(0, 200)}`);
+        }
+        // v0.19.0 (CONTRACTS §27.3): the resilience check from an agent, with a restart before the case.
+        const before = await mcpCall('get_resilience_check');
+        const endpoint = (before.result.endpoints ?? []).find((x: any) => /\/users\//.test(x.route)) ?? before.result.endpoints?.[0];
+        if (before.isError || !before.result.canRestart || !endpoint) f.push(`get_resilience_check: ${before.text.slice(0, 300)}`);
+        else {
+          let run = await mcpCall('run_resilience_check', { endpoints: [endpoint.key], cases: ['error-500'], restart: true, waitMs: 30_000 });
+          for (let i = 0; i < 3 && !run.isError && (run.result.check ?? run.result).state === 'running'; i++) run = await mcpCall('get_resilience_check', { waitMs: 30_000 });
+          const check = run.result.check ?? run.result;
+          const tried = check.results?.[0]?.cases?.['error-500']?.state;
+          if (run.isError || check.state !== 'done' || !tried || tried === 'not-called') f.push(`run_resilience_check: ${run.text.slice(0, 500)}`);
+          notes.push(`check ${endpoint.method} ${endpoint.route}: ${tried}`);
         }
         const s2 = await mcpCall('stop_app', { sessionId });
         if (s2.isError || s2.result.stopped !== 1) f.push(`stop_app: ${s2.text.slice(0, 200)}`);
@@ -836,6 +867,83 @@ export async function runAgentSuite(): Promise<RunOutcome[]> {
         await fiCfg.update('backgroundIsolates', undefined, vscode.ConfigurationTarget.Global).then(undefined, () => undefined);
         await servers?.close().catch(() => undefined);
       }
+      out.ms = Date.now() - t0;
+      results.push(out);
+      console.log(`[suite] ${f.length ? 'FAIL' : 'ok  '} ${out.name} (${out.ms} ms)${f.length ? '\n         ' + f.join('\n         ') : ''}\n         ${out.output}`);
+    }
+
+    // v0.19.0 (CONTRACTS §27.2, §27.3) over MCP: the demo on two devices at once (FI_AGENT_DEVICES with two of them): two apps with
+    // their own requests, a restart of one leaves the other alone, and so does a resilience check for one.
+    if (allDevices.length > 1) {
+      const pair = allDevices.slice(0, 2);
+      const out: RunOutcome = { name: `AGENT ${pair.join(' + ')} v0.19.0 over MCP: two apps at once`, output: '', proxyHits: [], failures: [], ms: 0 };
+      const f = out.failures;
+      const t0 = Date.now();
+      const ids: string[] = [];
+      const notes: string[] = [];
+      try {
+        client = await connect();
+        const since = Date.now();
+        const appsNow = async () => ((await mcpCall('get_status')).result.apps ?? []) as { app: string; name: string; device: string; running: boolean }[];
+        const apps: string[] = [];
+        for (const dev of pair) {
+          const l = await mcpCall('launch_app', { deviceId: dev });
+          if (l.isError || !l.result.sessionId) throw new Error(`launch_app ${dev}: ${l.text.slice(0, 200)}`);
+          ids.push(l.result.sessionId);
+          // Which app is this session's: the one that wasn't there. With one app there is no list; then it is read from the requests.
+          const end = Date.now() + 120_000;
+          for (let found = false; !found && Date.now() < end; await sleep(1000)) {
+            const known = new Set(api.getExchanges().filter((e: Exchange) => e.startedAt >= since && e.app).map((e: Exchange) => e.app!));
+            const fresh = [...known].find((x) => !apps.includes(x));
+            if (fresh) found = !!apps.push(fresh);
+          }
+        }
+        if (apps.length !== 2) throw new Error(`apps from the requests: ${JSON.stringify(apps)}`);
+        const list = await appsNow();
+        if (list.length !== 2 || !list.every((x) => x.running && apps.includes(x.app)) || new Set(list.map((x) => x.device)).size !== 2) f.push(`get_status apps: ${JSON.stringify(list)}`);
+        notes.push(list.map((x) => `${x.name} on ${x.device}`).join(', '));
+        const of = async (app: string, from: number) => (await mcpCall('list_requests', { app, url: USERS1, sinceMs: from, limit: 50 })).result;
+        for (const app of apps) {
+          const l = await of(app, since);
+          if (!(l.total > 0) || l.items.some((i: any) => i.app !== app)) f.push(`list_requests app ${app}: ${JSON.stringify(l).slice(0, 300)}`);
+        }
+        await sleep(20_000); // both have done what they do at the start
+        const restartAt = Date.now();
+        const h = await mcpCall('hot_restart', { sessionId: ids[1] });
+        if (h.isError) f.push(`hot_restart: ${h.text.slice(0, 200)}`);
+        for (let i = 0; i < 60 && !((await of(apps[1], restartAt)).total > 0); i++) await sleep(500);
+        if (!((await of(apps[1], restartAt)).total > 0)) f.push('the restarted app sent nothing');
+        if ((await of(apps[0], restartAt)).total > 0) f.push('the other app was restarted too');
+
+        await sleep(20_000);
+        const key = ((await mcpCall('get_resilience_check')).result.endpoints ?? []).find((e: any) => /\/users\//.test(e.route))?.key;
+        const checkAt = Date.now();
+        let run = await mcpCall('run_resilience_check', { app: apps[1], endpoints: [key], cases: ['error-500'], restart: true, waitMs: 45_000 });
+        if (!run.isError && run.result.state === 'running') run = await mcpCall('get_resilience_check', { waitMs: 45_000 });
+        const check = run.result.check ?? run.result;
+        const tried = check.results?.[0]?.cases?.['error-500'];
+        if (run.isError || check.state !== 'done' || check.app !== apps[1] || !tried?.requestId) f.push(`run_resilience_check: ${run.text.slice(0, 500)}`);
+        const asked = api.getExchanges().find((e: Exchange) => e.id === tried?.requestId);
+        if (asked?.app !== apps[1] || asked?.status !== 500) f.push(`the bad answer went to ${asked?.app} (${asked?.status})`);
+        if ((await of(apps[0], checkAt)).total > 0) f.push('the check restarted the other app');
+        notes.push(`check of ${apps[1].split(':')[0]} only: ${tried?.state}`);
+
+        const s = await mcpCall('stop_app', { sessionId: ids.shift() });
+        if (s.isError) f.push(`stop_app: ${s.text.slice(0, 200)}`);
+        let left = await appsNow();
+        for (let i = 0; i < 20 && left.find((x) => x.app === apps[0])?.running !== false; i++) {
+          await sleep(500);
+          left = await appsNow();
+        }
+        if (left.find((x) => x.app === apps[0])?.running !== false || left.find((x) => x.app === apps[1])?.running !== true) f.push(`after stop_app of one: ${JSON.stringify(left)}`);
+      } catch (e) {
+        f.push(`exception: ${(e as Error).message}`);
+      } finally {
+        for (const id of ids) await launcher.stop(id).catch(() => undefined);
+        await client?.close().catch(() => undefined);
+        client = undefined;
+      }
+      out.output = notes.join('; ');
       out.ms = Date.now() - t0;
       results.push(out);
       console.log(`[suite] ${f.length ? 'FAIL' : 'ok  '} ${out.name} (${out.ms} ms)${f.length ? '\n         ' + f.join('\n         ') : ''}\n         ${out.output}`);

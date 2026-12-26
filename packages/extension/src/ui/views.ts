@@ -135,8 +135,8 @@ export async function fixtureApi(
   }
 }
 
-/** Kinds `createRuleFromExchange` can build (throttle/fault rules come from the rule editor); grpcMock: CONTRACTS §16.4. */
-export const RULE_KINDS = new Set<RuleAction['kind']>(['mock', 'block', 'breakpoint', 'grpcMock']);
+/** Kinds `createRuleFromExchange` can build (throttle/fault rules come from the rule editor); grpcMock: CONTRACTS §16.4, wsMock: §27.1. */
+export const RULE_KINDS = new Set<RuleAction['kind']>(['mock', 'block', 'breakpoint', 'grpcMock', 'wsMock']);
 /** CONTRACTS §11: what the panel gets of a WebSocket / SSE exchange's frames (the newest; the rest is counted). */
 export const UI_MAX_FRAMES = 200;
 export const UI_MAX_FRAME_CHARS = 2_000_000;

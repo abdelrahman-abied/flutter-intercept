@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { parseOpenApi } from '../../src/mocks/openapi';
 import { parseSwagger2, parseSwagger2Doc, rewriteRef, swagger2ToOas3 } from '../../src/mocks/swagger2';
 import { COLLECTION_LIMITS, type CollectionVars, type MockEndpoint } from '../../src/mocks/types';
-import { TIME_SCALE } from './timing';
+import { expectWithin, TIME_SCALE } from './timing';
 
 const fixtures = path.join(__dirname, '..', 'fixtures', 'collections');
 const swaggerText = fs.readFileSync(path.join(fixtures, 'shop.swagger2.json'), 'utf8');
@@ -317,13 +317,13 @@ describe('Swagger 2.0 hostile input', () => {
     expect(value.problems.join('\n')).not.toContain('pw@');
   });
 
-  it('stops a billion-laughs YAML document on the walk budget', () => {
+  it('stops a billion-laughs YAML document on the walk budget', async () => {
     const lines = ['swagger: "2.0"', 'host: api.x.example', 'a0: &a0 [x, x, x, x, x, x, x, x, x, x]'];
     for (let i = 1; i < 10; i++) lines.push(`a${i}: &a${i} [${Array(10).fill(`*a${i - 1}`).join(', ')}]`);
     lines.push('definitions:', '  Bomb:', '    type: object', '    enum: *a9', '    properties:', '      x: { type: array, items: *a9 }');
     lines.push('paths:', '  /bomb:', '    get:', '      responses:', '        "200":', '          description: ok', '          schema: { $ref: "#/definitions/Bomb" }', '          examples: { application/json: *a9 }');
-    const { value, ms } = timed(() => parseSwagger2(lines.join('\n'), 'bomb.yaml', noVars));
-    expect(ms).toBeLessThan(200 * TIME_SCALE);
+    await expectWithin(() => parseSwagger2(lines.join('\n'), 'bomb.yaml', noVars), 200);
+    const value = parseSwagger2(lines.join('\n'), 'bomb.yaml', noVars);
     expect(value.problems.some((p) => /walk exceeded|exceeds|exceeded/.test(p))).toBe(true);
     expectCleanProblems(value.problems);
   });

@@ -7,6 +7,7 @@ import { formatBytes } from '../util';
 import {
   NO_WS_DRAFT, wsEdit, wsHoldProblem, wsJsonWarning, wsOriginal, wsPauseKey, wsPauseTitle, wsPayload, wsSendProblem, type WsMode,
 } from '../ws';
+import { wsPeer } from '../wsMock';
 import { Button, isHeldKey } from './bits';
 import { Icon } from './Icon';
 
@@ -26,7 +27,8 @@ export function WsSendForm({ ex, onClose }: { ex: Exchange; onClose: () => void 
   const canSend = !error && (mode === 'text' || !!text.trim());
   const set = (patch: Partial<typeof draft>) => dispatch({ type: 'patchWsDraft', patch });
   const send = () => { if (canSend) post({ type: 'sendWsMessage', id: ex.id, to, ...wsPayload(mode, text) }); };
-  const whom = to === 'server' ? 'server' : 'app';
+  const peer = wsPeer(ex);
+  const whom = to === 'server' ? peer : 'app';
   return (
     <form class="ws-send" aria-label="Send a message" onSubmit={(e) => { e.preventDefault(); send(); }}
       onKeyDown={(e) => {
@@ -37,9 +39,9 @@ export function WsSendForm({ ex, onClose }: { ex: Exchange; onClose: () => void 
       <div class="ws-send-line">
         <div class="seg small" role="group" aria-label="Send to">
           <button type="button" class="seg-btn" aria-pressed={to === 'server'} onClick={() => set({ to: 'server' })}
-            title="The server gets it as if the app had sent it">↑ To the server</button>
+            title={`The ${peer} gets it as if the app had sent it`}>↑ To the {peer}</button>
           <button type="button" class="seg-btn" aria-pressed={to === 'app'} onClick={() => set({ to: 'app' })}
-            title="The app gets it as if the server had sent it">↓ To the app</button>
+            title={`The app gets it as if the ${peer} had sent it`}>↓ To the app</button>
         </div>
         <div class="seg small" role="group" aria-label="Message as">
           <button type="button" class="seg-btn" aria-pressed={mode === 'text'} onClick={() => set({ mode: 'text' })}>Text</button>
@@ -107,7 +109,7 @@ export function WsPauseEditor({ ex, p }: { ex: Exchange; p: WsPause }) {
         else if (!edit && !busy) resume('go');
       }}>
       <div class="msg info ws-pause-what" role="note">
-        <span role="status">{wsPauseTitle(p)}</span> <span class="muted">({p.kind}, {formatBytes(p.size)})</span> Later messages in
+        <span role="status">{wsPauseTitle(p, wsPeer(ex))}</span> <span class="muted">({p.kind}, {formatBytes(p.size)})</span> Later messages in
         this direction wait behind it; the other direction goes on.
       </div>
       <div class="radios" role="radiogroup" aria-label="Edit as">

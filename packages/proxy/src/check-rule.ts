@@ -7,6 +7,7 @@ import type { Applied, MatchOptions, MatchResult } from './flow-types';
 import { graphqlOperationNames } from './graphql';
 import { bodyLimitReason, hasRequestBody } from './proxy-util';
 import { baseMatches, compileRules, isInvalidMatcher, ruleProblem, type CompiledRule } from './rules';
+import { APP_ID_RE } from './trace';
 import type { Rule } from './types';
 
 /** Why this can't be the check's rule, or undefined. Only what the check needs: its answers must all leave uncacheable. */
@@ -36,9 +37,9 @@ export class CheckRule {
   /** Requests it was used for: counted here, never with the user's rules (no 'rule-hit' / 'rule-spent'). */
   private used = 0;
 
-  /** Throws a readable error for a rule that can't be one. */
-  constructor(rule: Rule) {
-    const why = checkRuleProblem(rule);
+  /** Throws a readable error for a rule that can't be one. `app`: only for requests that may be this app's (§27.2). */
+  constructor(rule: Rule, readonly app?: string) {
+    const why = checkRuleProblem(rule) ?? (app === undefined || (typeof app === 'string' && APP_ID_RE.test(app)) ? undefined : 'its app is not of the form <os>:<pid>.');
     if (why) throw new Error(`Invalid check rule: ${why}`);
     this.rule = { ...rule, match: { ...rule.match }, action: { ...rule.action } } as Rule;
     this.compiled = compileRules([this.rule])[0];

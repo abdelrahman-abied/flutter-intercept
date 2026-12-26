@@ -3,6 +3,7 @@
  */
 import { redactUrl } from '../agent/redact';
 import { isInsomniaDoc } from './insomnia';
+import { openCollectionKind } from './openCollection';
 import type { DetectFormat } from './types';
 
 type Obj = Record<string, unknown>;
@@ -56,9 +57,10 @@ export function isBrunoJson(doc: unknown): boolean {
 }
 
 /**
- * CONTRACTS §21.1 / §24.4: returns `postman`, `openapi`, `swagger` (2.0) or `insomnia` (v4 JSON export, v5 YAML), or
- * a readable one-line `problem` (Postman v1, environment files, unrecognised inputs). A Bruno collection is a folder:
- * the host knows it by its `bruno.json` (`isBrunoLinkFile`), never from here. Never throws.
+ * CONTRACTS §21.1 / §24.4: returns `postman`, `openapi`, `swagger` (2.0), `insomnia` (v4 JSON export, v5 YAML) or `bruno`
+ * (a collection exported as one OpenCollection file, §27.7), or a readable one-line `problem` (Postman v1, environment
+ * files, unrecognised inputs). A Bruno collection that is a folder is known to the host by its `bruno.json` or
+ * `opencollection.yml` (`isBrunoLinkFile`), never from here. Never throws.
  */
 export const detectFormat: DetectFormat = (doc) => {
   if (!isObj(doc)) {
@@ -93,6 +95,13 @@ export const detectFormat: DetectFormat = (doc) => {
     return { format: 'insomnia' };
   }
 
+  // CONTRACTS §27.7: before Postman, which has an `info` too
+  const openCollection = openCollectionKind(doc);
+  if (openCollection === 'file') return { format: 'bruno' };
+  if (openCollection === 'folder') {
+    return { problem: formatProblem('This is the opencollection.yml of a Bruno collection: link the file named opencollection.yml itself (its folder is read).') };
+  }
+
   const info = own(doc, 'info');
   const item = own(doc, 'item');
   if (isObj(info)) {
@@ -124,5 +133,5 @@ export const detectFormat: DetectFormat = (doc) => {
     return { problem: formatProblem('This is the bruno.json of a Bruno collection: link the file named bruno.json itself (its folder is read).') };
   }
 
-  return { problem: formatProblem('Unrecognised file format: expected a Postman Collection (v2.0/v2.1), an OpenAPI 3 or Swagger 2.0 document, an Insomnia export or a Bruno collection (bruno.json).') };
+  return { problem: formatProblem('Unrecognised file format: expected a Postman Collection (v2.0/v2.1), an OpenAPI 3 or Swagger 2.0 document, an Insomnia export or a Bruno collection (bruno.json or opencollection.yml).') };
 };

@@ -1,5 +1,47 @@
 # Changelog
 
+## 0.19.0
+
+### WebSockets without a server
+
+- **WebSocket mock**: a rule that answers a socket in place of its server. Messages when the connection opens, replies to what
+  the app sends (with its `id` in them), a message every second, a close after a time.
+- **Mock this** on a recorded WebSocket makes such a rule from what the server said.
+
+### Several apps at once
+
+- Run two apps, or one app on two devices: each has a button in the filter row, `app:shop` filters too, and restarts, app
+  errors and request details name the app.
+- An app error is only linked to requests of its own app, and the resilience check asks which app to test.
+
+### gRPC-Web like gRPC
+
+- Breakpoints on single messages, **Mutate JSON**, scripts and **Resend** now work on gRPC-Web calls from Flutter Web.
+
+### Collections
+
+- `PATCH` with a JSON Patch (`application/json-patch+json`) changes remembered data, all steps or none.
+- Bruno collections in the newer YAML format (`opencollection.yml`) can be linked like those with a `bruno.json`.
+
+### App errors in CI
+
+- The command line tool and the GitHub Action list the app errors of a test run, each with its likely request.
+  `--app-errors fail` turns one into a failed run.
+
+### AI agents
+
+- New tools `add_ws_mock`, `send_ws_message`, `run_resilience_check` and `get_resilience_check`. The two that change something in
+  the running app, and the mock, need your confirmation, and a check an agent started shows the same bar with **Stop**.
+- With several apps running, `list_requests`, `get_status` and `list_app_errors` name the app.
+
+### Fixes
+
+- The resilience check could not restart the app when a session in profile mode ran next to the one in debug mode.
+- On replayed WebSockets the proxy kept a copy of everything it had sent.
+- A gRPC-Web call whose page was closed stayed "pending" in the list.
+- Event streams and cut-off answers: a header value with letters like "é" reached the app encoded twice.
+- Fields of the rule editor ran out of the pane when it was narrow.
+
 ## 0.18.0
 
 ### Which response broke the app?

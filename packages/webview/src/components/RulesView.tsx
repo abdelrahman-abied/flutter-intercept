@@ -12,6 +12,8 @@ import { formatTime } from '../util';
 import { ActionEditor, SequenceEditor, type GrpcHooks } from './ActionEditor';
 import { DECODE_TIMEOUT_MS, grpcActionNote, grpcRewriteNote, isGrpc, isNativeGrpc, looksLikeGrpcUrl } from '../grpc';
 import { suggestScriptFile } from '../scripts';
+import { isWsPattern } from '../ws';
+import { appliesToWs, wsUrlOf } from '../wsMock';
 import { AgentBadge, Button, useNow } from './bits';
 import { Icon } from './Icon';
 
@@ -193,6 +195,7 @@ export function RulesView() {
           rule={state.editingRuleId === NEW_RULE ? undefined : rules.find((r) => r.id === state.editingRuleId)}
           template={state.editingRuleId === NEW_RULE ? state.ruleTemplate : undefined}
           sharedFile={sr?.file}
+          notes={state.ruleNotes}
           onSave={(rule, isNew) => {
             commit(upsertRule(rules, rule), isNew ? `Added rule “${ruleLabel(rule)}” at position ${rules.length + 1}.` : undefined);
             dispatch({ type: 'editRule', id: undefined });
@@ -214,13 +217,25 @@ function ordinal(n: number): string {
 const KIND_RADIOS: readonly [RuleForm['kind'], string][] = [
   ['mock', 'Mock response'], ['block', 'Block'], ['breakpoint', 'Breakpoint'], ['throttle', 'Throttle'], ['fault', 'Fault'],
   ['mutate', 'Mutate JSON'], ['cors', 'CORS (dev only)'], ['sequence', 'Sequence'], ['mapRemote', 'Map remote'], ['rewrite', 'Rewrite'],
-  ['script', 'Script (JS)'], ['grpcMock', 'gRPC mock'],
+  ['script', 'Script (JS)'], ['grpcMock', 'gRPC mock'], ['wsMock', 'WebSocket mock'],
 ];
 
-export function RuleEditor({ rule, template, sharedFile, onSave, onCancel }: {
+/** CONTRACTS §27.1: this kind of rule does nothing on the WebSockets the URL is about; what does. */
+function wsKindNote(kind: RuleForm['kind']): string {
+  return kind === 'mock' || kind === 'grpcMock'
+    ? 'This URL is about WebSocket connections, which this mock doesn\'t answer. A WebSocket mock does: it sends messages.'
+    : 'This URL is about WebSocket connections, where this action does nothing. WebSocket mock, Breakpoint, Block, Throttle, Fault and Map remote work on them.';
+}
+
+/** CONTRACTS §27.9: more than these would push the mock itself out of sight. */
+const NOTES_SHOWN = 5;
+
+export function RuleEditor({ rule, template, sharedFile, notes, onSave, onCancel }: {
   rule?: Rule;
   /** A new rule prefilled from an exchange (CONTRACTS §18 "Rewrite / Script / Map remote for this…"): unsaved until Add. */
   template?: Rule;
+  /** What "Mock this" left out of this rule. */
+  notes?: readonly string[];
   sharedFile?: string; onSave: (r: Rule, isNew: boolean) => void; onCancel: () => void;
 }) {
   const { state, dispatch, post } = useApp();
@@ -248,7 +263,7 @@ export function RuleEditor({ rule, template, sharedFile, onSave, onCancel }: {
     const test = compileExchangeMatcher({ url: form.url.trim(), method: form.method.trim() || undefined });
     return state.exchanges.filter((e) => isGrpc(e) && test(e)).reverse();
   }, [form.url, form.method, state.exchanges, v.errors.url]);
-  // gRPC-Web calls are HTTP requests for every rule (CONTRACTS §19.1): only HTTP/2 gRPC calls make it a gRPC route.
+  // Every kind of rule does something on gRPC-Web calls (CONTRACTS §19.1, §27.5): only HTTP/2 gRPC calls make it a gRPC route.
   const nativeMatches = grpcMatches.filter(isNativeGrpc).length;
   const grpcRoute = nativeMatches > 0 || (grpcMatches.length === 0 && looksLikeGrpcUrl(form.url));
   const showGrpcNote = !!grpcNote && grpcRoute;
@@ -295,7 +310,11 @@ export function RuleEditor({ rule, template, sharedFile, onSave, onCancel }: {
     for (const e of state.exchanges) if (e.graphql?.operationName && test(e)) ops.add(e.graphql.operationName);
     return [...ops].sort();
   }, [form.url, form.method, state.exchanges, v.errors.url]);
-  const showGql = !!form.graphqlOperation || knownOps.length > 0 || /graphql/i.test(form.url);
+  const mocksWs = form.kind === 'wsMock';
+  const wsNote = isWsPattern(form.url) && !appliesToWs(form.kind);
+  const wsUrl = mocksWs && v.errors.url ? wsUrlOf(form.url) : undefined;
+  // An operation is in the messages of a WebSocket, not in the request its mock is for.
+  const showGql = !mocksWs && (!!form.graphqlOperation || knownOps.length > 0 || /graphql/i.test(form.url));
   // mockBody is the file's content (resolved by the host) only while the path is the one the rule was saved with.
   const savedFile = rule?.action.kind === 'mock' ? rule.action.bodyFile : undefined;
   const savedScript = rule?.action.kind === 'script' ? rule.action.file : undefined;
@@ -348,6 +367,16 @@ export function RuleEditor({ rule, template, sharedFile, onSave, onCancel }: {
         </div>
       )}
 
+      {notes && (
+        <div class="msg info rule-notes" role="note">
+          Not in this mock:
+          <ul>
+            {notes.slice(0, NOTES_SHOWN).map((n) => <li key={n} dir="auto">{n}</li>)}
+            {notes.length > NOTES_SHOWN && <li>and {notes.length - NOTES_SHOWN} more</li>}
+          </ul>
+        </div>
+      )}
+
       <fieldset class="re-body" disabled={readOnly}>
         <label class="field">
           <span>Name <span class="muted">(optional)</span></span>
@@ -365,13 +394,18 @@ export function RuleEditor({ rule, template, sharedFile, onSave, onCancel }: {
             </label>
             <label class="field grow">
               <span>URL</span>
-              <input class="mono" value={form.url} placeholder="https://api.example.com/users/*  or  /\/users\/\d+$/" spellcheck={false}
+              <input class="mono re-url" value={form.url} placeholder={mocksWs ? 'wss://api.example.com/live*' : 'https://api.example.com/users/*  or  /\\/users\\/\\d+$/'} spellcheck={false}
                 aria-invalid={!!v.errors.url} onInput={(e) => set({ url: (e.target as HTMLInputElement).value })} />
             </label>
           </div>
           {v.errors.method && <div class="msg error">{v.errors.method}</div>}
           {v.errors.url && form.url.trim()
-            ? <div class="msg error">{v.errors.url}</div>
+            ? (
+              <div class="msg error">
+                {v.errors.url}
+                {wsUrl && <button type="button" class="link" onClick={() => set({ url: wsUrl })}>Use {wsUrl.slice(0, wsUrl.indexOf(':') + 3)}</button>}
+              </div>
+            )
             : <div class="hint">{v.errors.url ? `${v.errors.url} ${v.urlHint}` : v.urlHint}</div>}
           {showGql && (
             <>
@@ -414,6 +448,12 @@ export function RuleEditor({ rule, template, sharedFile, onSave, onCancel }: {
             ))}
           </div>
           {showGrpcNote && <div class="msg info grpc-rule-note" role="note">{grpcNote}</div>}
+          {wsNote && (
+            <div class="msg warn ws-kind-note" role="note">
+              {wsKindNote(form.kind)}
+              {(form.kind === 'mock' || form.kind === 'grpcMock') && <button type="button" class="link" onClick={() => set({ kind: 'wsMock' })}>Use a WebSocket mock</button>}
+            </div>
+          )}
           {rewriteNote && <div class="msg info grpc-rule-note grpc-rewrite-note" role="note">{rewriteNote}</div>}
           {form.kind === 'sequence' ? (
             <div class="hint">Different answers for successive requests — set the steps below.</div>
@@ -436,7 +476,7 @@ export function RuleEditor({ rule, template, sharedFile, onSave, onCancel }: {
           <legend>Lifetime</legend>
           <div class="field-row">
             <label class="field lifetime-field">
-              <span>Only first N requests</span>
+              <span>Only first N {mocksWs ? 'connections' : 'requests'}</span>
               <input value={form.times} inputMode="numeric" placeholder="every" aria-invalid={!!v.errors.times}
                 onInput={(e) => set({ times: (e.target as HTMLInputElement).value })} />
             </label>

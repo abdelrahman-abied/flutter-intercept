@@ -6,6 +6,7 @@ import type { Exchange, Rule, RuleAction } from '../protocol';
 import { describeRewrite, sequencePreview } from '../scenarios';
 import { describeScript } from '../scripts';
 import { formatRemaining } from '../util';
+import { describeWsMock } from '../wsMock';
 import { describeThrottle } from './profile';
 
 // ---------------------------------------------------------------- rules
@@ -49,7 +50,7 @@ export function compileExchangeMatcher(m: Rule['match']): ExchangeTest {
 
 /** CONTRACTS §16.2: a rule whose action doesn't apply to gRPC never matches a gRPC call (the next rule is tried). */
 function actionSkips(a: RuleAction | undefined, ex: Pick<Exchange, 'kind'> & Partial<Pick<Exchange, 'grpc'>>): boolean {
-  // gRPC-Web is an HTTP request for every rule but grpcMock (CONTRACTS §19.1): nothing is skipped.
+  // Every kind of rule does something on a gRPC-Web call (CONTRACTS §19.1, §27.5): nothing is skipped.
   return !!a && isNativeGrpc(ex) && !appliesToGrpc(a);
 }
 
@@ -111,6 +112,7 @@ export function describeAction(a: RuleAction): string {
     case 'script': return describeScript(a);
     case 'grpcMock': return describeGrpcMock(a);
     case 'handler': return 'Stateful mock (collection)';
+    case 'wsMock': return describeWsMock(a);
   }
 }
 

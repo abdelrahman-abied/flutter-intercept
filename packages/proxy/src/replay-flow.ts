@@ -200,6 +200,9 @@ export class ReplayFlow {
     if (protocol) this.wsReplayProtocols.set(req as unknown as object, protocol);
     wss.handleUpgrade(req as unknown as http.IncomingMessage, socket, head, (ws) => {
       upgraded = true;
+      if (this.px.book.live.get(ex.id) === live) live.stream = { ...live.stream, wsDirect: true };
+      // mockttp keeps a copy of all that is written to the socket until it hears of the upgrade.
+      socket.emit('ws-upgrade', ws);
       this.runWsReplay(ex, entry, ws);
     });
   }

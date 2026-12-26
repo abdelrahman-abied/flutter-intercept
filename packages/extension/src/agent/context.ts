@@ -7,11 +7,12 @@ import * as path from 'path';
 import type { Exchange, Matcher, Rule } from '@flutter-intercept/proxy';
 import type { CodegenService } from '../codegen/types';
 import type { RecordingService } from '../recordings/types';
-import { GRPC_WEB_RESEND, readOnlyReason, validateRule } from '../ui/controller';
-import { redactText, redactUrl } from './redact';
+import type { AppInfo } from '../ui/protocol';
+import { readOnlyReason, validateRule } from '../ui/controller';
+import { agentView, redactText, redactUrl } from './redact';
 import { scrubAbsolutePaths, type GrpcDeps } from '../grpc/service';
 import type { GrpcSchema } from '../grpc/types';
-import { AgentToolError, ToolResult, TRIGGER_WINDOW_MS } from './types';
+import { AGENT_RULE_ID, AgentToolError, ToolResult, TRIGGER_WINDOW_MS } from './types';
 import { AGENT_RULE_PREFIX, sensitiveQueryProbe, compileFilter, hasScript } from './shared';
 import type { AgentApiDeps, ExchangeFilter } from './shared';
 
@@ -19,7 +20,10 @@ export class AgentContext {
   /** Time captured just before the latest launch_app/hot_restart triggered through this API. */
   lastTriggerAt?: number;
 
-  constructor(readonly deps: AgentApiDeps) {}
+  constructor(readonly deps: AgentApiDeps) {
+    // CONTRACTS §27.4: what agents' rules are compared with. The setting is asked each time: it may change while they are there.
+    deps.host.setAgentView?.((what, text) => (this.redact ? agentView(what, text) : text));
+  }
 
   now(): number {
     return (this.deps.now ?? Date.now)();
@@ -62,6 +66,24 @@ export class AgentContext {
     return this.redact ? redactText(redactUrl(s)) : s;
   }
 
+  /** CONTRACTS §27.2: the apps, when there are two or more; the same app started again (one `place`) is one. Else nothing says which app. */
+  apps(): AppInfo[] {
+    const all = this.knownApps();
+    return new Set(all.map((a) => a.place)).size > 1 ? all : [];
+  }
+
+  knownApps(): AppInfo[] {
+    try {
+      return this.deps.apps?.() ?? [];
+    } catch {
+      return [];
+    }
+  }
+
+  severalApps(): boolean {
+    return this.apps().length > 0;
+  }
+
   /** An exchange filter for this call (compiled once; matches the agent's view of the URL). */
   filter(f: ExchangeFilter): (e: Exchange) => boolean {
     const view = this.redact ? redactUrl : (u: string) => u;
@@ -98,7 +120,8 @@ export class AgentContext {
   }
 
   newId(): string {
-    return this.deps.newRuleId?.() ?? `agent_${this.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    const id = this.deps.newRuleId?.() ?? `${this.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    return id.startsWith(AGENT_RULE_ID) ? id : `${AGENT_RULE_ID}${id}`;
   }
 
   label(name: string | undefined, fallback: string): string {
@@ -159,7 +182,6 @@ export class AgentContext {
     if (e.kind === 'websocket') return `exchange "${e.id}" is a WebSocket connection; only plain HTTP requests can be resent`;
     if (e.kind === 'sse') return `exchange "${e.id}" is a server-sent event stream; resending it would hold a stream open, so only plain HTTP requests can be resent`;
     if (e.kind === 'tunnel') return `exchange "${e.id}" is a TLS connection passed through without decryption (flutterIntercept.tlsPassthrough); its request was never seen, so it can't be resent`;
-    if (e.grpc?.web) return `exchange "${e.id}": ${GRPC_WEB_RESEND.replace(/\.$/, '').replace(/^R/, 'r')}`;
     if (e.initiator) return `exchange "${e.id}" was itself sent by ${e.initiator === 'agent' ? 'an agent' : 'the editor'}; resend the app's original request instead`;
     if (/^(lan|tls)-/.test(e.id)) return `exchange "${e.id}" is a connection-level record (refused LAN or TLS connection), not a request that reached a server`;
     if (e.viaLan) return `exchange "${e.id}" came from a physical device over the LAN; resending it from this computer would bypass the LAN safeguards`;

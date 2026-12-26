@@ -6,15 +6,16 @@
  * those of the live list are put aside (`InsightState.live`) while a file is shown and given back with "Back to live",
  * and each file keeps its own. Live traffic goes on meanwhile (`applyBesideFile`).
  */
-import type { AppError, Exchange, FaultCandidate, FaultRun, HostMsg, OpenedFile } from '../protocol';
+import type { AppError, AppInfo, Exchange, FaultCandidate, FaultRun, HostMsg, OpenedFile } from '../protocol';
 import { errorKey } from '../appErrors';
+import { type AppGroup, appLabel, appsView, keptApps } from '../apps';
 import { faultSummary } from '../faults';
 import type { WsDraft } from '../ws';
 import { type DetailTab, EMPTY_FILTERS, type Filters, type State } from './core';
 import { notice, omit } from './internal';
 import { heldKey, tooLateText, wentOnBefore } from './wsDecision';
 
-export type InsightMsg = Extract<HostMsg, { type: 'appErrors' | 'openedTraffic' | 'trafficFileClosed' | 'faultEndpoints' | 'faultRun' }>;
+export type InsightMsg = Extract<HostMsg, { type: 'appErrors' | 'openedTraffic' | 'trafficFileClosed' | 'faultEndpoints' | 'faultRun' | 'apps' }>;
 
 /** What a list had selected and filtered when another one took its place. */
 export interface ListView { selectedId?: string; filters: Filters; detailTab: DetailTab }
@@ -28,6 +29,8 @@ export interface OpenedView {
 }
 
 export interface InsightState {
+  /** CONTRACTS §27.2: the processes that run or ran with interception, oldest first. */
+  apps: AppInfo[];
   /** Oldest first, as the host sends them. */
   appErrors: AppError[];
   /** `errorKey` of the errors the user hid. Not remembered: the host counts its ids anew every time it starts. */
@@ -47,7 +50,7 @@ export interface InsightState {
   wsDraft?: WsDraft;
 }
 
-export const NO_INSIGHT: InsightState = { appErrors: [], hiddenErrors: [], files: [] };
+export const NO_INSIGHT: InsightState = { apps: [], appErrors: [], hiddenErrors: [], files: [] };
 
 // ---------------------------------------------------------------- what is on screen
 
@@ -126,7 +129,7 @@ export function showFile(state: State, id: string | undefined): State {
 }
 
 /** Not about the live list: these are applied to the state as it is. */
-const OWN: ReadonlySet<HostMsg['type']> = new Set<InsightMsg['type'] | 'bodies' | 'bodyMatches'>([
+const OWN: ReadonlySet<HostMsg['type']> = new Set<Exclude<InsightMsg['type'], 'apps'> | 'bodies' | 'bodyMatches'>([
   'appErrors', 'openedTraffic', 'trafficFileClosed', 'faultEndpoints', 'faultRun', 'bodies', 'bodyMatches',
 ]);
 
@@ -209,9 +212,23 @@ export function applyInsightMsg(state: State, msg: InsightMsg): State {
     case 'faultRun': {
       const next = { ...state, insight: { ...insight, faultRun: msg.run } };
       const ended = insight.faultRun?.state === 'running' && msg.run && msg.run.state !== 'running';
-      return ended ? { ...next, notice: notice(faultSummary(msg.run!)) } : next;
+      if (!ended) return next;
+      const app = checkedApp(next, msg.run!);
+      return { ...next, notice: notice(faultSummary(msg.run!, app && appLabel(app))) };
+    }
+
+    case 'apps': {
+      const { filters } = state;
+      const apps = keptApps(filters.apps, msg.apps);
+      return { ...state, insight: { ...insight, apps: msg.apps }, ...(apps?.length === filters.apps?.length ? {} : { filters: { ...filters, apps } }) };
     }
   }
+}
+
+/** The app a check is about; undefined when there is only one. */
+export function checkedApp(state: InsightPick, run: Pick<FaultRun, 'app'>): AppGroup | undefined {
+  const v = appsView(state.exchanges, state.insight.apps);
+  return v.groups.length > 1 ? v.of(run.app) : undefined;
 }
 
 /** One part of an opened file (§26.13): the first one shows it, unless the host only sends again what is open already. */

@@ -18,6 +18,8 @@ data class LaunchRequest(
     val deviceKind: DeviceKind,
     val flutterMode: String,          // debug | profile | release
     val additionalArgs: List<String>,
+    /** What the IDE calls the device; the sidecar shows it only when it names a model, not a serial (CONTRACTS §27.2). */
+    val deviceName: String? = null,
 )
 
 sealed class LaunchPlan {

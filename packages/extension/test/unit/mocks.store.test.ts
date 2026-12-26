@@ -173,7 +173,9 @@ describe('ResourceStore: CRUD (§22.5)', () => {
     expect(req('{}', 'application/json', 'create', true).status).toBe(413);
     expect(req('a=1&b=2', 'application/x-www-form-urlencoded').status).toBe(415);
     expect(req('<a/>', 'application/xml').status).toBe(415);
-    expect(req('[{"op":"replace","path":"/name","value":"x"}]', 'application/json-patch+json', 'patch').status).toBe(415);
+    // CONTRACTS §27.7: a JSON Patch is for PATCH (mocks.jsonPatch.test.ts)
+    expect(req('[{"op":"replace","path":"/name","value":"x"}]', 'application/json-patch+json', 'patch').status).toBe(200);
+    expect(req('[{"op":"replace","path":"/name","value":"x"}]', 'application/json-patch+json').status).toBe(415);
     expect(req('', undefined, 'patch').status).toBe(400);
     const plain = req('{"name":"Plain"}', 'text/plain; charset=utf-8');
     expect(plain.status).toBe(201);

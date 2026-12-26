@@ -639,7 +639,7 @@ console leaves out the stack from the second error on).
 Decisions: one new dependency (`pdfjs-dist`, loaded on request only); one new setting (`flutterIntercept.appErrors`); one new agent tool
 (`list_app_errors`). Phase 1: E, P, R, O. Phase 2: H, W1, W2, then A. No commit, push or publish without the owner.
 
-### v0.18.0 verification so far (2026-12-26, not released)
+### v0.18.0 verification (released 2026-12-26: VS Code Marketplace, Open VSX, JetBrains; CI green on Linux and macOS)
 - Unit tests of all packages, independent review in three parts (docs/REVIEW-18.md), findings fixed.
 - **A real Android 10 phone**, twice, with the built host started as the Android Studio plugin starts it, `flutter run --machine` and
   the panel in headless Chrome (light and dark): the screen of each request; an app error with its request, reason and line; a changed
@@ -672,3 +672,49 @@ Decisions: one new dependency (`pdfjs-dist`, loaded on request only); one new se
   Compatible. Two speed tests of the webview failed now and then on a busy computer; they compare or allow more now (10/10 full runs).
 - Found there and fixed: with two badges the path of a request was squeezed out of the list at medium widths; in VS Code's dark themes
   an empty round button looked like the chosen one (VS Code doesn't set `color-scheme` for its panels).
+
+## v0.19.0 — WebSocket servers made up, several apps at once, the check everywhere (planned 2026-12-26)
+
+Owner request: a plan for 0.19.0 with the features that are left, and start on it with several agents. The ranking of 2026-12-25 is built
+(0.17.0, 0.18.0), so this list comes from what the contracts, the READMEs' limitations and the reports left for later, each checked against the code.
+Contract: docs/CONTRACTS.md §27.
+
+| # | Feature | Why now | Size |
+|---|---|---|---|
+| 1 | **WebSocket mock** | A socket can be watched, held and sent to, but not answered without its server | M |
+| 2 | **Several apps at once** | With two devices, errors, restarts and the check can meet the wrong app (known limits of 0.18.0) | M |
+| 3 | **The check in Android Studio with restart, and for agents** | Both were left out of 0.18.0 | M |
+| 4 | **App errors in CI** | The CLI is the only place without them | S |
+| 5 | **gRPC-Web like gRPC** | Breakpoints on messages, Mutate JSON, scripts and resend are "not yet" since 0.13.0 | M |
+| 6 | **JSON Patch, Bruno's OpenCollection** | Left out of 0.16.0 | S |
+| 7 | **PERF-8, the proxy's memory, `mockttp` 4.8** | Announced for 0.18.0, not written down; 4 `npm audit` advisories | M |
+
+| WP | Owner area (disjoint files) | Contract | Phase |
+|---|---|---|---|
+| WP0 (lead) | plan, §27, shared types and messages in both `protocol.ts` | §27 | 0 |
+| P — proxy | `packages/proxy/**`: `ws-mock.ts`, rules, "Mock this" for sockets, `Exchange.app`, `runs.ts`, `setCheckRule(…, { app })` | §27.1, §27.2 | 1 |
+| R — entry and VM | `extension/src/entry/**`, `extension/src/vm/**`, their tests; first the check that `pid` and `os` agree on a real VM | §27.2 | 1 |
+| J — Android Studio | `packages/intellij/**`, `packages/sidecar/**`: `restartApp` | §27.3 | 1 |
+| C — CI | `packages/cli/**`, `action.yml` | §27.6 | 1 |
+| M — collections | `extension/src/mocks/**` and its tests | §27.7 | 1 |
+| G — gRPC-Web | `packages/proxy/**` after P | §27.5 | 2 |
+| H — hosts | `extension/src/{errors,faults,rules,ui}/**`, `extension.ts`, `proxyHost.ts`, `packages/sidecar/**` after J | §27.2, §27.3 | 2 |
+| W — panel | `packages/webview/**`: socket mock editor, apps, the check per app | §27.1, §27.2, §27.9 | 2 |
+| A — agents | `extension/src/agent/**`, smoke test, integration `suite/agent.ts` | §27.3, §27.4 | 2, after H |
+| L — speed, libraries | docs/PERF-8.md, `mockttp` | §27.8 | 3 |
+| Lead | independent review (docs/REVIEW-19.md), devices, READMEs, changelogs, versions | §27.10 | 3 |
+
+Every package keeps its rule: unit tests with each part, a test that fails without the fix, budgets of the bundles as they are + 20 KB at most.
+
+Also in 0.19.0, found while planning: the README's limitations still say that breakpoints pass WebSockets through and that PDF pages open outside the panel (both changed in
+0.18.0); the CLI's README names `@v0.10.0` for the GitHub Action.
+
+**Status (2026-12-26): everything above is built and reviewed (docs/REVIEW-19.md); `mockttp` stays at 4.6.5 (docs/PERF-8.md §6). Not committed.**
+
+**Not in 0.19.0, and why**
+- The resilience check in CI: one run of the tests per endpoint and case (§27.6).
+- Native clients on phones, Dio's `validateCertificate`, obfuscated builds, background isolates in profile mode, the `web-server` device: no way in without code in the app.
+- A physical iPhone in CI: security cost (roadmap, 0.16.0).
+
+**The owner decides:** publishing the CLI on npm; a Windows job in the CI (never tried there; needs a push); test runs on the phone, an iPhone and with real Claude Code
+(costs credit). No commit, push or publish without the owner.
