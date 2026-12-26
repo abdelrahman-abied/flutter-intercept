@@ -709,7 +709,8 @@ Every package keeps its rule: unit tests with each part, a test that fails witho
 Also in 0.19.0, found while planning: the README's limitations still say that breakpoints pass WebSockets through and that PDF pages open outside the panel (both changed in
 0.18.0); the CLI's README names `@v0.10.0` for the GitHub Action.
 
-**Status (2026-12-26): everything above is built and reviewed (docs/REVIEW-19.md); `mockttp` stays at 4.6.5 (docs/PERF-8.md §6). Not committed.**
+**Status (2026-12-26): everything above is built and reviewed (docs/REVIEW-19.md); `mockttp` stays at 4.6.5 (docs/PERF-8.md §6). Released the same day: VS Code
+Marketplace, Open VSX, JetBrains; CI green on Linux and macOS; tag `v0.19.0`.**
 
 **Not in 0.19.0, and why**
 - The resilience check in CI: one run of the tests per endpoint and case (§27.6).
@@ -718,3 +719,63 @@ Also in 0.19.0, found while planning: the README's limitations still say that br
 
 **The owner decides:** publishing the CLI on npm; a Windows job in the CI (never tried there; needs a push); test runs on the phone, an iPhone and with real Claude Code
 (costs credit). No commit, push or publish without the owner.
+
+## v0.20.0 — Works for everyone, from the first minute (planned 2026-12-26, not started)
+
+Owner request: a plan for 0.20.0 once 0.19.0 is in the three stores.
+
+**Why not more features.** Three releases in two days added a lot. The stores count 53 installs in VS Code (372 downloads), 444 downloads on Open VSX, 236 on
+JetBrains, no star and no issue on GitHub (2026-12-26). So nobody tells us what is missing, and the next feature would be a guess. What we do know from
+the code is where a new user can get stuck:
+
+- It has never been run on Windows, and on Linux only in CI. Among professional developers in general, Windows is the most used system (49.5 % in the Stack Overflow survey of 2025;
+  no figure for Flutter was found).
+- When no request arrives, the panel says "press F5" and nothing about the reason.
+- VS Code shows no first steps (0 walkthroughs), and the README in the store has 2,587 lines.
+- The plugin installs only on build 262 (2026.2) and newer.
+
+| # | Item | Done when | Size |
+|---|---|---|---|
+| 1 | **Windows and Linux** | CI runs every suite on `windows-latest`; the demo app runs with F5 in a real VS Code on Windows and on Linux; the README names the systems that were tested | L, unknown until the first CI run |
+| 2 | **"Why is there no traffic?"** | In the empty panel, as a command and as an agent tool: it names the reason for each case of the list below, with one action | M |
+| 3 | **First steps** | A walkthrough of 4 steps; **Try with sample traffic** fills the panel with made-up requests, marked as such, gone with the first real session | S |
+| 4 | **Android Studio 2025.3 and 2026.1** | `verifyPlugin` and a real run on the oldest version; else 262 stays and the README says why | M, a trial first |
+| 5 | **Report a request** | **Copy as report**: method, URL, status, bodies (cut), app error, cURL; redacted as for agents; a preview before copying | S |
+| 6 | **Short README** | ≤ 200 lines in the stores with one short film; the guide in `docs/guide/`, every old anchor still leads somewhere | M |
+| 7 | **CLI on npm** | `npx flutter-intercept-cli` works from an empty folder | S, owner |
+| 8 | **Resilience check: wrong types and broken JSON** | Two more cases, in VS Code, Android Studio and for agents; the demo app has an endpoint that fails each of them | S |
+
+**Item 8** comes from a comment on the 0.19.0 post (LinkedIn, 2026-12-26: a field "in the wrong type", "malformed payloads"). It adds to §26.9:
+- `wrong-types`: the real answer with the type of every top-level or item field changed (a text becomes a number, a number a text, true / false a text, a list an object, an object a list; null stays),
+  in one run like `null-fields`. Doesn't apply where the answer has no such field. A user's own rule is treated as for `null-fields`.
+- `broken-json`: a 200 with `content-type: application/json` and a JSON text that ends in the middle. Made up here, no server is asked, nothing of a real answer in it.
+- Both off or on in the case list like the others; `run_resilience_check` takes them in `cases`. Two more cases make a full check a third longer: the dialog says how many tests it will be.
+
+**Reasons that item 2 has to tell apart** (all known today, most only as a log line or in the README): interception is off · the app was started outside the editor · started before
+interception was turned on · a release build · the `web-server` device · a native HTTP client (`cronet_http`, `cupertino_http`) · the app's own `HttpOverrides` zone · a `connectionFactory` that
+ignores the proxy · a host that is passed through (pinning) · `adb reverse` is gone · the iPhone isn't on the same network · the app has simply sent nothing yet.
+
+| WP | Owner area (disjoint files) | Phase |
+|---|---|---|
+| WP0 (lead) | CONTRACTS §28: reasons and their evidence, messages and the two new check cases in both `protocol.ts`, the report's format | 0 |
+| T — trial, Windows and Linux | `.github/workflows/ci.yml` and a list of what fails, sorted into tests and product; no fixes yet | 0 |
+| V — trial, Android Studio | `packages/intellij/gradle.properties`, `build.gradle.kts`: compile and verify against 253 and 261 | 0 |
+| D — reasons | `extension/src/doctor/**` (new, pure), then `extension.ts` and `packages/sidecar/**` | 1 |
+| F — check | `extension/src/faults/**` and its tests, `samples/demo_app/lib/**`: the two cases | 1 |
+| X — system fixes | what T found, one package at a time; not in D's files | 1 |
+| J — plugin | `packages/intellij/**`: V's result, the reasons and first steps in the tool window | 1 |
+| W — panel | `packages/webview/**`: empty panel, sample traffic, the report and its preview, the two new columns of the check | 2, after D and F |
+| A — agents | `extension/src/agent/**`: `why_no_traffic`, `get_request` as a report, the two cases | 2, after D and F |
+| R — README and film | `README.md`, `packages/*/README.md`, `docs/guide/**`, `media/` | 2 |
+| Lead | review (docs/REVIEW-20.md: the report's redaction above all), devices, changelogs, versions | 3 |
+
+Phase 0 decides the size of the release: if Windows needs more than small fixes, 0.20.0 is items 1, 2, 3, 6 and 8, and the rest moves on.
+
+**Not in 0.20.0, and why**
+- Usage statistics from the extension: the promise is that nothing leaves the computer. The stores' numbers and GitHub issues have to do.
+- `mockttp` 4.8: 58 of 1,003 tests fail, the shipped bundles don't have the reported problems (docs/DEVELOPMENT.md).
+- The resilience check in CI and native clients on phones: as in 0.19.0.
+- New rule kinds or views, until users ask.
+
+**The owner decides:** the CI jobs for Windows and Linux desktop (need a push); a Windows computer or a virtual one for the real run; npm; who films; whether to ask in the
+Flutter groups what people miss before phase 1. No commit, push or publish without the owner.

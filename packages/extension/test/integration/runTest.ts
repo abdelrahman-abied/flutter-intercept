@@ -15,6 +15,11 @@ import * as os from 'os';
 import * as path from 'path';
 import { downloadAndUnzipVSCode, runTests } from '@vscode/test-electron';
 
+/** `flutter` and `dart` are `.bat` files on Windows, which Node starts only through a shell. The arguments are constants of this file. */
+const sdk = (command: 'flutter' | 'dart', args: string[], cwd: string): void => {
+  execFileSync(command, args, { cwd, stdio: 'inherit', shell: process.platform === 'win32' });
+};
+
 async function main(): Promise<void> {
   // When launched from a terminal/agent inside VS Code, these leak in: ELECTRON_RUN_AS_NODE turns
   // the test VS Code into plain Node, VSCODE_IPC_HOOK & co. could attach it to the user's instance.
@@ -78,10 +83,10 @@ async function main(): Promise<void> {
     if (inPlace) {
       if (suite === 'devices' && !process.env.FI_DEVICES) throw new Error('FI_DEVICES=<deviceId,...> is required for the devices suite');
       if (!fs.existsSync(path.join(fixture, '.dart_tool', 'package_config.json'))) {
-        execFileSync('flutter', ['pub', 'get', '--offline'], { cwd: fixture, stdio: 'inherit' });
+        sdk('flutter', ['pub', 'get', '--offline'], fixture);
       }
     } else if (suite === 'flutter' || suite === 'launch') {
-      execFileSync('flutter', ['create', '--platforms=macos', '--offline', '--project-name', 'fi_flutter_app', '.'], { cwd: fixture, stdio: 'inherit' });
+      sdk('flutter', ['create', '--platforms=macos', '--offline', '--project-name', 'fi_flutter_app', '.'], fixture);
       // The macOS sandbox blocks outgoing connections (even to localhost) without this entitlement.
       for (const f of ['DebugProfile.entitlements', 'Release.entitlements']) {
         const plist = path.join(fixture, 'macos', 'Runner', f);
@@ -92,9 +97,9 @@ async function main(): Promise<void> {
           execFileSync(buddy, ['-c', 'Set :com.apple.security.network.client true', plist], { stdio: 'pipe' });
         }
       }
-      execFileSync('flutter', ['pub', 'get', '--offline'], { cwd: fixture, stdio: 'inherit' });
+      sdk('flutter', ['pub', 'get', '--offline'], fixture);
     } else {
-      execFileSync('dart', ['pub', 'get', '--offline'], { cwd: fixture, stdio: 'inherit' });
+      sdk('dart', ['pub', 'get', '--offline'], fixture);
     }
 
     fs.rmSync(userDataDir, { recursive: true, force: true });

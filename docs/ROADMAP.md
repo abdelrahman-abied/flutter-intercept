@@ -300,7 +300,7 @@ instead of waiting 10 minutes per case.
 | **Memory and start** | Bodies on demand in the panel; the MCP server loaded after activation. |
 | **CLI on npm** | Package checked and ready; publishing is the owner's step. |
 
-### 0.19.0 — WebSocket servers made up, several apps at once, the check everywhere (planned 2026-12-26, CONTRACTS §27)
+### 0.19.0 — WebSocket servers made up, several apps at once, the check everywhere (released 2026-12-26, CONTRACTS §27, docs/REVIEW-19.md)
 
 | Item | Notes |
 |---|---|
@@ -311,6 +311,19 @@ instead of waiting 10 minutes per case.
 | **gRPC-Web** | Message breakpoints, Mutate JSON, scripts and resend, as for gRPC. |
 | **Collections** | JSON Patch on remembered records; Bruno's OpenCollection. |
 | **Speed** | PERF-8: nothing to change. `mockttp` 4.8 needs its own piece of work (docs/DEVELOPMENT.md): the relay's bodies, held bodies, header bytes, the bundles' stubs. |
+
+### 0.20.0 — Works for everyone, from the first minute (planned 2026-12-26, docs/PLAN.md "v0.20.0")
+
+| Item | Notes |
+|---|---|
+| **Windows and Linux** ⭐ | Never run there by us, and the README doesn't say so. CI jobs first, then real runs, then the fixes. |
+| **"Why is there no traffic?"** ⭐ | One button that checks the usual reasons and says which one it is, with the fix. |
+| **First steps** | A walkthrough in VS Code (there is none), sample traffic to try the panel without an app. |
+| **More Android Studio versions** | The plugin asks for 2026.2; the Flutter plugin itself still supports 2025.3. |
+| **Report a request** | A request, its answer and the app error as Markdown for the backend team, secrets removed. |
+| **Check: wrong types, broken JSON** | Two more bad answers in the resilience check. From a comment on the 0.19.0 post. |
+| **Short README** | 2,587 lines today. One page for the stores, the rest as a guide in `docs/`. |
+| **CLI on npm** | Ready since 0.18.0; publishing is the owner's step. |
 
 ## 5. Spikes and decisions before building
 - Dio's async stack depth for request → source (0.3).
