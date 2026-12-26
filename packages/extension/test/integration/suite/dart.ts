@@ -14,6 +14,10 @@ import type { Exchange } from '@flutter-intercept/proxy';
 import type { HostMsg } from '../../../src/ui/protocol';
 import { activateBoth, freePort, registerOutputTracker, RunOutcome, runSession, sleep, startOrigin, waitFor } from './helpers';
 
+/** VS Code writes the drive letter of a workspace folder in lower case (`d:\\ws`); Windows doesn't care. */
+const samePath = (a: unknown, b: string): boolean =>
+  process.platform === 'win32' ? String(a).toLowerCase() === b.toLowerCase() : a === b;
+
 export async function runDartSuite(): Promise<RunOutcome[]> {
   const fixture = process.env.FI_FIXTURE!;
   const runs = Number(process.env.FI_RUNS ?? '3');
@@ -73,7 +77,7 @@ export async function runDartSuite(): Promise<RunOutcome[]> {
         if (seen.length) out.failures.push('proxy recorded a request although interception is off');
       } else {
         if (expect.entryBase && c.program !== entry(expect.entryBase)) out.failures.push(`(a) final program ${c.program} != ${entry(expect.entryBase)}`);
-        if (expect.original && c.flutterInterceptOriginalProgram !== path.join(fixture, expect.original)) out.failures.push(`original ${c.flutterInterceptOriginalProgram}`);
+        if (expect.original && !samePath(c.flutterInterceptOriginalProgram, path.join(fixture, expect.original))) out.failures.push(`original ${c.flutterInterceptOriginalProgram}`);
         if (seen.length !== 1) out.failures.push(`(b) proxy exchanges for ${expect.url}: ${seen.length}`);
         else if (seen[0].state !== (expect.state ?? 'completed')) out.failures.push(`(b) exchange state ${seen[0].state} != ${expect.state ?? 'completed'}`);
       }

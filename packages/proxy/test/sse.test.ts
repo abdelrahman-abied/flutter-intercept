@@ -307,7 +307,7 @@ describe('real Dart client reading an event stream', () => {
   let tmp: string;
   beforeAll(() => {
     tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fi-sse-'));
-    exe = path.join(tmp, 'sse_client');
+    exe = path.join(tmp, process.platform === 'win32' ? 'sse_client.exe' : 'sse_client');
     execFileSync('dart', ['compile', 'exe', path.join(__dirname, 'fixtures', 'sse_client.dart'), '-o', exe], { stdio: 'pipe' });
   });
   afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));

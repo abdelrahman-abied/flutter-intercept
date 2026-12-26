@@ -174,7 +174,12 @@ async function main(): Promise<void> {
         },
       });
     } finally {
-      fs.rmSync(userDataDir, { recursive: true, force: true });
+      try {
+        fs.rmSync(userDataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+      } catch (e) {
+        // On Windows a process of VS Code may still hold its log: that must not hide what the suite said.
+        console.warn(`[runTest] left behind: ${userDataDir} (${(e as NodeJS.ErrnoException).code})`);
+      }
     }
   }
 }

@@ -510,7 +510,7 @@ describe('real Dart WebSocket through the proxy', () => {
 
   beforeAll(async () => {
     tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fi-ws-'));
-    exe = path.join(tmp, 'ws_client');
+    exe = path.join(tmp, process.platform === 'win32' ? 'ws_client.exe' : 'ws_client');
     execFileSync('dart', ['compile', 'exe', path.join(__dirname, 'fixtures', 'ws_client.dart'), '-o', exe], { stdio: 'pipe' });
     const c = await generateCACertificate({ subject: { commonName: 'Flutter Intercept test CA' } });
     ca = { key: c.key, cert: c.cert };

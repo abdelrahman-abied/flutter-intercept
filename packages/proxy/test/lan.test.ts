@@ -556,7 +556,7 @@ describe.skipIf(!LAN_IP)(`LAN mode on ${LAN_IP ?? '(no LAN IPv4)'}`, () => {
     let tmp: string;
     beforeAll(() => {
       tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'fi-dart-lan-'));
-      exe = path.join(tmp, 'dart_client');
+      exe = path.join(tmp, process.platform === 'win32' ? 'dart_client.exe' : 'dart_client');
       execFileSync('dart', ['compile', 'exe', path.join(__dirname, 'fixtures', 'dart_client.dart'), '-o', exe], { stdio: 'pipe' });
     }, 120_000);
     afterAll(() => fs.rmSync(tmp, { recursive: true, force: true }));

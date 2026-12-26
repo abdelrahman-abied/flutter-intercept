@@ -1196,7 +1196,7 @@ export async function runAgentSuite(): Promise<RunOutcome[]> {
           const png = img ? Buffer.from(img.data, 'base64') : Buffer.alloc(0);
           if (!img || img.mimeType !== 'image/png' || png.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a') f.push(`take_screenshot image: ${JSON.stringify(img ?? null).slice(0, 120)}`);
           const meta = JSON.parse(shotText);
-          if (!meta.path || !fs.existsSync(meta.path) || !String(meta.path).includes('/flutter_intercept/screenshots/') || !Array.isArray(meta.recentRequests)) f.push(`take_screenshot meta: ${shotText.slice(0, 300)}`);
+          if (!meta.path || !fs.existsSync(meta.path) || !String(meta.path).replace(/\\/g, '/').includes('/flutter_intercept/screenshots/') || !Array.isArray(meta.recentRequests)) f.push(`take_screenshot meta: ${shotText.slice(0, 300)}`);
           if (meta.recentRequests?.length > 10) f.push(`take_screenshot recentRequests: ${meta.recentRequests.length}`);
           if (leaks(shotText).length) f.push(`take_screenshot leaks ${leaks(shotText).join(', ')}`);
           notes.push(`screenshot ${meta.method} ${meta.width}x${meta.height}, ${meta.recentRequests?.length ?? 0} recent requests`);
