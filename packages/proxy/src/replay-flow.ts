@@ -23,7 +23,8 @@ import { closeFrame, payloadFrame } from './frames';
 import { WS_MAX_MESSAGE_BYTES } from './ws-limit';
 import { getTap, RESPONSE_PAUSE_LIMIT_BYTES } from './taps';
 import type { Exchange, Frame, ReplayEntry } from './types';
-import type { CallbackRequestResult, Flow } from './flow-types';
+import type { CallbackRequestResult, Flow, PacedWs } from './flow-types';
+import { WsConnection } from './ws-messages';
 import { HTTP_TOKEN, isEventStream, toBuffer, REPLAY_DROPPED_HEADERS } from './proxy-util';
 import type { ProxyContext } from './proxy-context';
 
@@ -253,10 +254,17 @@ export class ReplayFlow {
       });
     };
     let messages = 0;
-    ws.on('message', (data, isBinary) => {
-      if (isLive()) this.px.book.addFrame(ex, payloadFrame('send', isBinary ? 'binary' : 'text', toBuffer(data)));
+    const answer = () => {
       const reply = script.replies[messages++];
       if (reply) play(reply);
+    };
+    // CONTRACTS §26.6: messages from the panel; one to the server is one more message the recording answers.
+    const conn = new WsConnection(this.px, ex, { app: ws as unknown as PacedWs, kill: () => ws.terminate(), toRecording: answer }, { bytes: 0 });
+    const live = this.px.book.live.get(ex.id);
+    if (live?.ex === ex) live.stream = { ...live.stream, ws: conn };
+    ws.on('message', (data, isBinary) => {
+      conn.arrived('send', data, isBinary);
+      answer();
     });
     ws.on('ping', (d) => isLive() && this.px.book.addFrame(ex, payloadFrame('send', 'ping', toBuffer(d))));
     ws.on('pong', (d) => isLive() && this.px.book.addFrame(ex, payloadFrame('send', 'pong', toBuffer(d))));

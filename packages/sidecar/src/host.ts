@@ -5,7 +5,7 @@
  * a direct VM-service WebSocket instead of Dart-Code's debug adapter, and the traffic UI served over loopback HTTP +
  * WebSocket (uiServer.ts) instead of a webview.
  *
- * Plugin → sidecar methods: those of types.ts `PluginRequest`, plus three optional additions (see EXTRA_METHODS).
+ * Plugin → sidecar methods: those of types.ts `PluginRequest`; some are optional for the plugin (see EXTRA_METHODS).
  * Sidecar → plugin: types.ts `SidecarRequest`s, including `secrets.clientCertPassphrase` (an error answer means "no
  * passphrase"), `secrets.get` / `secrets.set` for the MCP token (`unavailable` → private file in dataDir), and the
  * panel's "Add client certificate…" (CONTRACTS §20.3, clientCerts.ts); events `ready`, `status`, `log`, plus
@@ -16,13 +16,13 @@ import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import type { Exchange, InterceptProxy, Rule } from '@flutter-intercept/proxy';
+import type { Exchange, InterceptProxy, Rule, StackFrame } from '@flutter-intercept/proxy';
 import { AndroidGlobalProxy, ReverseTracker, type Exec as AdbExec } from '../../extension/src/adb';
 import { IosSimTrust } from '../../extension/src/iosSimTrust';
 import { createAgentApi } from '../../extension/src/agent/api';
 import { connectSnippet, type AgentClient } from '../../extension/src/agent/mcp/connect';
-import { DEFAULT_MCP_PORT, generateToken, startMcpServer, type RunningMcpServer } from '../../extension/src/agent/mcp/server';
-import { toolDescriptions, toolSchemas } from '../../extension/src/agent/schema';
+import { DEFAULT_MCP_PORT, generateToken } from '../../extension/src/agent/mcp/meta';
+import type { RunningMcpServer } from '../../extension/src/agent/mcp/server';
 import { AgentToolError, type AgentAccess, type AppLauncher } from '../../extension/src/agent/types';
 import { analyzeAuth } from '../../extension/src/analysis/auth';
 import { analyzeTraffic } from '../../extension/src/analysis/issues';
@@ -45,6 +45,7 @@ import { diffText } from '../../extension/src/recordings/diff';
 import { createRecordingService } from '../../extension/src/recordings/store';
 import { takeScreenshot } from '../../extension/src/screenshot';
 import { checkSourcePath, packageRootsFor, resolveFrames } from '../../extension/src/source/resolve';
+import { createAppErrors, type AppErrors } from '../../extension/src/ui/appErrors';
 import { saveBytesAs } from '../../extension/src/ui/bodyFiles';
 import { loadClientCertificates } from '../../extension/src/ui/clientCerts';
 import { createClientCertUi } from '../../extension/src/ui/clientCertUi';
@@ -74,7 +75,10 @@ export const MCP_TOKEN_FILE = 'mcp-token';
 export const PASSPHRASE_METHOD = 'secrets.clientCertPassphrase';
 
 /** Plugin → sidecar methods added to types.ts `PluginRequest` (all optional for the plugin). */
-export const EXTRA_METHODS = ['workspaceFolders', 'uiVisible', 'fileSaved'] as const;
+export const EXTRA_METHODS = ['workspaceFolders', 'uiVisible', 'fileSaved', 'sessionOutput'] as const;
+
+/** CONTRACTS §26.2: the plugin sends at most this much of an app's output at once. */
+export const MAX_OUTPUT_BYTES = 64 * 1024;
 
 export const LAN_NOTICE =
   "Flutter Intercept: your iPhone reaches the proxy over Wi-Fi, on this computer's LAN address. " +
@@ -270,6 +274,9 @@ export class SidecarHost {
   private lanWatcher!: LanNetworkWatcher;
   private webPac!: PacServer;
   private notifications!: Notifications;
+  private appErrors!: AppErrors;
+  /** Of the projects' pubspecs, for the frames of an app error. */
+  private appPackages: string[] = [];
   private ca!: CaStore;
   private agentApi!: ReturnType<typeof createAgentApi>;
   private webSkipped!: (message: string) => void;
@@ -331,6 +338,9 @@ export class SidecarHost {
         if (typeof p !== 'string' || !path.isAbsolute(p)) throw new RpcFailure('fileSaved: path must be absolute', 'invalid');
         return { approved: await this.shared.noteScriptFileSaved(p) };
       }
+      case 'sessionOutput':
+        this.sessionOutput(asObject(params, 'sessionOutput'));
+        return null;
       default:
         throw new RpcFailure(`unknown method ${method.slice(0, 60)}`, 'unknown_method');
     }
@@ -355,6 +365,15 @@ export class SidecarHost {
 
   private async openFile(file: string, line?: number, column?: number): Promise<void> {
     await this.ask('ui.openFile', { path: file, ...(line ? { line } : {}), ...(column ? { column } : {}) });
+  }
+
+  /** REVIEW-3 #3: frames (of a request's trace, of an app error) are app-controlled: only project and package files open. */
+  private async openStackFrame(frame: StackFrame): Promise<void> {
+    const roots = this.projectRoots();
+    const [resolved] = resolveFrames([frame], roots);
+    if (!resolved?.path) throw new Error(`No source file for ${frame.fn ? `${frame.fn} (${frame.uri})` : frame.uri}: it is not in this project's packages.`);
+    const real = checkSourcePath(resolved.path, [...this.folders, ...packageRootsFor(roots)]);
+    await this.openFile(real, resolved.line, resolved.column);
   }
 
   private async pick(items: { label: string; description?: string; value: string }[], opts: { title?: string; placeholder?: string } = {}): Promise<string | undefined> {
@@ -547,6 +566,15 @@ export class SidecarHost {
       pendingReasons: () => shared.pendingReasons(),
       approvePending: () => this.approvePending(),
     };
+    // CONTRACTS §26.2: fed by `sessionOutput` and the VM service below.
+    this.appErrors = createAppErrors({
+      exchanges: () => this.proxyHost.getExchanges(),
+      projectRoots: () => this.projectRoots(),
+      appPackages: () => this.appPackages,
+      enabled: () => this.settings.appErrors,
+      log,
+    });
+    this.disposers.push(() => this.appErrors.dispose());
     this.controller = new InterceptController({
       host: this.proxyHost,
       grpc,
@@ -561,13 +589,12 @@ export class SidecarHost {
       openSource: async (ex, frameIndex) => {
         const frame = ex.source?.frames[frameIndex];
         if (!frame) throw new Error('No source location was recorded for this request.');
-        const roots = this.projectRoots();
-        const [resolved] = resolveFrames([frame], roots);
-        if (!resolved?.path) throw new Error(`No source file for ${frame.fn ? `${frame.fn} (${frame.uri})` : frame.uri}: it is not in this project's packages.`);
-        // REVIEW-3 #3: trace frames are app-controlled; open only project and package files.
-        const real = checkSourcePath(resolved.path, [...this.folders, ...packageRootsFor(roots)]);
-        await this.openFile(real, resolved.line, resolved.column);
+        await this.openStackFrame(frame);
       },
+      // CONTRACTS §26. No `restartApp`: only VS Code can restart the app between the tests of a resilience check.
+      appErrors: this.appErrors,
+      openStackFrame: (frame) => this.openStackFrame(frame),
+      chooseTrafficFile: () => this.chooseTrafficFile(),
       copyToClipboard: (text) => this.ask('ui.clipboard', { text }),
       contract: this.contract,
       contractCheckEnabled: () => this.settings.contractCheck,
@@ -652,6 +679,9 @@ export class SidecarHost {
       proxySaw: (q) => this.proxyHost.getExchanges().some((x) => matchesProxyExchange(x, q)),
       backgroundIsolates: () => this.settings.backgroundIsolates,
       isOurProxy: (_host, port) => port === this.proxyHost.port || port === this.proxyHost.lan?.port,
+      onFlutterError: (id, data) => this.appErrors.flutterError(id, data),
+      onStructuredErrors: (id, on) => this.appErrors.structured(id, on),
+      appErrors: () => this.settings.appErrors,
       ...(this.o.webSocket !== undefined ? { webSocket: this.o.webSocket } : {}),
     });
     this.disposers.push(() => this.vm.dispose());
@@ -669,6 +699,7 @@ export class SidecarHost {
       recordings,
       recordingsChanged: () => void this.controller.refreshRecordings(),
       collections: this.collections, // CONTRACTS §21.10
+      ...this.appErrors.forAgents, // CONTRACTS §26.12
       analyzeAuth: (ex) => analyzeAuth(ex),
       contract: this.contract,
       contractResult: (id) => this.controller.contractResult(id),
@@ -753,7 +784,8 @@ export class SidecarHost {
   }
 
   private refreshAppPackages(): void {
-    this.proxyHost.setAppPackages(appPackageNames(this.projectRoots()));
+    this.appPackages = appPackageNames(this.projectRoots());
+    this.proxyHost.setAppPackages(this.appPackages);
   }
 
   private setFolders(folders: string[]): void {
@@ -878,6 +910,9 @@ export class SidecarHost {
     const prev = this.settings;
     this.settings = next;
     const changed = (k: keyof EffectiveSidecarSettings) => JSON.stringify(prev[k]) !== JSON.stringify(next[k]);
+    // CONTRACTS §26.2, §26.9: at once; the password store below may let us wait
+    if (changed('appErrors')) this.appErrors.settingChanged();
+    if (changed('enabled')) this.controller.broadcastStatus();
     if (changed('upstreamProxy') || changed('upstreamProxyIgnoreCertErrors') || changed('ideHttpProxy')) {
       this.upstreamProblemShown = undefined;
       this.applyUpstreamProxy();
@@ -914,6 +949,10 @@ export class SidecarHost {
         try {
           this.mcpToken ??= await loadMcpToken(this.dataDir, { request: (m, p) => withTimeout(this.o.link.request(m, p), 10_000, m) }, this.log);
           this.secrets.add(this.mcpToken);
+          // CONTRACTS §26.11: only with agent access. Never a static import next to agent/api.ts's lazy one of the schemas:
+          // in the one-file bundle the MCP SDK would then run before Zod is set up, and the sidecar would not start.
+          const { startMcpServer } = await import('../../extension/src/agent/mcp/server');
+          const { toolDescriptions, toolSchemas } = await import('../../extension/src/agent/schema');
           this.mcp = await startMcpServer({
             port: Number.isInteger(port) ? port : DEFAULT_MCP_PORT,
             token: this.mcpToken,
@@ -980,9 +1019,23 @@ export class SidecarHost {
         const created = await this.collections.mockFromTrafficInteractive({ session: {} });
         return { id: created?.id ?? null };
       }
+      case 'openTrafficFile':
+        try {
+          if (await this.controller.openTrafficFile()) await this.ask('ui.reveal', {}).catch(() => undefined);
+        } catch (e) {
+          void this.notify('error', `Flutter Intercept: ${(e as Error).message}`);
+        }
+        return null;
       default:
         throw new RpcFailure(`unknown command ${String(name).slice(0, 60)}`, 'invalid');
     }
+  }
+
+  /** CONTRACTS §26.7: the IDE's file chooser. */
+  private async chooseTrafficFile(): Promise<string | undefined> {
+    const root = this.projectRoot();
+    const v = await this.ask<unknown>('ui.chooseTrafficFile', root ? { defaultDir: root } : {});
+    return typeof v === 'string' && v.length <= 4096 && path.isAbsolute(v) ? v : undefined;
   }
 
   private async pickModel(ex: Exchange): Promise<string | undefined | null> {
@@ -1125,6 +1178,7 @@ export class SidecarHost {
         webPac: this.webPac,
         lanDefinesDir: this.dataDir,
         webSkipped: (m) => this.webSkipped(m),
+        failed: (m) => void this.notify('warning', m),
         log: this.log,
       },
       { ...p, projectRoot: root },
@@ -1162,6 +1216,7 @@ export class SidecarHost {
     const webLaunchUrl = typeof web === 'string' && /^https?:\/\//.test(web) && web.length <= 2048 ? web : undefined;
     this.sessions.set(p.sessionId, { record, deviceId, vmServiceUri, ...(webLaunchUrl ? { webLaunchUrl } : {}) });
     this.refreshAppPackages();
+    this.appErrors.sessionStarted(p.sessionId); // CONTRACTS §26.2: before its output and the VM service, which may have an error at once
     this.controller.setSessions(this.sessions.size);
     this.emitStatus();
     if (!this.revealed) {
@@ -1205,6 +1260,15 @@ export class SidecarHost {
     return { intercepted: true };
   }
 
+  /** CONTRACTS §26.2: what an intercepted app printed. The plugin sends it, but every character is the app's. */
+  private sessionOutput(p: Record<string, unknown>): void {
+    const { sessionId, text } = p;
+    if (typeof sessionId !== 'string' || !sessionId || sessionId.length > 200) throw new RpcFailure('sessionOutput: sessionId is required', 'invalid');
+    if (typeof text !== 'string') throw new RpcFailure('sessionOutput: text must be a string', 'invalid');
+    if (text.length > MAX_OUTPUT_BYTES || Buffer.byteLength(text, 'utf8') > MAX_OUTPUT_BYTES) throw new RpcFailure('sessionOutput: text must be at most 64 KB', 'invalid');
+    if (this.sessions.has(sessionId)) this.appErrors.console(sessionId, text); // one that is over: its last lines may come late
+  }
+
   private simTrustOn(): boolean {
     return this.settings.grpc?.trustOnSimulator === true && this.settings.grpc?.enabled !== false;
   }
@@ -1230,6 +1294,7 @@ export class SidecarHost {
     void removeLanDefines(this.sessions.get(id)?.record.lanDefinesFile);
     if (this.webSessions.delete(id) && this.webSessions.size === 0) this.proxyHost.setWebSessionActive(false);
     this.vm.detach(id);
+    this.appErrors.sessionEnded(id);
     this.proxyHost.setWarnings(id, []);
     if (!this.sessions.delete(id)) return;
     this.controller.setSessions(this.sessions.size);

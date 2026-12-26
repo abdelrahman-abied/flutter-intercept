@@ -2,7 +2,7 @@
  * Agent tools: grpc (QUALITY-1 Q5: split out of api.ts). Each handler gets the shared AgentViews and its parsed input.
  */
 import { GRPC_CODE_NAMES, grpcCodeName, grpcMethodFromGlob, normalizeMethodName } from '../../grpc/service';
-import { ToolInput } from '../schema';
+import type { ToolInput } from '../schema';
 import { AgentToolError, ToolResult } from '../types';
 import { streamingLabel } from '../shared';
 import type { AgentViews } from '../views';

@@ -414,18 +414,46 @@ export function findRule(rules: CompiledRule[], method: string, url: string, bod
  */
 export const WEBSOCKET_ACTIONS: ReadonlySet<RuleAction['kind']> = new Set(['block', 'fault', 'mapRemote', 'throttle']);
 
+const WS_PATTERN = /^wss?:\/\//i;
+
+/**
+ * CONTRACTS §26.6: a breakpoint written for WebSockets (its URL pattern starts with `ws://` / `wss://`) pauses their
+ * messages. With any other pattern (`*`, http(s), a regex) it never touches one.
+ */
+export function pausesWebSocketMessages(rule: Pick<Rule, 'match' | 'action'>): boolean {
+  return rule.action?.kind === 'breakpoint' && WS_PATTERN.test((rule.match?.url ?? '').trim());
+}
+
+/** CONTRACTS §26.6: longest `Matcher.message`. */
+export const MAX_MATCH_MESSAGE_CHARS = 200;
+
+/** The matcher's message text as it is (spaces count), or undefined when it has none. */
+export function matcherMessage(m: Matcher): string | undefined {
+  return typeof m.message === 'string' && m.message !== '' ? m.message : undefined;
+}
+
+/** Why a rule's `match.message` can't be used, or undefined. */
+export function matcherMessageProblem(rule: Pick<Rule, 'match' | 'action'>): string | undefined {
+  const m: unknown = rule.match?.message;
+  if (m === undefined || m === '') return undefined;
+  if (typeof m !== 'string') return 'The message text to match must be text.';
+  if (m.length > MAX_MATCH_MESSAGE_CHARS) return `The message text to match is over ${MAX_MATCH_MESSAGE_CHARS} characters.`;
+  if (!pausesWebSocketMessages(rule)) return 'A message text applies to breakpoints on ws:// or wss:// URLs only.';
+  return undefined;
+}
+
 /**
  * Why a rule can't do what it says, for rule editors and agent tools (undefined = fine). Today: a rule whose
- * URL only matches WebSockets (`ws://` / `wss://`) with an action that doesn't apply to them (mock, breakpoint,
- * mutate, cors, script, the truncate fault), or a `graphqlOperation` on such a rule (the operation of a
- * GraphQL subscription is inside the frames, not in the upgrade request); a sequence step that can't be one
- * (breakpoint, sequence, script); a script without code or over MAX_SCRIPT_BYTES.
+ * URL only matches WebSockets (`ws://` / `wss://`) with an action that doesn't apply to them (mock, mutate, cors,
+ * script, the truncate fault), or a `graphqlOperation` on such a rule (the operation of a GraphQL subscription is
+ * inside the frames, not in the upgrade request); a `message` on anything but such a breakpoint (§26.6); a sequence
+ * step that can't be one (breakpoint, sequence, script); a script without code or over MAX_SCRIPT_BYTES.
  */
 export function ruleProblem(rule: Pick<Rule, 'match' | 'action'>): string | undefined {
-  const own = actionProblem(rule.action);
+  const own = actionProblem(rule.action) ?? matcherMessageProblem(rule);
   if (own) return own;
   const url = (rule.match?.url ?? '').trim();
-  if (!/^wss?:\/\//i.test(url)) return undefined;
+  if (!WS_PATTERN.test(url)) return undefined;
   const kind = rule.action?.kind;
   if (graphqlOperationOf(rule.match) !== undefined) {
     return 'GraphQL operation names are not visible on a WebSocket upgrade; match the URL only.';
@@ -433,8 +461,8 @@ export function ruleProblem(rule: Pick<Rule, 'match' | 'action'>): string | unde
   if (kind === 'fault' && rule.action.kind === 'fault' && rule.action.fault === 'truncate') {
     return 'The truncate fault does not apply to WebSockets; use reset, timeout or dns.';
   }
-  if (kind && !WEBSOCKET_ACTIONS.has(kind)) {
-    return `${kind[0].toUpperCase()}${kind.slice(1)} rules do not apply to WebSocket connections (only block, fault, throttle and mapRemote do).`;
+  if (kind && kind !== 'breakpoint' && !WEBSOCKET_ACTIONS.has(kind)) {
+    return `${kind[0].toUpperCase()}${kind.slice(1)} rules do not apply to WebSocket connections (only breakpoint, block, fault, throttle and mapRemote do).`;
   }
   return undefined;
 }
@@ -545,6 +573,59 @@ export function grpcEditProblem(pause: 'message' | 'status', edit: unknown): str
   return undefined;
 }
 
+// ---------------------------------------------------------------- WebSocket messages (CONTRACTS §26.6)
+
+/** The largest message the user can send on an open WebSocket. */
+export const WS_SEND_MAX_BYTES = 1024 * 1024;
+/** Messages of one direction a breakpoint holds together (the held one and those waiting behind it); also the largest edit. */
+export const WS_HOLD_MAX_BYTES = 8 * 1024 * 1024;
+
+/** `text` / `base64` of a message: exactly one unless `optional`, within `max` bytes. */
+function wsPayloadProblem(e: { text?: unknown; base64?: unknown }, max: number, optional: boolean): string | undefined {
+  if (e.text !== undefined && e.base64 !== undefined) return 'Give either text or base64, not both.';
+  const tooBig = `The message is over ${max / 1024 / 1024} MB.`;
+  if (e.text !== undefined) {
+    if (typeof e.text !== 'string') return 'The text of the message must be text.';
+    return e.text.length > max || utf8Length(e.text) > max ? tooBig : undefined;
+  }
+  if (e.base64 !== undefined) {
+    if (typeof e.base64 !== 'string') return 'The binary message is not base64.';
+    if (Math.floor((e.base64.replace(/={1,2}$/, '').length * 3) / 4) > max) return tooBig;
+    return isBase64(e.base64) ? undefined : 'The binary message is not base64.';
+  }
+  return optional ? undefined : 'The message needs text or base64.';
+}
+
+/** Why a message can't be sent on an open WebSocket (`sendWsMessage`), or undefined. */
+export function wsOutgoingProblem(message: unknown): string | undefined {
+  if (!message || typeof message !== 'object' || Array.isArray(message)) return 'A WebSocket message must be an object.';
+  const m = message as { to?: unknown; text?: unknown; base64?: unknown };
+  if (m.to !== 'app' && m.to !== 'server') return 'A WebSocket message goes to "app" or to "server".';
+  return wsPayloadProblem(m, WS_SEND_MAX_BYTES, false);
+}
+
+/** Why a `resume` edit of a held WebSocket message is invalid, or undefined; `{}` sends it as it is. */
+export function wsEditProblem(edit: unknown): string | undefined {
+  if (edit === undefined || edit === null) return undefined;
+  if (typeof edit !== 'object' || Array.isArray(edit)) return 'A WebSocket edit must be an object.';
+  // An edit made for a request or a response must not turn into "send it unchanged".
+  const other = Object.entries(edit).find(([k, v]) => v !== undefined && k !== 'text' && k !== 'base64' && k !== 'drop' && k !== 'at');
+  if (other) return 'This connection is paused at a message: change its text or base64, or drop it.';
+  const e = edit as { text?: unknown; base64?: unknown; drop?: unknown; at?: unknown };
+  if (e.at !== undefined) {
+    const at = e.at as { dir?: unknown; index?: unknown } | null;
+    if (!at || (at.dir !== 'send' && at.dir !== 'receive') || !Number.isSafeInteger(at.index) || (at.index as number) < 0) {
+      return 'at must name a held message: { dir: "send" or "receive", index }.';
+    }
+  }
+  if (e.drop !== undefined) {
+    if (e.drop !== true) return 'drop must be true.';
+    if (e.text !== undefined || e.base64 !== undefined) return 'Give either a new message or drop, not both.';
+    return undefined;
+  }
+  return wsPayloadProblem(e, WS_HOLD_MAX_BYTES, true);
+}
+
 // Headers that describe the wire framing of the recorded body, not the decoded text a mock
 // sends (the proxy recomputes framing for mock bodies).
 const FRAMING_HEADERS = new Set(['content-length', 'content-encoding', 'transfer-encoding', 'connection', 'keep-alive']);
@@ -566,7 +647,18 @@ export class RuleFromExchangeError extends Error {
 }
 
 /**
- * Build a rule from a recorded exchange. match = { method, url: origin + path + '*' }.
+ * The pattern for URLs that start with `base`. A `*` in the URL itself would match anything as a glob (`https://*\/*` of a hostile
+ * HAR file: every request), so such a URL becomes a /regex/ that takes it literally.
+ */
+function patternFor(base: string): string {
+  if (!base.includes('*')) return `${base}*`;
+  const url = `/^${base.replace(/[\\^$.*+?()[\]{}|/]/g, '\\$&')}/`;
+  if (isInvalidMatcher({ url })) throw new Error('its address has a * in it and is too long for a pattern.');
+  return url;
+}
+
+/**
+ * Build a rule from a recorded exchange. match = { method, url: origin + path + '*' } (`patternFor`).
  * mock = the exchange's response (status/headers/decoded body), or 200 "{}" if it has none;
  *   throws RuleFromExchangeError ('truncated' | 'binary') when that body can't be a text mock.
  *   Multi-value headers (e.g. several set-cookie) are joined with ', ' because RuleAction mock
@@ -584,7 +676,8 @@ export function ruleFromExchange(e: Exchange, kind: RuleAction['kind'], id: stri
   } catch {
     base = e.url.split(/[?#]/)[0];
   }
-  const match: Matcher = kind === 'cors' ? { url: `${base}*` } : { method: e.method, url: `${base}*` };
+  const url = patternFor(base);
+  const match: Matcher = kind === 'cors' ? { url } : { method: e.method, url };
   // A GraphQL endpoint serves every operation at one URL: scope the rule to this one.
   if (e.graphql?.operationName && kind !== 'cors') match.graphqlOperation = e.graphql.operationName;
 

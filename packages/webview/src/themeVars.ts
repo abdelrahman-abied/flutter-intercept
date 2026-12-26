@@ -20,7 +20,6 @@ export const THEME_VARS: string[] = [
   '--vscode-charts-purple',
   '--vscode-charts-red',
   '--vscode-charts-yellow',
-  '--vscode-checkbox-background',
   '--vscode-contrastActiveBorder',
   '--vscode-contrastBorder',
   '--vscode-debugTokenExpression-boolean',

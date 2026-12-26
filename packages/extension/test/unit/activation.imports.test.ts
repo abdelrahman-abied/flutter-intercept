@@ -33,24 +33,40 @@ function resolveLocal(from: string, spec: string): string | undefined {
   return undefined;
 }
 
+/** Every module that loading `entry` evaluates, and the packages they ask for. */
+function graph(entry: string): { seen: Set<string>; packages: { from: string; spec: string }[] } {
+  const seen = new Set<string>();
+  const packages: { from: string; spec: string }[] = [];
+  const queue = [path.join(SRC, entry)];
+  while (queue.length) {
+    const f = queue.pop()!;
+    if (seen.has(f)) continue;
+    seen.add(f);
+    for (const spec of runtimeImports(f)) {
+      if (spec.startsWith('.')) {
+        const r = resolveLocal(f, spec);
+        if (r) queue.push(r);
+      } else packages.push({ from: path.relative(SRC, f), spec });
+    }
+  }
+  return { seen, packages };
+}
+
 describe('activation import graph (PERF-1 #1)', () => {
   it("never imports '@flutter-intercept/proxy' (main index) at runtime; subpaths only", () => {
-    const seen = new Set<string>();
-    const offenders: string[] = [];
-    const queue = [path.join(SRC, 'extension.ts')];
-    while (queue.length) {
-      const f = queue.pop()!;
-      if (seen.has(f)) continue;
-      seen.add(f);
-      for (const spec of runtimeImports(f)) {
-        if (spec === '@flutter-intercept/proxy') offenders.push(path.relative(SRC, f));
-        if (spec.startsWith('.')) {
-          const r = resolveLocal(f, spec);
-          if (r) queue.push(r);
-        }
-      }
-    }
+    const { seen, packages } = graph('extension.ts');
+    const offenders = packages.filter((p) => p.spec === '@flutter-intercept/proxy').map((p) => p.from);
     expect(seen.size).toBeGreaterThan(50); // the walk really covered the host
     expect(offenders).toEqual([]);
+  });
+
+  // They are dist/mcp.js: one ordinary import would bring them back into dist/extension.js
+  it('never loads the MCP server, the schemas of the tools or Zod (CONTRACTS §26.11)', () => {
+    const { seen, packages } = graph('extension.ts');
+    const files = [...seen].map((f) => path.relative(SRC, f).split(path.sep).join('/'));
+    expect(files).toContain('agent/api.ts');
+    expect(files).toContain('agent/mcp/register.ts');
+    expect(files.filter((f) => /^agent\/(schema|mcp\/server|mcp\/bundle)\.ts$/.test(f))).toEqual([]);
+    expect(packages.filter((p) => /^(zod|ajv|hono|@hono|@modelcontextprotocol)(\/|$)/.test(p.spec))).toEqual([]);
   });
 });

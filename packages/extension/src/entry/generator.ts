@@ -4,15 +4,18 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as crypto from 'crypto';
+import { ensureDirInside } from '../agent/har';
+import { SCREEN_FLUTTER, SCREEN_FLUTTER_FILE, SCREEN_NONE, SCREEN_NONE_FILE } from './screen';
 
 export const ENTRY_DIR_SEGMENTS = ['.dart_tool', 'flutter_intercept'] as const;
 
-/** Version of `ENTRY_TEMPLATE` (CONTRACTS §1, §16.1). */
-export const ENTRY_TEMPLATE_VERSION = 6;
+/** Version of `ENTRY_TEMPLATE` (CONTRACTS §1, §16.1, §26.5). */
+export const ENTRY_TEMPLATE_VERSION = 7;
 
 /**
- * Template v6 = v5 + the gRPC `Socket.connect` hook (CONTRACTS §16.1, docs/spikes/template-v6.md), verbatim
- * (source of truth: scripts/e2e/templates/entry_v6.dart.tmpl). v5 = v4 (CONTRACTS §1 v3 + §9.1 request → source,
+ * Template v7 = v6 + the name of the screen with each trace (CONTRACTS §26.5, docs/spikes/template-v7.md), read by the
+ * files of `./screen`. v6 = v5 + the gRPC `Socket.connect` hook (CONTRACTS §16.1, docs/spikes/template-v6.md), verbatim
+ * (scripts/e2e/templates/entry_v6.dart.tmpl). v5 = v4 (CONTRACTS §1 v3 + §9.1 request → source,
  * docs/spikes/template-v4.md) + §13.3 `flutterInterceptInstall()` for background isolates
  * (docs/spikes/background-isolates.md). Placeholders: TARGET_IMPORT,
  * PROXY_PORT (default for plain-Dart sessions; Flutter sessions pass
@@ -26,6 +29,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import '{{TARGET_IMPORT}}' as target; // package:<app>/<path> when under lib/, else relative
+import 'screen_none.dart' if (dart.library.ui) 'screen_flutter.dart' as screen; // generated beside this file
 
 // Flutter sessions pass --dart-define=FLUTTER_INTERCEPT_PROXY=<host:port> (device dependent);
 // the default serves plain Dart sessions, which run on the host and take no dart-define.
@@ -50,6 +54,10 @@ const _traceBatch = 50;
 const _traceQueueLimit = 1000;
 // Flutter apps keep the side channel's connection for the next batch; plain Dart programs close it.
 const _flutterApp = bool.fromEnvironment('dart.library.ui');
+// The name of the screen a request was opened on goes with its stack (CONTRACTS §26.5), from the main isolate only:
+// the others have no widgets. \`main\` below sets the flag; background isolates never run it.
+const _screens = _traceEnabled && !bool.fromEnvironment('dart.vm.product');
+bool _mainIsolate = false;
 
 // Random per isolate start (so ids stay unique across hot restarts) + a counter.
 final String _tracePrefix = () {
@@ -68,10 +76,11 @@ final String _tracePrefix = () {
 int _traceCount = 0;
 
 class _PendingTrace {
-  _PendingTrace(this.id, this.stack, this.chain);
+  _PendingTrace(this.id, this.stack, this.chain, this.seen);
   final String id;
   final StackTrace stack;
   final List<StackTrace>? chain;
+  final Object? seen;
 
   /// The VM stack, then (whole) earlier registrations in package:stack_trace's Chain format.
   String format() {
@@ -189,7 +198,7 @@ Future<HttpClientRequest> _traced(Future<HttpClientRequest> request) {
   _traceCount++;
   final id = '$_tracePrefix-\${_traceCount.toRadixString(36)}';
   if (_pendingTraces.length >= _traceQueueLimit) _pendingTraces.removeAt(0);
-  _pendingTraces.add(_PendingTrace(id, stack, _currentChain));
+  _pendingTraces.add(_PendingTrace(id, stack, _currentChain, _screens && _mainIsolate ? screen.screenNow() : null));
   _traceTimer ??= Zone.root.createTimer(const Duration(milliseconds: 100), _flushTraces);
   return request.then((HttpClientRequest r) {
     try {
@@ -209,6 +218,7 @@ void _flushTraces() {
     _pendingTraces.removeRange(0, n);
     _postTraces(batch);
   }
+  if (_screens && _mainIsolate) screen.screenForget();
 }
 
 class _UntracedOverrides extends HttpOverrides {}
@@ -224,9 +234,10 @@ Future<void> _postTraces(List<_PendingTrace> batch) async {
           ..maxConnectionsPerHost = 1;
     final traces = <Map<String, String>>[];
     for (final t in batch) {
-      traces.add(<String, String>{'id': t.id, 'stack': t.format()});
+      final name = screen.screenName(t.seen);
+      traces.add(<String, String>{'id': t.id, 'stack': t.format(), if (name != null) 'screen': name});
     }
-    final body = utf8.encode(jsonEncode(<String, Object>{'traces': traces}));
+    final body = utf8.encode(jsonEncode(<String, Object>{'traces': traces, if (_mainIsolate) 'main': true}));
     final request = await client.postUrl(_traceUrl);
     request.headers.contentType = ContentType.json;
     request.contentLength = body.length;
@@ -582,6 +593,7 @@ void flutterInterceptInstall() {
 }
 
 Future<void> main(List<String> args) async {
+  _mainIsolate = true;
   final overrides = _install();
   // Zone value wins over a later \`HttpOverrides.global = ...\` inside the app.
   await HttpOverrides.runWithHttpOverrides(() {
@@ -669,6 +681,23 @@ export function readPubspec(root: string, f: FsLike = realFs): PubspecInfo {
   }
 }
 
+/**
+ * Whether `package:flutter` resolves for sure: the pubspec depends on `flutter` or `flutter_test`. Narrower than
+ * `isFlutter` (`sky_engine` alone gives `dart:ui` without the framework, and the screen file imports the framework).
+ */
+export function dependsOnFlutter(root: string, f: FsLike = realFs): boolean {
+  let section = '';
+  try {
+    for (const line of f.readFileSync(path.join(root, 'pubspec.yaml'), 'utf8').split(/\r?\n/)) {
+      if (/^[A-Za-z_]/.test(line)) section = line.slice(0, line.indexOf(':')).trimEnd();
+      else if ((section === 'dependencies' || section === 'dev_dependencies') && /^[ \t]+(flutter|flutter_test)[ \t]*:/.test(line)) return true;
+    }
+  } catch {
+    // no pubspec
+  }
+  return false;
+}
+
 /** True when `child` is `parent` or inside it. */
 export function isWithin(child: string, parent: string): boolean {
   const rel = path.relative(parent, child);
@@ -740,6 +769,8 @@ export interface RenderOptions {
   proxyPort: number;
   /** PEM certificate of this install's CA (never the private key). */
   caCertPem: string;
+  /** false: the project can't import `package:flutter`, so the entry never does (default true). */
+  flutter?: boolean;
 }
 
 /** `--dart-define` name carrying `<host>:<port>` for Flutter sessions (CONTRACTS §1/§2). */
@@ -758,7 +789,10 @@ export function grpcDefines(grpcEnabled: boolean | undefined): string[] {
 
 /** CONTRACTS §9.1: request header carrying the opaque trace id (the proxy strips it before upstream). */
 export const TRACE_HEADER = 'x-fi-id';
-/** CONTRACTS §9.1: where the entry posts `{"traces":[{"id","stack"}]}` (answered by the proxy only). */
+/**
+ * CONTRACTS §9.1, §26.5: where the entry posts `{"traces":[{"id","stack","screen"?}],"main"?:true}` (answered by the
+ * proxy only).
+ */
 export const TRACE_URL = 'https://trace.flutter-intercept.invalid/v1/traces';
 
 /** Exactly one PEM certificate block, nothing else (it is embedded in a Dart raw string). */
@@ -768,6 +802,8 @@ export function normalizeCaCertPem(pem: string): string {
   return blocks[0].replace(/\r\n?/g, '\n').trim();
 }
 
+const SCREEN_CONDITION = ` if (dart.library.ui) '${SCREEN_FLUTTER_FILE}'`;
+
 /**
  * Renders the entry. An empty `caCertPem` leaves the CA placeholder in place: such a plan is only
  * used to decide whether a launch is intercepted, and `writeEntry` refuses to write it.
@@ -775,15 +811,35 @@ export function normalizeCaCertPem(pem: string): string {
 export function renderEntry(opts: RenderOptions): string {
   const out = ENTRY_TEMPLATE
     .replace('{{TARGET_IMPORT}}', opts.targetImport.replace(/'/g, "\\'"))
-    .replace('{{PROXY_PORT}}', String(opts.proxyPort));
+    .replace('{{PROXY_PORT}}', String(opts.proxyPort))
+    .replace(SCREEN_CONDITION, opts.flutter === false ? '' : SCREEN_CONDITION);
   if (!opts.caCertPem) return out;
   const ca = normalizeCaCertPem(opts.caCertPem);
   return out.replace('{{CA_CERT_PEM}}', () => ca + '\n');
 }
 
-/** First 12 hex chars of sha1(entry bytes), for `--dart-define=FLUTTER_INTERCEPT_ENTRY_SHA=` (CONTRACTS §1). */
-export function entrySha(content: string): string {
-  return crypto.createHash('sha1').update(Buffer.from(content, 'utf8')).digest('hex').slice(0, 12);
+/**
+ * First 12 hex chars of sha1(entry bytes), for `--dart-define=FLUTTER_INTERCEPT_ENTRY_SHA=` (CONTRACTS §1). `beside`: the
+ * contents of the files generated with it (§26.5), so that a change in any of them forces a rebuild too.
+ */
+export function entrySha(content: string, ...beside: string[]): string {
+  const hash = crypto.createHash('sha1').update(Buffer.from(content, 'utf8'));
+  for (const text of beside) hash.update('\0').update(Buffer.from(text, 'utf8'));
+  return hash.digest('hex').slice(0, 12);
+}
+
+/** A file the entry imports, written beside it (CONTRACTS §26.5). */
+export interface GeneratedFile {
+  path: string;
+  content: string;
+}
+
+/** The files the entry at `entryPath` imports. The Flutter one only where `package:flutter` resolves. */
+export function filesBeside(entryPath: string, flutter = true): GeneratedFile[] {
+  const dir = path.dirname(entryPath);
+  const files = [{ path: path.join(dir, SCREEN_NONE_FILE), content: SCREEN_NONE }];
+  if (flutter) files.push({ path: path.join(dir, SCREEN_FLUTTER_FILE), content: SCREEN_FLUTTER });
+  return files;
 }
 
 export interface EntryPlanInput {
@@ -803,7 +859,9 @@ export interface EntryPlan {
   entryPath: string;
   targetImport: string;
   content: string;
-  /** entrySha(content) */
+  /** What the entry imports from its own folder; `writeEntry` writes these too. */
+  beside: GeneratedFile[];
+  /** entrySha of the entry and the files beside it. */
   sha: string;
 }
 
@@ -814,19 +872,45 @@ export function planEntry(input: EntryPlanInput, f: FsLike = realFs): EntryPlan 
   const pubspec = readPubspec(projectRoot, f);
   const entryPath = entryPathFor(projectRoot, program);
   const targetImport = targetImportFor(projectRoot, pubspec.name, program, entryPath);
-  const content = renderEntry({ targetImport, proxyPort: input.proxyPort, caCertPem: input.caCertPem });
-  return { projectRoot, packageName: pubspec.name, isFlutter: pubspec.isFlutter, program, entryPath, targetImport, content, sha: entrySha(content) };
+  const flutter = dependsOnFlutter(projectRoot, f);
+  const content = renderEntry({ targetImport, proxyPort: input.proxyPort, caCertPem: input.caCertPem, flutter });
+  const beside = filesBeside(entryPath, flutter);
+  const sha = entrySha(content, ...beside.map((b) => b.content));
+  return { projectRoot, packageName: pubspec.name, isFlutter: pubspec.isFlutter, program, entryPath, targetImport, content, beside, sha };
 }
 
-/** Writes the planned entry (creating the directory). Only rewrites when content changed. */
-export async function writeEntry(plan: EntryPlan): Promise<void> {
-  if (plan.content.includes('{{CA_CERT_PEM}}')) throw new Error('refusing to write an entry without the CA certificate');
-  await fs.promises.mkdir(path.dirname(plan.entryPath), { recursive: true });
+/** Writes `content` unless the file has it already. */
+async function writeIfChanged(file: string, content: string): Promise<void> {
   try {
-    const existing = await fs.promises.readFile(plan.entryPath, 'utf8');
-    if (existing === plan.content) return;
+    if ((await fs.promises.readFile(file, 'utf8')) === content) return;
   } catch {
     // does not exist yet
   }
-  await fs.promises.writeFile(plan.entryPath, plan.content, 'utf8');
+  await fs.promises.writeFile(file, content, 'utf8');
+}
+
+/**
+ * Writes the planned entry and the files it imports, the entry last so that it never points at a missing file. Only
+ * rewrites what changed. REVIEW-7 #13, REVIEW-18 #6: only into a real folder inside the project, and never through a
+ * link; throws a readable error before anything is written.
+ */
+export async function writeEntry(plan: EntryPlan): Promise<void> {
+  if (plan.content.includes('{{CA_CERT_PEM}}')) throw new Error('refusing to write an entry without the CA certificate');
+  await ensureDirInside(plan.projectRoot, path.relative(plan.projectRoot, path.dirname(plan.entryPath)));
+  const files = [...plan.beside, { path: plan.entryPath, content: plan.content }];
+  for (const file of files) await makeWritable(file.path, plan.projectRoot);
+  for (const file of files) await writeIfChanged(file.path, file.content);
+}
+
+/** Removes a planted link (the link, not its target); refuses what is neither a file nor missing. */
+async function makeWritable(p: string, root: string): Promise<void> {
+  let st: fs.Stats;
+  try {
+    st = await fs.promises.lstat(p);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === 'ENOENT') return;
+    throw e;
+  }
+  if (st.isSymbolicLink()) await fs.promises.unlink(p);
+  else if (!st.isFile()) throw new Error(`can't write ${path.relative(root, p)}: it is ${st.isDirectory() ? 'a folder' : 'not a regular file'}; remove it and start again`);
 }

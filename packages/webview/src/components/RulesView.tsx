@@ -6,7 +6,7 @@ import {
 } from '../scenarios';
 import {
   compileExchangeMatcher, countMatches, deleteRule, describeAction, formToRule, isAgentRule, moveRule, NEW_RULE, ruleBudget, ruleDisplayName,
-  ruleHits, ruleLabel, ruleStats, ruleToForm, toggleRule, upsertRule, validateRuleForm, type RuleForm,
+  ruleHits, ruleLabel, ruleStats, ruleToForm, pausesMessages, toggleRule, upsertRule, validateRuleForm, type RuleForm,
 } from '../state';
 import { formatTime } from '../util';
 import { ActionEditor, SequenceEditor, type GrpcHooks } from './ActionEditor';
@@ -129,6 +129,11 @@ export function RulesView() {
                         {r.match.graphqlOperation && (
                           <span class="badge mini gql-badge" title={`Only the GraphQL operation “${r.match.graphqlOperation}” (exact name)`}>
                             op {r.match.graphqlOperation}
+                          </span>
+                        )}
+                        {r.match.message && (
+                          <span class="badge mini message-badge" title={`Only text messages that contain “${r.match.message}”`}>
+                            message <bdi>{r.match.message.length > 40 ? `${r.match.message.slice(0, 39)}…` : r.match.message}</bdi>
                           </span>
                         )}
                         <span title={describeAction(r.action)}> → {describeAction(r.action)}</span>
@@ -379,6 +384,18 @@ export function RuleEditor({ rule, template, sharedFile, onSave, onCancel }: {
               {v.errors.graphqlOperation
                 ? <div class="msg error">{v.errors.graphqlOperation}</div>
                 : <div class="hint">Exact, case-sensitive operation name. The proxy reads the request body (up to 5 MB) to check it before routing.</div>}
+            </>
+          )}
+          {pausesMessages(form) && (
+            <>
+              <label class="field">
+                <span>Only messages that contain <span class="muted">(optional)</span></span>
+                <input class="mono" value={form.message} dir="auto" placeholder={'every message, e.g. "type":"order"'} spellcheck={false}
+                  aria-invalid={!!v.errors.message} onInput={(e) => set({ message: (e.target as HTMLInputElement).value })} />
+              </label>
+              {v.errors.message
+                ? <div class="msg error">{v.errors.message}</div>
+                : <div class="hint">Exact text, upper and lower case and spaces included. With a text here, binary messages are never held.</div>}
             </>
           )}
           {preview !== undefined && (

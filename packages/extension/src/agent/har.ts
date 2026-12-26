@@ -3,15 +3,16 @@
  * under `<project>/.dart_tool/flutter_intercept/exports/<timestamp>.har`. Pure except `writeHar`.
  *
  * CONTRACTS §16.4: gRPC calls are entries too (`httpVersion` HTTP/2) with `_grpc`: the call info, trailers and one item
- * per message `{type, time, size, compressed?, truncated?, data (base64), json?}`. Redacted, a message never carries
+ * per message `{type, time, size, sizeUnknown?, compressed?, truncated?, dropped?, edited?, data (base64), json?}`. Redacted, a message never carries
  * its bytes: `json` (schema-decoded, secret-named fields "[redacted]") when the injected decoder can decode it, else
  * `data: "[binary N bytes]"`; metadata is redacted like headers, and custom `-bin` metadata is always "[redacted]".
  */
 import * as fs from 'fs';
 import * as path from 'path';
-import type { Body, Exchange } from '@flutter-intercept/proxy';
+import type { Body, Exchange, Frame } from '@flutter-intercept/proxy';
 import { Headers, ownHeaderEntries, redactBody, redactFrameText, redactGrpcMetadata, redactHeaders, redactSecretValues, redactText, redactUrl } from './redact';
 import { redactJsonValue } from './samples';
+import { agentState } from './shared';
 
 /** Decoded JSON per `message` frame of a gRPC exchange (frame order; undefined = not decodable). */
 export type HarGrpcDecoder = (e: Exchange) => (unknown | undefined)[];
@@ -22,6 +23,9 @@ export interface HarOptions {
   /** CONTRACTS §16.4: schema decoding for gRPC messages (src/grpc/service.ts). */
   grpcDecode?: HarGrpcDecoder;
 }
+
+/** opened/har.ts reads it. */
+const TRUNCATED = 'body truncated by Flutter Intercept (size cap)';
 
 type NV = { name: string; value: string };
 
@@ -93,6 +97,12 @@ export function harTimings(e: Pick<Exchange, 'timings' | 'durationMs'>): Record<
   };
 }
 
+/** `size` = the whole message's. Left out where redaction changed a text that is complete: a reader would take it for a cut one. */
+const sizeOf = (f: Frame, shown: string) => (f.text === undefined || f.truncated || shown === f.text ? { size: f.size } : {});
+
+/** What was done to a message here (CONTRACTS §17.2, §26.6); opened/streams.ts reads it, so one never delivered doesn't look like the others. */
+const marksOf = (f: Frame) => ({ ...(f.dropped ? { dropped: true } : {}), ...(f.edited ? { edited: true } : {}) });
+
 const OPCODES: Record<string, number> = { text: 1, binary: 2, close: 8, ping: 9, pong: 10 };
 
 /**
@@ -104,22 +114,37 @@ function frameFields(e: Exchange, redact: boolean): Record<string, unknown> {
   const text = (t: string | undefined) => (t === undefined ? '' : redact ? redactFrameText(t) : t);
   if (e.kind === 'websocket') {
     return {
-      _webSocketMessages: e.frames.map((f) => ({
-        type: f.dir,
-        time: finiteOr(f.at, 0) / 1000,
-        opcode: OPCODES[f.kind] ?? 1,
+      _webSocketMessages: e.frames.map((f) => {
         // Redacted: binary summarised like get_frames (REVIEW-5 #17).
-        data: f.base64 !== undefined && f.text === undefined ? (redact ? `[binary ${f.size} bytes]` : f.base64) : text(f.text),
-      })),
+        const bytes = f.base64 !== undefined && f.text === undefined;
+        const data = bytes ? (redact ? `[binary ${f.size} bytes]` : f.base64!) : text(f.text);
+        return {
+          type: f.dir,
+          time: finiteOr(f.at, 0) / 1000,
+          opcode: OPCODES[f.kind] ?? 1,
+          data,
+          // opcode 2 says it; a ping's or pong's data are mostly text
+          ...(bytes && !redact && (f.kind === 'ping' || f.kind === 'pong') ? { encoding: 'base64' } : {}),
+          ...sizeOf(f, data),
+          ...(f.closeCode !== undefined ? { closeCode: f.closeCode } : {}),
+          ...(f.injected ? { injected: true } : {}),
+          ...marksOf(f),
+        };
+      }),
     };
   }
   return {
-    _eventSourceMessages: e.frames.map((f) => ({
-      time: finiteOr(f.at, 0) / 1000,
-      eventName: f.event ?? 'message',
-      eventId: f.id === undefined ? '' : redact ? redactSecretValues(f.id, true) : f.id,
-      data: text(f.text),
-    })),
+    _eventSourceMessages: e.frames.map((f) => {
+      const data = text(f.text);
+      return {
+        time: finiteOr(f.at, 0) / 1000,
+        eventName: f.event ?? 'message',
+        eventId: f.id === undefined ? '' : redact ? redactSecretValues(f.id, true) : f.id,
+        data,
+        ...sizeOf(f, data),
+        ...(f.closeCode !== undefined ? { closeCode: f.closeCode } : {}),
+      };
+    }),
   };
 }
 
@@ -145,8 +170,10 @@ function grpcFields(e: Exchange, opts: HarOptions): Record<string, unknown> {
       type: f.dir,
       time: finiteOr(f.at, 0) / 1000,
       size: f.size,
+      ...(f.sizeUnknown ? { sizeUnknown: true } : {}),
       ...(f.compressed ? { compressed: true } : {}),
       ...(f.truncated ? { truncated: true } : {}),
+      ...marksOf(f),
     };
     if (r) {
       if (json !== undefined) item.json = redactJsonValue(json);
@@ -213,6 +240,7 @@ export function buildHar(exchanges: Exchange[], opts: HarOptions): Record<string
                 postData: {
                   mimeType: reqMime,
                   ...bodyText(e.requestBody, e.requestHeaders, r),
+                  ...(e.requestBody.truncated ? { comment: TRUNCATED } : {}),
                 },
               }
             : {}),
@@ -229,21 +257,23 @@ export function buildHar(exchanges: Exchange[], opts: HarOptions): Record<string
             ...(e.responseBody
               ? bodyText(e.responseBody, e.responseHeaders, r)
               : {}),
-            ...(e.responseBody?.truncated ? { comment: 'body truncated by Flutter Intercept (size cap)' } : {}),
+            ...(e.responseBody?.truncated ? { comment: TRUNCATED } : {}),
           },
-          redirectURL: headerValue(e.responseHeaders, 'location') ?? '',
+          redirectURL: headerValue(resHeaders, 'location') ?? '',
           headersSize: -1,
           bodySize: e.responseBody ? bodyBytes(e.responseBody) : -1,
         },
         cache: {},
         timings: harTimings(e),
         ...(e.timings?.reused ? { _reusedConnection: true } : {}),
-        _state: e.state,
+        _state: agentState(e),
         ...(e.matchedRuleId ? { _matchedRuleId: e.matchedRuleId } : {}),
         ...(e.error ? { _error: r ? redactText(e.error) : e.error } : {}),
         ...(e.framesDropped ? { _framesDropped: e.framesDropped } : {}),
         ...(e.graphql ? { _graphql: { ...e.graphql } } : {}),
         ...(e.captured ? { _captured: e.captured } : {}),
+        // CONTRACTS §26.5: often a path, which may end in a token
+        ...(e.screen ? { _screen: r ? redactText(redactUrl(e.screen)) : e.screen } : {}),
         // CONTRACTS §19.4
         ...(e.notes?.length ? { _notes: e.notes.map((n) => (r ? redactText(String(n)) : String(n))) } : {}),
         // CONTRACTS §20.2
@@ -292,7 +322,7 @@ export async function ensureDirInside(root: string, rel: string): Promise<string
       st = await fs.promises.lstat(next);
     }
     if (st.isSymbolicLink() || !st.isDirectory()) {
-      throw new Error(`refusing to write into ${path.relative(realRoot, next) || seg}: it is ${st.isSymbolicLink() ? 'a symbolic link' : 'not a folder'} (the export must stay inside the project)`);
+      throw new Error(`refusing to write into ${path.relative(realRoot, next) || seg}: it is ${st.isSymbolicLink() ? 'a symbolic link' : 'not a folder'} (it must stay inside the project)`);
     }
     const real = await fs.promises.realpath(next);
     if (real !== next) throw new Error(`refusing to write into ${path.relative(realRoot, next)}: it resolves outside the project`);

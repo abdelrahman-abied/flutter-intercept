@@ -79,7 +79,8 @@ describe('dist/sidecar.js', () => {
     const code = fs.readFileSync(bundle, 'utf8');
     expect(code).not.toMatch(/require\(\s*["']vscode["']\s*\)/);
     expect(fs.existsSync(path.join(root, 'dist', 'webview', 'webview.js'))).toBe(true);
-    expect(fs.existsSync(path.join(root, 'dist', 'webview', 'webview.css'))).toBe(true);
+    // The PDF viewer it loads on demand, with its license (CONTRACTS §26.8).
+    for (const f of ['webview.css', 'pdf.js', 'pdf.worker.js', 'pdf.LICENSE.txt']) expect(fs.existsSync(path.join(root, 'dist', 'webview', f)), f).toBe(true);
   });
 
   it('init → UI page → WebSocket snapshot → shutdown', async () => {

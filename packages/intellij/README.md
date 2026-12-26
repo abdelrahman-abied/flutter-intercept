@@ -112,7 +112,20 @@ OpenAPI / Swagger). Same panel and behaviour as the VS Code extension:
 
 Step-by-step walkthroughs: [No test server](../extension/README.md#mock-your-app-from-a-postman-collection-or-openapi-file).
 
+## App errors, bad answers and WebSocket messages
+
+- **App errors** in the filter row lists the errors your app didn't catch, each with the request that caused it and the
+  reason. A click on the line of code opens it in the editor. It can be turned off in **Settings → Tools → Flutter Intercept**.
+  [Step by step](../extension/README.md#find-the-response-that-broke-the-app).
+- **Resilience check** gives the app bad answers on purpose, one at a time, and shows which ones end in an app error. Use the
+  app meanwhile: a test runs the next time the app asks for that endpoint.
+  [Step by step](../extension/README.md#check-how-the-app-takes-bad-answers).
+- **WebSocket messages**: send one to the app or the server, or hold, change and drop them.
+  [Step by step](../extension/README.md#send-pause-and-edit-websocket-messages).
+
 ## Differences from VS Code
+
+- The resilience check can't restart the app between its tests.
 
 - Android Studio shows the traffic through the Flutter plugin's embedded browser (see above).
 - No editor diagnostics for the model check (the results show in the traffic view).

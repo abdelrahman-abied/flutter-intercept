@@ -1,6 +1,13 @@
 /** CONTRACTS §4, verbatim. */
-import type { Exchange, GrpcEdit, LearnedPassthroughReason, RequestEdit, ResponseEdit, Rule, RuleAction } from '@flutter-intercept/proxy';
+import type { Body, Exchange, GrpcEdit, LearnedPassthroughReason, RequestEdit, ResponseEdit, Rule, RuleAction, WsEdit } from '@flutter-intercept/proxy';
 import type { NetworkProfile } from '@flutter-intercept/proxy/network';
+import type { AppError } from '../errors/types';
+import type { FaultCandidate, FaultCase, FaultRun } from '../faults/types';
+import type { OpenedFile } from '../opened/types';
+
+export type { AppError, ErrorEvidence, ErrorLink } from '../errors/types';
+export type { FaultCandidate, FaultCase, FaultEndpoint, FaultResult, FaultRun, FaultState } from '../faults/types';
+export type { OpenedFile } from '../opened/types';
 
 export interface Status {
   proxyRunning: boolean;
@@ -62,6 +69,14 @@ export type HostMsg =
   // CONTRACTS §25.9
   | { type: 'bodySaved'; name: string } // base name only
   | { type: 'trafficIssues'; issues: TrafficIssue[] }
+  // CONTRACTS §26.13 (v0.18.0)
+  | { type: 'appErrors'; errors: AppError[] }                          // all of them, oldest first
+  | { type: 'openedTraffic'; file: OpenedFile; exchanges: Exchange[]; more?: true } // parts of ≤ 500; `more` on all but the last
+  | { type: 'trafficFileClosed'; id: string }
+  | { type: 'bodies'; id: string; request?: Body; response?: Body; gone?: true }
+  | { type: 'bodyMatches'; seq: number; ids: string[] }                // all matches so far
+  | { type: 'faultEndpoints'; endpoints: FaultCandidate[]; canRestart: boolean }
+  | { type: 'faultRun'; run?: FaultRun }
   // CONTRACTS §13.7
   | { type: 'select'; id: string }                                     // focus this exchange (from a notification's "Show")
   | { type: 'exported'; format: ExportFormat; path: string }           // after a successful 'export'
@@ -82,8 +97,19 @@ export type ViewMsg =
   | { type: 'saveBody'; id: string; side: 'request' | 'response'; part?: number }
   | { type: 'openBody'; id: string; side: 'request' | 'response'; part?: number }
   | { type: 'compareExchanges'; a: string; b: string }
+  // CONTRACTS §26.13 (v0.18.0)
+  | { type: 'openErrorSource'; id: string; frame?: number }             // an app error's own line (or another frame)
+  | { type: 'sendWsMessage'; id: string; to: 'app' | 'server'; text?: string; base64?: string }
+  | { type: 'openTrafficFile' }                                        // the IDE's file picker (HAR)
+  | { type: 'openRecording'; id: string }
+  | { type: 'closeTrafficFile'; id: string }
+  | { type: 'getBodies'; id: string }                                  // host answers 'bodies'
+  | { type: 'searchBodies'; seq: number; text: string }                // host answers 'bodyMatches'; '' = stop
+  | { type: 'getFaultEndpoints' }                                      // host answers 'faultEndpoints'
+  | { type: 'startFaultRun'; endpoints: string[]; cases: FaultCase[]; restart: boolean }
+  | { type: 'stopFaultRun' }
   | { type: 'ready' }
-  | { type: 'resume'; id: string; edit?: RequestEdit | ResponseEdit | GrpcEdit } // GrpcEdit: CONTRACTS §17.2
+  | { type: 'resume'; id: string; edit?: RequestEdit | ResponseEdit | GrpcEdit | WsEdit } // GrpcEdit: CONTRACTS §17.2, WsEdit: §26.6
   | { type: 'abort'; id: string }
   | { type: 'setRules'; rules: Rule[] }
   | { type: 'clear' }

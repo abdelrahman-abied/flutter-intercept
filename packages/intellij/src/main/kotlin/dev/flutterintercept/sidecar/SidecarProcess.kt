@@ -139,10 +139,10 @@ class SidecarProcess : Disposable {
             ?: throw RpcException("The sidecar gave no UI URL")
     }
 
-    /** Fire-and-forget request to the sidecar if it runs (never starts it). */
-    fun notifyIfRunning(method: String, params: Any?) {
-        val c = current ?: return
-        c.rpc.request(method, params, 10_000).whenComplete { _, e ->
+    /** Request to the sidecar if it runs (never starts it), without an answer to use: the future only says that it is over, never fails. */
+    fun notifyIfRunning(method: String, params: Any?): CompletableFuture<*> {
+        val c = current ?: return CompletableFuture.completedFuture(null)
+        return c.rpc.request(method, params, 10_000).handle { _, e ->
             if (e != null) LOG.info("Sidecar $method failed: ${e.javaClass.simpleName}: ${e.message?.let(::redactSecrets)}")
         }
     }
@@ -199,7 +199,9 @@ class SidecarProcess : Disposable {
     }
 
     /** A script file was saved in the IDE (types.ts `fileSaved` → {approved}); like VS Code's onDidSaveTextDocument. */
-    fun fileSaved(path: String) = notifyIfRunning("fileSaved", mapOf("path" to path))
+    fun fileSaved(path: String) {
+        notifyIfRunning("fileSaved", mapOf("path" to path))
+    }
 
     // ── start / stop ─────────────────────────────────────────────────────────────────────────────────────────────
 

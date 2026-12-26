@@ -15,6 +15,8 @@ import { Button } from './bits';
 import { Icon } from './Icon';
 import { copyText, type TreeFieldActions } from './Viewers';
 import { DROPPED_TITLE, EDITED_TITLE, GrpcMessageDetail, useDecodeDeadline } from './GrpcViews';
+import { WsSendForm } from './WsMessages';
+import { canSendWs } from '../ws';
 
 export const FRAME_ROW_HEIGHT = 20;
 const OVERSCAN = 10;
@@ -22,10 +24,11 @@ const OVERSCAN = 10;
 const FALLBACK_VIEWPORT = 300;
 
 export function FramesView({ ex, fields }: { ex: Exchange; fields?: TreeFieldActions }) {
-  const { state } = useApp();
+  const { state, dispatch } = useApp();
   const frames = ex.frames ?? [];
   const dropped = ex.framesDropped ?? 0;
   const sse = ex.kind === 'sse';
+  const ws = ex.kind === 'websocket';
   // CONTRACTS §16.5: a gRPC call's messages, decoded by the host (`grpcDecoded`) when it answers.
   const grpc = isGrpc(ex);
   const entry = grpc ? state.grpcDecoded[ex.id] : undefined;
@@ -115,14 +118,19 @@ export function FramesView({ ex, fields }: { ex: Exchange; fields?: TreeFieldAct
     const f = frames[i];
     const n = dropped + i;
     rows.push(
-      <FrameRow key={n} id={`fr-${ex.id}-${n}`} f={f} n={n} preview={grpc ? grpcPreview(f, decoded[i]) : cache.preview(n, f)} start={ex.startedAt}
+      <FrameRow key={n} id={`fr-${ex.id}-${n}`} f={f} n={n} ws={ws} preview={grpc ? grpcPreview(f, decoded[i]) : cache.preview(n, f)} start={ex.startedAt}
         selected={n === selected} onSelect={() => select(n)} />,
     );
   }
 
-  const close = ex.kind === 'websocket' ? lastClose(frames) : undefined;
+  const close = ws ? lastClose(frames) : undefined;
   const sel = selected !== undefined ? frames[selected - dropped] : undefined;
   const live = ex.state === 'pending';
+  // CONTRACTS §26.6: open and through the proxy, so a message of the user's can go along.
+  const canSend = canSendWs(ex);
+  const sending = canSend && !!state.insight.wsDraft?.open;
+  const sendBtn = useRef<HTMLSpanElement>(null);
+  const closeSend = () => { dispatch({ type: 'patchWsDraft', patch: { open: false } }); sendBtn.current?.querySelector('button')?.focus(); };
 
   return (
     <div class="frames">
@@ -142,7 +150,16 @@ export function FramesView({ ex, fields }: { ex: Exchange; fields?: TreeFieldAct
           <span class={ex.grpc.statusCode === 0 ? 'grpc-ok-text' : 'warn-text'}>Status {grpcCodeLabel(ex.grpc.statusCode)}</span>
         )}
         {grpc && entry?.decoded?.method && <span class="muted grpc-types mono">{methodTypesText(entry.decoded.method)}</span>}
+        {canSend && (
+          <span ref={sendBtn} class="ws-send-toggle">
+            <Button expanded={sending} onClick={() => (sending ? closeSend() : dispatch({ type: 'patchWsDraft', patch: { open: true } }))}
+              title="Send a message to the server or to the app on this open connection">
+              <Icon name="send" /> Send a message…
+            </Button>
+          </span>
+        )}
       </div>
+      {sending && <WsSendForm ex={ex} onClose={closeSend} />}
       {note && (
         <div class={`msg ${note.kind === 'problem' ? 'warn' : 'info'} grpc-decode-note`} role="note" aria-busy={note.kind === 'loading'}>
           {note.text}
@@ -189,7 +206,7 @@ export function FramesView({ ex, fields }: { ex: Exchange; fields?: TreeFieldAct
       {selected !== undefined && (
         sel ? (grpc
           ? <GrpcMessageDetail key={selected} f={sel} n={selected} start={ex.startedAt} m={decoded[selected - dropped]} fields={fields} />
-          : <FrameDetail key={selected} f={sel} n={selected} start={ex.startedAt} />)
+          : <FrameDetail key={selected} f={sel} n={selected} ws={ws} start={ex.startedAt} />)
           : <div class="muted pad">That {unit} was dropped (only the newest {frames.length} are kept).</div>
       )}
     </div>
@@ -210,8 +227,20 @@ function lastClose(frames: readonly Frame[]): Frame | undefined {
   return undefined;
 }
 
-function FrameRow({ f, n, preview, start, selected, onSelect, id }: {
-  f: Frame; n: number; preview: string; start: number; selected: boolean; onSelect: () => void; id?: string;
+/** What didn't happen between the app and the server alone (CONTRACTS §17.2 gRPC, §26.6 WebSocket). */
+function FrameMarks({ f, ws, mini }: { f: Frame; ws: boolean; mini?: boolean }) {
+  const cls = `badge${mini ? ' mini' : ''}`;
+  return (
+    <>
+      {f.injected && <span class={`${cls} injected-badge`} title={`Sent by you from here to the ${f.dir === 'send' ? 'server' : 'app'}; the ${f.dir === 'send' ? 'app' : 'server'} didn't send it`}>sent by you</span>}
+      {f.dropped && <span class={`${cls} dropped-badge`} title={ws ? 'Dropped at the breakpoint: it was never delivered' : DROPPED_TITLE}>dropped</span>}
+      {f.edited && <span class={`${cls} edited-badge`} title={ws ? 'Edited at the breakpoint: this is what was delivered' : EDITED_TITLE}>edited</span>}
+    </>
+  );
+}
+
+function FrameRow({ f, n, ws, preview, start, selected, onSelect, id }: {
+  f: Frame; n: number; ws: boolean; preview: string; start: number; selected: boolean; onSelect: () => void; id?: string;
 }) {
   return (
     <div id={id} role="option" aria-selected={selected} data-n={n}
@@ -221,8 +250,7 @@ function FrameRow({ f, n, preview, start, selected, onSelect, id }: {
       <span class="fr-size" title={frameSizeTitle(f)}>{frameSizeText(f)}{f.truncated && !f.sizeUnknown ? '+' : ''}</span>
       <span class="fr-preview">
         {f.compressed && <span class="badge mini gz-badge" title="Sent compressed (grpc-encoding); shown decompressed">gz</span>}
-        {f.dropped && <span class="badge mini dropped-badge" title={DROPPED_TITLE}>dropped</span>}
-        {f.edited && <span class="badge mini edited-badge" title={EDITED_TITLE}>edited</span>}
+        <FrameMarks f={f} ws={ws} mini />
         {f.event && <span class="badge mini ev-badge">{capText(f.event, 64)}</span>}
         {preview}
       </span>
@@ -230,7 +258,7 @@ function FrameRow({ f, n, preview, start, selected, onSelect, id }: {
   );
 }
 
-function FrameDetail({ f, n, start }: { f: Frame; n: number; start: number }) {
+function FrameDetail({ f, n, ws, start }: { f: Frame; n: number; ws: boolean; start: number }) {
   // Keyed by the frame's identity, not the object: a re-sent window must not re-format a 64 KB message.
   const same = [n, f.at, f.size, f.truncated];
   const pretty = useMemo(() => framePrettyJson(f), same);
@@ -247,6 +275,7 @@ function FrameDetail({ f, n, start }: { f: Frame; n: number; start: number }) {
         {f.event && <span class="meta-item">event: <code>{capText(f.event, MAX_EVENT_CHARS)}</code></span>}
         {f.id && <span class="meta-item">id: <code>{capText(f.id, MAX_ID_CHARS)}</code></span>}
         {f.kind === 'close' && <span class="meta-item">code {closeCodeText(f.closeCode)}</span>}
+        <FrameMarks f={f} ws={ws} />
         {f.truncated && <span class="badge warn" title="The proxy keeps at most 64 KB of each message">truncated</span>}
         <span class="spacer" />
         {pretty !== undefined && (

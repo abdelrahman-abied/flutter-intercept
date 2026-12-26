@@ -6,6 +6,8 @@
 import type { VmSessionInfo, VmWatcher } from './types';
 import { createVmSessionCore, type VmCoreDeps, type VmSessionCore } from './core';
 import { createIsolateInstaller, type IsolateInstaller } from './isolates';
+import { createFlutterErrorFeed, type FlutterErrorFeed } from './flutterErrors';
+import { cleanText } from './profile';
 import {
   connectWsTransport,
   createDapTransport,
@@ -23,7 +25,7 @@ export interface VmWatcherDeps extends Omit<VmCoreDeps, 'nativeRouted' | 'native
   nativeRouted?(sessionId: string): boolean;
   /** CONTRACTS §14.7: a routed native client of this session rejected the proxy's certificate: stop routing it. */
   nativeRouteFailed?(sessionId: string, client: string | undefined): void;
-  /** WebSocket constructor for the direct transport (profile mode, background-isolate install); undefined = DAP only. */
+  /** WebSocket constructor for the direct transport (profile mode, background-isolate install, Flutter errors); undefined = DAP only. */
   webSocket?: WebSocketCtor;
   /** Per-isolate budget of the background-isolate installer, ms (tests). */
   isolateBudgetMs?: number;
@@ -58,6 +60,8 @@ interface Entry {
   dap?: DapTransport;
   /** CONTRACTS §13.3: our own DDS client holding new isolates at start to install the entry's overrides. */
   installer?: IsolateInstaller;
+  /** CONTRACTS §26.2: our own connection for `Flutter.Error` events. */
+  errors?: FlutterErrorFeed;
 }
 
 const PROBE_TIMEOUT_MS = 5000;
@@ -164,6 +168,39 @@ export function createSessionWatcher(deps: VmWatcherDeps): VmWatcher & SessionFe
     })();
   }
 
+  /**
+   * CONTRACTS §26.2: Flutter's structured errors, on a connection of their own: the DAP has no Extension stream, and the
+   * installer's connection only exists with `backgroundIsolates: "intercept"` and closes itself when it can't install.
+   */
+  function maybeStartErrors(sessionId: string): void {
+    const e = entries.get(sessionId);
+    if (!e || disposed || !e.attached || e.errors || !e.vmServiceUri || !deps.webSocket || !deps.onFlutterError) return;
+    try {
+      if (deps.appErrors?.() === false) return;
+    } catch {
+      return;
+    }
+    const uri = toWsUri(e.vmServiceUri);
+    if (!isLoopbackWsUri(uri)) return; // logged by the transport selection
+    const ws = deps.webSocket;
+    const guarded = (f: () => void) => {
+      try {
+        f();
+      } catch {
+        // a host callback must not break the connection
+      }
+    };
+    e.errors = createFlutterErrorFeed({
+      connect: () => connectWsTransport(uri, ws, { timeoutMs: PROBE_TIMEOUT_MS, streams: [] }),
+      onError: (data) => guarded(() => deps.onFlutterError?.(sessionId, data)),
+      onSubscribed: (on) => guarded(() => deps.onStructuredErrors?.(sessionId, on)),
+      log: (m) => deps.log(`vm[${sessionId.slice(0, 8)}]: ${cleanText(m, 300)}`),
+      setTimeout: deps.setTimeout,
+      clearTimeout: deps.clearTimeout,
+    });
+    e.errors.start();
+  }
+
   async function maybeStart(sessionId: string): Promise<void> {
     const e = entries.get(sessionId);
     if (!e || disposed || !e.attached || e.core || e.starting) return;
@@ -205,10 +242,12 @@ export function createSessionWatcher(deps: VmWatcherDeps): VmWatcher & SessionFe
     else if (wasAttached) deps.setWarnings(sessionId, []);
     e.transport?.close();
     e.installer?.stop();
+    e.errors?.stop();
     e.core = undefined;
     e.transport = undefined;
     e.dap = undefined;
     e.installer = undefined;
+    e.errors = undefined;
   }
 
   return {
@@ -218,6 +257,7 @@ export function createSessionWatcher(deps: VmWatcherDeps): VmWatcher & SessionFe
       e.attached = true;
       if (info.vmServiceUri) e.vmServiceUri = info.vmServiceUri;
       maybeStartInstaller(info.sessionId);
+      maybeStartErrors(info.sessionId);
       await maybeStart(info.sessionId);
     },
     detach,
@@ -238,6 +278,7 @@ export function createSessionWatcher(deps: VmWatcherDeps): VmWatcher & SessionFe
         const uri = (body as { vmServiceUri?: unknown } | undefined)?.vmServiceUri;
         if (typeof uri === 'string' && uri) e.vmServiceUri = uri;
         maybeStartInstaller(sessionId);
+        maybeStartErrors(sessionId);
         void maybeStart(sessionId);
       } else if (event === 'dart.serviceExtensionAdded') {
         e.dap?.handleCustomEvent(event, body);

@@ -1,14 +1,12 @@
 // CONTRACTS §25.4: the count of duplicate requests and N+1 in the filter row, the list it opens, and the chip that says
 // (and ends) "only the requests of this issue".
-import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { useApp } from '../context';
 import type { TrafficIssue } from '../protocol';
 import { ISSUE_KIND, ISSUE_TITLE, issueFacts, issueLabel, issueLocation } from '../issues';
 import { Button } from './bits';
+import { Flyout, focusFilter } from './Flyout';
 import { Icon } from './Icon';
-
-/** For a control that is gone after its click: the keyboard stays in the filter row. */
-const focusFilter = () => document.querySelector<HTMLElement>('.filter-text')?.focus();
 
 export function IssuesControl() {
   const { state } = useApp();
@@ -38,54 +36,19 @@ export function IssuesControl() {
   );
 }
 
-/** With less room than this below the toolbar, the list covers the toolbar too. */
-const MIN_ROOM = 200;
-
-/** Keeps the list inside the panel: it hangs from the toolbar, whose height depends on the width. */
-function placePanel(el: HTMLElement): void {
-  el.style.top = '';
-  const top = el.getBoundingClientRect().top;
-  const height = window.innerHeight;
-  const room = height - top - 8;
-  const over = room < MIN_ROOM && room < el.scrollHeight;
-  if (over) el.style.top = `${el.offsetTop - top + 4}px`;
-  el.style.maxHeight = `${Math.floor(over ? height - 12 : Math.min(room, Math.max(MIN_ROOM, height * 0.6)))}px`;
-}
-
 function IssuesList({ visible, hidden, toggle, onClose }: {
   visible: TrafficIssue[]; hidden: TrafficIssue[]; toggle: { current: HTMLButtonElement | null }; onClose: (restoreFocus: boolean) => void;
 }) {
   const { dispatch } = useApp();
   const [showHidden, setShowHidden] = useState(false);
-  const ref = useRef<HTMLElement>(null);
   const title = useRef<HTMLHeadingElement>(null);
-  const outside = (t: EventTarget | null) => t instanceof Node && !ref.current?.contains(t) && !toggle.current?.contains(t);
-  useLayoutEffect(() => {
-    const place = () => ref.current && placePanel(ref.current);
-    place();
-    title.current?.focus();
-    window.addEventListener('resize', place);
-    return () => window.removeEventListener('resize', place);
-  }, []);
-  useEffect(() => {
-    const onDown = (e: Event) => { if (outside(e.target)) onClose(false); };
-    document.addEventListener('pointerdown', onDown, true);
-    return () => document.removeEventListener('pointerdown', onDown, true);
-  }, []);
   const hide = (id: string, value: boolean) => {
     dispatch({ type: 'hideIssue', id, hidden: value });
     title.current?.focus(); // the button that had the focus is gone
   };
   const show = (id: string) => { dispatch({ type: 'showIssue', id }); onClose(true); };
   return (
-    <section ref={ref} class="issues-panel" role="dialog" aria-labelledby="issues-title"
-      onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onClose(true); } }}
-      onFocusOut={(e) => { if (outside(e.relatedTarget)) onClose(false); }}>
-      <div class="issues-head">
-        <h2 id="issues-title" ref={title} tabIndex={-1}>Requests the app could avoid</h2>
-        <span class="spacer" />
-        <Button kind="icon" title="Close (Esc)" onClick={() => onClose(true)}><Icon name="close" /></Button>
-      </div>
+    <Flyout id="issues-title" title="Requests the app could avoid" titleRef={title} toggle={toggle} onClose={onClose}>
       <p class="hint">Identical requests, and one request per item of a list (N+1). Judged from the traffic: nothing is blocked or changed.</p>
       {visible.length > 0
         ? <ul class="issues" aria-label="Issues">{visible.map((i) => <IssueRow key={i.id} issue={i} onShow={show} onHide={hide} />)}</ul>
@@ -98,7 +61,7 @@ function IssuesList({ visible, hidden, toggle, onClose }: {
       {hidden.length > 0 && showHidden && (
         <ul class="issues" aria-label="Hidden issues">{hidden.map((i) => <IssueRow key={i.id} issue={i} isHidden onShow={show} onHide={hide} />)}</ul>
       )}
-    </section>
+    </Flyout>
   );
 }
 

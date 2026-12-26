@@ -8,7 +8,7 @@ import com.intellij.execution.ExecutionManager
 import com.intellij.execution.process.ProcessEvent
 import com.intellij.execution.process.ProcessHandler
 import com.intellij.execution.process.ProcessListener
-import com.intellij.execution.process.ProcessOutputTypes
+import com.intellij.execution.process.ProcessOutputType
 import com.intellij.execution.runners.ExecutionEnvironment
 import com.intellij.execution.runners.ExecutionEnvironmentBuilder
 import com.intellij.execution.runners.ExecutionUtil
@@ -27,6 +27,7 @@ import dev.flutterintercept.api.InterceptSidecar
 import dev.flutterintercept.api.LaunchPlan
 import dev.flutterintercept.api.LaunchRequest
 import dev.flutterintercept.core.Notifications
+import dev.flutterintercept.settings.InterceptSettings
 import io.flutter.run.FlutterDevice
 import io.flutter.run.FlutterLaunchMode
 import io.flutter.run.SdkAttachConfig
@@ -41,6 +42,7 @@ import java.nio.file.Path
 import java.util.Collections
 import java.util.UUID
 import java.util.WeakHashMap
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
@@ -320,6 +322,14 @@ class SessionWatcher(
     private val sessionId = UUID.randomUUID().toString()
     private val started = AtomicBoolean(false)
     private val ended = AtomicBoolean(false)
+    /** The sidecar has to hear of the session, its output and its end in this order. */
+    private val calls = AppExecutorUtil.createBoundedApplicationPoolExecutor("Flutter Intercept session", 1)
+    private val output = SessionOutput(
+        later = { ms, block -> AppExecutorUtil.getAppScheduledExecutorService().schedule({ calls.execute(block) }, ms, TimeUnit.MILLISECONDS) },
+        send = { text -> if (project.isDisposed) CompletableFuture.completedFuture(null) else InterceptSidecar.getInstance(project).sessionOutput(sessionId, text) },
+        enabled = { InterceptSettings.getInstance().state.appErrors },
+        log = { LOG.info("Flutter Intercept: ${prepared.configName} $it") },
+    )
 
     fun attach() {
         handler.addProcessListener(this)
@@ -336,8 +346,11 @@ class SessionWatcher(
     }
 
     override fun onTextAvailable(event: ProcessEvent, outputType: Key<*>) {
-        if (outputType != ProcessOutputTypes.STDOUT) return
-        if (events.feed(event.text ?: return)) start(FlutterApp.fromProcess(handler))
+        val text = event.text ?: return
+        val isError = ProcessOutputType.isStderr(outputType)
+        if (!isError && !ProcessOutputType.isStdout(outputType)) return // not the IDE's own lines (the command)
+        output.feed(text, isError)
+        if (!isError && events.feed(text)) start(FlutterApp.fromProcess(handler))
     }
 
     override fun processTerminated(event: ProcessEvent) = end()
@@ -346,25 +359,34 @@ class SessionWatcher(
         if (!started.compareAndSet(false, true)) return
         val uri = events.vmServiceUri ?: try { app?.connector?.webSocketUrl } catch (_: Throwable) { null }
         val web = events.webLaunchUrl
-        call { it.sessionStarted(prepared.launchId, sessionId, prepared.deviceId, uri, web) }
+        call {
+            it.sessionStarted(prepared.launchId, sessionId, prepared.deviceId, uri, web)
+            output.open()
+        }
     }
 
     private fun end() {
         if (!started.get() || !ended.compareAndSet(false, true)) return
-        call { it.sessionEnded(sessionId) }
+        call {
+            output.close()
+            it.sessionEnded(sessionId)
+        }
     }
 
     /** Off the process reader thread; failures are logged without URIs or tokens. */
     private fun call(block: (InterceptSidecar) -> Unit) {
-        AppExecutorUtil.getAppExecutorService().execute {
+        calls.execute {
             if (project.isDisposed) return@execute
             try {
                 block(InterceptSidecar.getInstance(project))
             } catch (e: Throwable) {
                 if (e is ProcessCanceledException) return@execute
-                Logger.getInstance(SessionWatcher::class.java)
-                    .info("Flutter Intercept: session update for ${prepared.configName} failed (${e.javaClass.simpleName})")
+                LOG.info("Flutter Intercept: session update for ${prepared.configName} failed (${e.javaClass.simpleName})")
             }
         }
+    }
+
+    private companion object {
+        val LOG = Logger.getInstance(SessionWatcher::class.java)
     }
 }

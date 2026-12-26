@@ -1,28 +1,34 @@
 /** Traffic list filtering (the filter language lives in ../filter). Split out of ../state.ts (QUALITY-1 Q6). */
-import { matchesFilter, parseFilter } from '../filter';
+import { type BodyMatches, matchesFilter, parseFilter } from '../filter';
 import type { ContractSummary, Exchange } from '../protocol';
+import { appRuns, beforeRestart } from '../runs';
 import { isPaused, statusClassOf } from '../util';
 import type { Filters, State } from './core';
 
 // ---------------------------------------------------------------- filtering
 
 export function hasActiveFilters(f: Filters): boolean {
-  return !!f.text.trim() || !!f.method || f.statusClasses.length > 0 || f.pausedOnly || !!f.issue;
+  return !!f.text.trim() || !!f.method || f.statusClasses.length > 0 || f.pausedOnly || !!f.issue || !!f.sinceRestart;
 }
 
 /**
  * The text box speaks the filter language in ./filter (free words match the URL, m: s: t: body: h: state:
- * src:, -negation); it is AND-ed with the method / status-class / paused-only controls.
+ * src:, -negation); it is AND-ed with the method / status-class / paused-only controls. `bodies` = `state.bodies.found`:
+ * without it a `body:` doesn't find what is only in an omitted body (CONTRACTS §26.10).
  */
-export function filterExchanges(exchanges: Exchange[], f: Filters, contracts?: Record<string, ContractSummary>): Exchange[] {
+export function filterExchanges(
+  exchanges: Exchange[], f: Filters, contracts?: Record<string, ContractSummary>, bodies?: BodyMatches,
+): Exchange[] {
   const parsed = parseFilter(f.text);
   // Browser-internal traffic is hidden unless the toggle is on or the filter asks for it (`browser:`).
   const hideBrowser = !f.showBrowser && !parsed.keys.has('browser');
   if (!hasActiveFilters(f) && !(hideBrowser && exchanges.some(isBrowserInternal))) return exchanges;
   const method = f.method.toUpperCase();
   const only = f.issue && new Set(f.issue.ids);
-  return exchanges.filter((e) => {
+  const runs = f.sinceRestart ? appRuns(exchanges) : undefined;
+  return exchanges.filter((e, i) => {
     if (only && !only.has(e.id)) return false;
+    if (runs && beforeRestart(runs, e, i)) return false;
     if (hideBrowser && e.browserInternal) return false;
     if (f.pausedOnly && !isPaused(e)) return false;
     if (method && e.method.toUpperCase() !== method) return false;
@@ -30,7 +36,7 @@ export function filterExchanges(exchanges: Exchange[], f: Filters, contracts?: R
       const c = statusClassOf(e);
       if (!c || !f.statusClasses.includes(c)) return false;
     }
-    return parsed.empty || matchesFilter(e, parsed, { contracts });
+    return parsed.empty || matchesFilter(e, parsed, { contracts, bodies });
   });
 }
 

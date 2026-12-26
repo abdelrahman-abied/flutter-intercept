@@ -4,7 +4,7 @@
 import type { HeaderBag } from './body';
 import { HANDLER_TIMEOUT_DEFAULT_MS, HANDLER_TIMEOUT_MAX_MS } from './rules';
 import { scriptBodyText, scriptHeaders, scriptStatus } from './script';
-import { flattenLine, sleep } from './proxy-util';
+import { flattenLine } from './proxy-util';
 import type { Body, Exchange, HandlerRequest, HandlerResponse, RequestHandler } from './types';
 import type { CallbackRequestResult, Flow, HandlerAction } from './flow-types';
 import type { ProxyContext } from './proxy-context';
@@ -214,7 +214,8 @@ export class HandlerFlow {
       return failure((e as Error).message);
     }
     if (answer.note) this.px.book.addNote(ex, answer.note);
-    if (!(await this.delay(ex, answer.delayMs))) return { response: 'close' };
+    const ended = await this.px.edits.mockDelay(ex, answer.delayMs);
+    if (ended) return ended;
     const failed = (why: string) => oneLine(`Handler ${ruleId}: answer ${why}`);
     return { response: await this.px.edits.localAnswer(ex, answer.status, { ...answer.headers } as HeaderBag, answer.body, failed) };
   }
@@ -232,17 +233,9 @@ export class HandlerFlow {
     if (!fb || typeof fb !== 'object') return failure(missing);
     delete ex.simulated; // the example, as a plain mock (0.15 behaviour)
     if (note) this.px.book.addNote(ex, note);
-    if (!(await this.delay(ex, fb.delayMs ?? 0))) return { response: 'close' };
+    const ended = await this.px.edits.mockDelay(ex, fb.delayMs);
+    if (ended) return ended;
     const failed = (why: string) => oneLine(`Handler ${ruleId}: fallback ${why}`);
     return { response: await this.px.edits.localAnswer(ex, fb.status, { ...(fb.headers ?? {}) }, fb.body ?? '', failed) };
-  }
-
-  /** Waits `ms` (counted as delayMs); false when the app left meanwhile. */
-  private async delay(ex: Exchange, ms: number): Promise<boolean> {
-    if (!(ms > 0)) return true;
-    const from = performance.now();
-    await sleep(ms);
-    this.px.book.addPhase(ex, 'delayMs', performance.now() - from);
-    return this.px.book.live.get(ex.id)?.ex === ex && ex.state === 'pending';
   }
 }

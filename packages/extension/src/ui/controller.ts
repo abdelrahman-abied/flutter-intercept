@@ -56,10 +56,17 @@
  * `analyzeTraffic`) with the auth flows' debounce when they changed, and on `ready`; `saveBody` → `bodySaved` (injected
  * `saveBytes` asks where), `openBody` (a preview file of src/ui/bodyFiles.ts, injected `openPreview`) and
  * `compareExchanges` (redacted texts, injected `openTextDiff`).
+ *
+ * CONTRACTS §26 (v0.18.0): bodies over 2 KB stay here until the panel asks (`getBodies` → `bodies`, `searchBodies` →
+ * `bodyMatches`; src/ui/bodies.ts), so everything done from an id reads the whole exchange here. `appErrors` (src/ui/appErrors.ts)
+ * with every snapshot and on change, `openErrorSource` through the injected `openStackFrame`. Opened files
+ * (src/ui/openedTraffic.ts): `exchange(id)` finds their `open-…` ids and only theirs, everything that lists traffic reads
+ * the host and so never sees them. The resilience check (src/ui/faultCheck.ts): `faultRun` on `ready` and on change.
+ * On `ready`: snapshot, appErrors, contract, authFlows, trafficIssues, faultRun, openedTraffic, recordings.
  */
 import * as fs from 'fs';
 import * as path from 'path';
-import type { Exchange, GrpcEdit, ReplayEntry, ReplayOptions, RequestEdit, ResponseEdit, Rule, SendRequest } from '@flutter-intercept/proxy';
+import type { Exchange, GrpcEdit, ReplayEntry, ReplayOptions, RequestEdit, ResponseEdit, Rule, SendRequest, StackFrame, WsEdit, WsOutgoing } from '@flutter-intercept/proxy';
 import type { NetworkProfile } from '@flutter-intercept/proxy/network';
 import { ruleFromExchange } from '@flutter-intercept/proxy/rules';
 import { pathError } from '../agent/paths';
@@ -77,6 +84,12 @@ import { exchangeDiffTexts } from '../recordings/exchangeDiff';
 import { mapRemoteSelfProblem } from '../proxyHost';
 import { BODY_CUT_WARNING, BODY_SAVE_CONFIRM, bodyFileOf, dropLink, nodeGitFs, PreviewFiles, realTarget, WRITE_NO_FOLLOW, type BodyTarget, type PreviewType } from './bodyFiles';
 import { createViewHandlers, type ViewHandlers } from './handlers';
+import { isCheckRuleId } from '../faults';
+import { isOpenedId, openRecording, parseHar, type OpenedFile, type OpenedTraffic } from '../opened';
+import type { AppErrors } from './appErrors';
+import { BodySearches } from './bodies';
+import { FaultCheck } from './faultCheck';
+import { OpenedTrafficView, readTrafficFile } from './openedTraffic';
 import { LEARNED_SHOWN_MAX } from '@flutter-intercept/proxy/learned-meta';
 import type { ClientCertUi } from './clientCertUi';
 import type { MockCollectionsHost } from '../mocks/service';
@@ -84,7 +97,7 @@ import type { AgentStatus, AuthFlowSummary, ContractSummary, ExportFormat, GrpcD
 
 export type { GrpcDecoded, GrpcDecodedMessage, GrpcStatus } from './protocol';
 import { fail, validateNetworkProfile, validateRule, validateRules, expireTokenRule } from './validate';
-import { authFlowSummaries, CONTRACT_OFF, contractSummary, exchangeLabel, isRecordable, isLiveStream, pendingView, readOnlyReason, recordingSummary, sameRules, sharedRulesStatus, uiExchange, UI_STREAM_UPDATE_MS, fixtureApi } from './views';
+import { authFlowSummaries, CONTRACT_OFF, contractSummary, exchangeLabel, isRecordable, heldMessage, isLiveStream, pendingView, readOnlyReason, recordingSummary, sameRules, sharedRulesStatus, streamPause, uiExchange, UI_STREAM_UPDATE_MS, fixtureApi } from './views';
 import { decodeGrpcForPanel } from './grpcHost';
 
 // QUALITY-1 Q3: moved to ./validate, ./views and ./grpcHost; re-exported so existing imports keep working.
@@ -111,8 +124,12 @@ export interface ControllerHost {
   getRules(): Rule[];
   setRules(rules: Rule[]): void;
   clear(): void;
-  resume(id: string, edit?: RequestEdit | ResponseEdit | GrpcEdit): void;
+  resume(id: string, edit?: RequestEdit | ResponseEdit | GrpcEdit | WsEdit): void;
   abort(id: string): void;
+  /** CONTRACTS §26.6: one message on an open WebSocket; throws a readable error. Optional on older hosts. */
+  sendWsMessage?(id: string, message: WsOutgoing): void;
+  /** CONTRACTS §26.9: the resilience check's rule, never in `getRules()`; dropped when the proxy stops. Optional on older hosts. */
+  setCheckRule?(rule: Rule | undefined): void;
   on(event: 'exchange', l: (e: Exchange) => void): unknown;
   on(event: 'removed', l: (ids: string[]) => void): unknown;
   on(event: 'state', l: (running: boolean) => void): unknown;
@@ -314,6 +331,19 @@ export interface ControllerDeps {
   /** §25.5: two read-only texts in the editor's own diff. */
   openTextDiff?: (title: string, left: { name: string; content: string }, right: { name: string; content: string }) => Promise<unknown>;
 
+  // ---- CONTRACTS §26 (v0.18.0). All optional: without them the matching messages answer with an `error`.
+  /** §26.2: the app-error service (src/ui/appErrors.ts); the host feeds it, the controller shows and clears it. */
+  appErrors?: AppErrors;
+  /** §26.4: opens a stack frame in an editor through the same checks as `openSource`. */
+  openStackFrame?: (frame: StackFrame) => Promise<unknown>;
+  /** §26.7: the IDE's picker for a HAR file; undefined = cancelled. */
+  chooseTrafficFile?: () => Promise<string | undefined>;
+  /** §26.7: shows that something takes a moment, where the IDE has a place for it. */
+  withProgress?: <T>(title: string, task: () => Promise<T>) => Promise<T>;
+  /** §26.9: hot restart of the running app(s), resolved when they have started again (VS Code only). */
+  restartApp?: () => Promise<void>;
+  canRestartApp?: () => boolean;
+
   // ---- CONTRACTS §16.4 (v0.10.0). Optional: without it gRPC messages are shown raw only where possible.
   /** The gRPC schema service (src/grpc/service.ts `createGrpcSchemaService`); its `onDidChange` re-broadcasts status. */
   grpc?: GrpcDeps & { onDidChange?(listener: () => void): { dispose(): void } };
@@ -345,7 +375,7 @@ export class InterceptController {
   /** CONTRACTS §25.6: evicted ids, sent with the next flush. */
   private readonly removed = new Set<string>();
   /** When each open stream was last sent to the panel (REVIEW-5 #4). */
-  private readonly streamSentAt = new Map<string, number>();
+  private readonly streamSentAt = new Map<string, { at: number; held?: string }>();
   /** Latest `rule-hit` count per rule id (display only: never persisted, never sent to the proxy). */
   private readonly used = new Map<string, number>();
   private rulesDirty = false;
@@ -375,6 +405,17 @@ export class InterceptController {
   private savingBody = false;
   /** When `openBody` was used lately. */
   private openedAt: number[] = [];
+  /** CONTRACTS §26.10: the panels' `body:` searches. */
+  private readonly searches: BodySearches<Sink>;
+  /** CONTRACTS §26.7: the opened files. */
+  private readonly opened: OpenedTrafficView<Sink>;
+  /** The picker of `openTrafficFile` is open, or its file is being read. */
+  private openingFile = false;
+  /** CONTRACTS §26.9 (only with the app errors it needs). */
+  private readonly check?: FaultCheck;
+  /** The panels were last told that there are no app errors: "Clear traffic" says so itself, not once more for the change. */
+  private noErrorsShown = false;
+  private readonly appErrorSubs: { dispose(): void }[] = [];
   /** Test hook: every message sent, by type. */
   readonly sentCounts: Record<string, number> = {};
   readyCount = 0;
@@ -388,10 +429,39 @@ export class InterceptController {
   constructor(/** @internal (handlers) */ readonly deps: ControllerDeps) {
     this.handlers = createViewHandlers(this);
     if (deps.openPreview) this.previews = new PreviewFiles(() => deps.projectRoot?.(), deps.log);
+    this.opened = new OpenedTrafficView({ sinks: () => this.sinks, send: (sink, msg) => this.send(sink, msg) });
+    this.searches = new BodySearches({
+      exchanges: () => [...deps.host.getExchanges(), ...this.opened.exchanges()],
+      found: (sink, seq, ids) => this.send(sink, { type: 'bodyMatches', seq, ids }),
+    });
+    const { appErrors } = deps;
+    if (appErrors) {
+      this.check = new FaultCheck({
+        host: deps.host,
+        appErrors,
+        ...(deps.restartApp ? { restartApp: deps.restartApp } : {}),
+        ...(deps.canRestartApp ? { canRestartApp: deps.canRestartApp } : {}),
+        sessions: () => this.sessions,
+        interceptOn: () => deps.getEnabled(),
+        changed: (run) => this.broadcast({ type: 'faultRun', ...(run ? { run } : {}) }),
+        ...(deps.log ? { log: deps.log } : {}),
+      });
+      this.appErrorSubs.push(
+        // At most every 250 ms (errors/service.ts)
+        appErrors.onDidChange(() => {
+          const errors = appErrors.errors();
+          if (errors.length || !this.noErrorsShown) this.broadcast({ type: 'appErrors', errors }); // first: a check result names an error
+          this.noErrorsShown = !errors.length;
+          this.check?.onAppErrors();
+        }),
+        appErrors.onDidChangeEnabled(() => this.check?.settingsChanged()),
+      );
+    }
     deps.host.on('exchange', (e) => this.onExchange(e));
     deps.host.on('removed', (ids) => this.onRemoved(ids));
     // Start/stop/restart: the exchange list belongs to the proxy instance, so resend everything.
     deps.host.on('state', () => {
+      this.check?.stop(); // CONTRACTS §26.9: another proxy, or none
       this.pending.clear();
       this.removed.clear();
       this.streamSentAt.clear();
@@ -399,14 +469,17 @@ export class InterceptController {
       this.used.clear(); // hit counts belong to the proxy instance
       this.dropContracts(undefined);
       this.recomputePaused(deps.host.getExchanges());
-      this.broadcast(this.snapshot());
+      this.broadcastSnapshot();
       this.pushTrafficIssues([]);
       this.scheduleAnalysis();
     });
     deps.host.on('rule-spent', (ruleId) => this.onRuleSpent(ruleId));
     deps.host.on('rule-hit', (ruleId, used) => this.onRuleHit(ruleId, used));
     deps.host.on('warnings', () => this.broadcastStatus());
-    deps.host.on('replay', () => this.broadcastStatus());
+    deps.host.on('replay', () => {
+      this.check?.stop(); // §26.9: its endpoints were planned from the traffic before, whoever started or stopped it
+      this.broadcastStatus();
+    });
     deps.host.on('upstream', () => this.broadcastStatus());
     deps.host.on('tlsPassthrough', () => this.broadcastStatus());
     deps.host.on('clientCertificates', () => this.broadcastStatus());
@@ -428,6 +501,8 @@ export class InterceptController {
     this.sinks.add(sink);
     return () => {
       this.storeWatches.delete(sink);
+      this.searches.stop(sink);
+      this.opened.drop(sink);
       return this.sinks.delete(sink);
     };
   }
@@ -584,6 +659,7 @@ export class InterceptController {
 
   setSessions(n: number): void {
     if (n === this.sessions) return;
+    if (n < this.sessions) this.check?.sessionEnded(); // CONTRACTS §26.9: whichever it was, the app under test may be gone
     this.sessions = n;
     // CONTRACTS §16.8: breaker warnings belong to the sessions that saw them.
     if (n === 0) this.deps.host.clearGrpcBreakerWarnings?.();
@@ -591,6 +667,7 @@ export class InterceptController {
   }
 
   broadcastStatus(): void {
+    this.check?.settingsChanged(); // interception may be off now, whoever turned it off
     this.broadcast({ type: 'status', status: this.status() });
   }
 
@@ -751,6 +828,14 @@ export class InterceptController {
     return { type: 'snapshot', exchanges: this.deps.host.getExchanges().map(uiExchange), rules: this.rulesView(), status: this.status() };
   }
 
+  /** After a snapshot the panel starts over: its searches with it (it asks again), and the app errors it has to know. */
+  private broadcastSnapshot(): void {
+    this.searches.stopAll();
+    this.broadcast(this.snapshot());
+    for (const sink of this.sinks) this.sendAppErrors(sink);
+    this.noErrorsShown = !this.deps.appErrors?.errors().length;
+  }
+
   async handle(raw: unknown, reply: Sink): Promise<void> {
     const msg = raw as ViewMsg;
     if (!msg || typeof msg !== 'object' || typeof (msg as { type?: unknown }).type !== 'string') return;
@@ -842,6 +927,8 @@ export class InterceptController {
 
   /** Also used by the `flutterIntercept.clear` command. */
   clear(): void {
+    this.check?.stop(); // before the traffic goes: it ends a request that still waits for its bad answer
+    this.deps.appErrors?.clear();
     this.deps.host.clear();
     this.pending.clear();
     this.removed.clear();
@@ -849,7 +936,7 @@ export class InterceptController {
     this.dropContracts([...this.contractResults.keys(), ...this.contractQueue.keys(), ...this.pendingContract.keys()].filter((id) => !this.hasExchange(id)));
     this.recomputePaused(this.deps.host.getExchanges());
     this.broadcast({ type: 'cleared' });
-    this.broadcast(this.snapshot());
+    this.broadcastSnapshot();
     this.pushTrafficIssues([]);
     this.scheduleAnalysis();
     this.previews?.clear();
@@ -1183,6 +1270,107 @@ export class InterceptController {
     await this.deps.openTextDiff(names.join(' ↔ '), { name: `${names[0]} (1).txt`, content: texts.left }, { name: `${names[1]} (2).txt`, content: texts.right });
   }
 
+  // ------------------------------------------------------------------ CONTRACTS §26 (v0.18.0)
+
+  /** @internal (handlers) §26.4: all of them, or the empty list that takes away what a panel still shows. */
+  sendAppErrors(sink: Sink): void {
+    if (this.deps.appErrors) this.send(sink, { type: 'appErrors', errors: this.deps.appErrors.errors() });
+  }
+
+  /** @internal (handlers) §26.4: a frame of an app error; `undefined` = the app's own line. */
+  async openErrorSource(id: string, frame: number | undefined): Promise<void> {
+    const err = this.deps.appErrors?.errors().find((e) => e.id === id);
+    if (!err) throw new Error('This app error is no longer kept (cleared, or too many came after it).');
+    const index = frame ?? err.appFrame;
+    if (index === undefined) throw new Error("None of the app's own files is in this error's stack trace. Pick a frame to open.");
+    if (index >= err.frames.length) fail('openErrorSource', err.frames.length ? `frame must be an index 0–${err.frames.length - 1}` : 'this error has no stack trace');
+    if (!this.deps.openStackFrame) throw new Error('Opening source is not available in this editor.');
+    await this.deps.openStackFrame(err.frames[index]);
+  }
+
+  /** @internal (handlers) §26.10: the whole bodies of what the panel shows. */
+  sendBodies(id: string, reply: Sink): void {
+    const ex = this.exchange(id);
+    this.send(reply, ex
+      ? { type: 'bodies', id, ...(ex.requestBody ? { request: ex.requestBody } : {}), ...(ex.responseBody ? { response: ex.responseBody } : {}) }
+      : { type: 'bodies', id, gone: true });
+  }
+
+  /** @internal (handlers) §26.10: `body:` of the filter; '' ends the search. */
+  searchBodies(seq: number, text: string, reply: Sink): void {
+    this.searches.start(reply, seq, text);
+  }
+
+  /** @internal (handlers) `ready`: the panel knows nothing of its last search. */
+  forgetSearch(sink: Sink): void {
+    this.searches.stop(sink);
+  }
+
+  /** @internal (handlers) `ready`: the opened files again. */
+  sendOpenedTraffic(sink: Sink): void {
+    this.opened.sendAll(sink);
+  }
+
+  /**
+   * §26.7: asks for a HAR file and shows it in every panel; undefined when the user cancelled. Also the command "Open HAR
+   * File…". Throws a readable Error.
+   */
+  async openTrafficFile(): Promise<OpenedFile | undefined> {
+    if (!this.deps.chooseTrafficFile) throw new Error('Opening a file is not available here.');
+    if (this.openingFile) throw new Error('A file is already being opened. Finish that dialog first.');
+    this.openingFile = true;
+    try {
+      const file = await this.deps.chooseTrafficFile();
+      if (!file) return undefined;
+      const name = path.basename(file);
+      const work = async () => {
+        const text = await readTrafficFile(file);
+        await new Promise((r) => setImmediate(r)); // a large file takes this thread for a moment: let the progress show first
+        return this.showOpened((id) => parseHar(text, name, id));
+      };
+      return await (this.deps.withProgress ? this.deps.withProgress(`Opening ${name}`, work) : work());
+    } finally {
+      this.openingFile = false;
+    }
+  }
+
+  /** @internal (handlers) §26.7: "Open" on a recording. */
+  async openRecordingFile(id: string): Promise<void> {
+    const rec = await this.recordingsOrThrow().recordings.load(id);
+    this.showOpened((fileId) => openRecording(rec, fileId));
+  }
+
+  /** @internal (handlers) */
+  closeTrafficFile(id: string): void {
+    this.forgetFile(id);
+    this.opened.close(id);
+  }
+
+  private showOpened(make: (id: string) => OpenedTraffic): OpenedFile {
+    const { opened, closed } = this.opened.open(make);
+    for (const id of closed) this.forgetFile(id);
+    this.searches.add(opened.exchanges);
+    const { exchanges: _exchanges, ...file } = opened;
+    return file;
+  }
+
+  private forgetFile(id: string): void {
+    this.searches.remove((x) => x.startsWith(`open-${id}-`));
+  }
+
+  /** @internal (handlers) §26.9 */
+  faultCheckOrThrow(): FaultCheck {
+    if (!this.check) throw new Error('The resilience check is not available here.');
+    return this.check;
+  }
+
+  /** @internal (handlers) `ready`: the running or last check, or none: a panel that was connected before may still show one. */
+  sendFaultRun(sink: Sink): void {
+    if (!this.check) return;
+    const run = this.check.run();
+    this.send(sink, { type: 'faultRun', ...(run ? { run } : {}) });
+  }
+
   private reportError(what: string, e: unknown): void {
     const message = e instanceof Error ? e.message : String(e);
     this.deps.log?.(`${what} failed: ${message}`);
@@ -1197,6 +1385,10 @@ export class InterceptController {
   }
 
   dispose(): void {
+    this.check?.dispose();
+    for (const s of this.appErrorSubs) s.dispose();
+    this.searches.stopAll();
+    this.opened.dispose();
     if (this.timer) clearTimeout(this.timer);
     this.timer = undefined;
     if (this.contractTimer) clearTimeout(this.contractTimer);
@@ -1271,7 +1463,7 @@ export class InterceptController {
   /** Queues a finished JSON exchange for checking (once per id). */
   /** @internal (handlers) */
   maybeCheck(e: Exchange): void {
-    if (!this.contractOn || !isCheckable(e)) return;
+    if (!this.contractOn || !isCheckable(e) || isCheckRuleId(e.matchedRuleId)) return; // §26.9: broken on purpose
     if (this.contractResults.has(e.id) || this.contractRunning.has(e.id)) return;
     this.contractQueue.set(e.id, e);
     if (!this.contractTimer) this.contractTimer = setTimeout(() => this.pumpContracts(), this.deps.contractDebounceMs ?? 150);
@@ -1372,7 +1564,7 @@ export class InterceptController {
     if (!json.ok) throw new Error(`Can't generate a model from this response: ${json.reason}.`);
     const template = (p: string) => codegen.routeTemplate(p);
     const route = routeOf(ex, template);
-    const samples = modelSamples(this.deps.host.getExchanges(), ex, template).flatMap((s) => {
+    const samples = modelSamples(this.besides(ex.id), ex, template).flatMap((s) => {
       const d = decodeSample(s.responseBody);
       return d.ok ? [d.value] : [];
     });
@@ -1394,7 +1586,7 @@ export class InterceptController {
     const template = (p: string) => codegen.routeTemplate(p);
     const route = routeOf(ex, template);
     // Fixtures are committed to the repo: always the REDACTED view (CONTRACTS §10.1).
-    const raw = fixtureSamples(this.deps.host.getExchanges(), ex, template);
+    const raw = fixtureSamples(this.besides(ex.id), ex, template);
     const root = this.deps.projectRoot?.();
     const pkg = this.deps.appPackageName?.();
     const style = root ? codegen.detectFixtureStyle(root) : 'mock_client';
@@ -1412,8 +1604,17 @@ export class InterceptController {
     await open(files);
   }
 
-  /** CONTRACTS §25.6: one exchange as `getExchanges` returns it; undefined when it is gone. */
+  /** The traffic an exchange is part of: live, or its own opened file (CONTRACTS §26.7: never both). */
+  private besides(id: string): Exchange[] {
+    return isOpenedId(id) ? [...this.opened.fileOf(id)] : this.deps.host.getExchanges();
+  }
+
+  /**
+   * CONTRACTS §25.6: one exchange as `getExchanges` returns it; undefined when it is gone. §26.7: an `open-…` id is only
+   * looked up in the opened files, any other only in live traffic.
+   */
   exchange(id: string): Exchange | undefined {
+    if (isOpenedId(id)) return this.opened.exchange(id);
     const h = this.deps.host;
     return h.getExchange ? h.getExchange(id) : h.getExchanges().find((e) => e.id === id);
   }
@@ -1426,7 +1627,7 @@ export class InterceptController {
   /** @internal (handlers) */
   exchangeOrThrow(id: string): Exchange {
     const ex = this.exchange(id);
-    if (!ex) throw new Error('That exchange is no longer available.');
+    if (!ex) throw new Error(isOpenedId(id) ? 'The file of this request is no longer open.' : 'That exchange is no longer available.');
     return ex;
   }
 
@@ -1470,6 +1671,8 @@ export class InterceptController {
     if (this.paused.size !== before) this.firePaused();
     this.pending.set(e.id, e);
     this.scheduleFlush(this.deps.throttleMs ?? 50);
+    this.check?.onExchange(e);
+    this.searches.add([e]);
     this.maybeCheck(e);
     // CONTRACTS §25.4: open HTTP requests count too (identical ones that overlap)
     if (FINAL_STATES.has(e.state) || (this.deps.analyzeTraffic && !e.kind)) this.scheduleAnalysis();
@@ -1488,6 +1691,8 @@ export class InterceptController {
       changed = this.paused.delete(id) || changed;
     }
     this.dropContracts(ids);
+    const gone = new Set(ids);
+    this.searches.remove((id) => gone.has(id));
     if (changed) this.firePaused();
     this.scheduleFlush(this.deps.throttleMs ?? 50);
     this.scheduleAnalysis();
@@ -1519,14 +1724,17 @@ export class InterceptController {
       let wait = Infinity;
       for (const exchange of batch) {
         if (isLiveStream(exchange)) {
-          // Open streams: at most one update per `every` ms; the latest state waits for its turn.
+          // Open streams: at most one update per `every` ms; the latest state waits for its turn. CONTRACTS §26.6: a message
+          // that is held or let go is shown at once; while one is held, an update repeats it, so large ones wait longer.
           const last = this.streamSentAt.get(exchange.id);
-          if (last !== undefined && now - last < every) {
+          const held = heldMessage(exchange);
+          const pause = streamPause(exchange, every);
+          if (last && last.held === held && now - last.at < pause) {
             this.pending.set(exchange.id, exchange);
-            wait = Math.min(wait, last + every - now);
+            wait = Math.min(wait, last.at + pause - now);
             continue;
           }
-          this.streamSentAt.set(exchange.id, now);
+          this.streamSentAt.set(exchange.id, { at: now, ...(held ? { held } : {}) });
         } else this.streamSentAt.delete(exchange.id); // finished: sent at once
         this.broadcast({ type: 'exchange', exchange: uiExchange(exchange) });
       }

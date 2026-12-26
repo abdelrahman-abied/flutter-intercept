@@ -39,6 +39,8 @@ export const READ_TOOLS = [
   'get_store',
   // CONTRACTS §23.5 (the diff only: agents never write the team's collection file)
   'update_collection_example',
+  // CONTRACTS §26.12
+  'list_app_errors',
 ] as const;
 
 export const WRITE_TOOLS = [
@@ -84,6 +86,13 @@ export type ToolName = ReadToolName | WriteToolName;
 
 export type AgentAccess = 'readWrite' | 'readOnly' | 'off';
 
+export const ALL_TOOLS: ToolName[] = [...READ_TOOLS, ...WRITE_TOOLS];
+/** The Copilot tools are `flutter_intercept_<tool>`. */
+export const LM_TOOL_PREFIX = 'flutter_intercept_';
+/** How long after a launch_app/hot_restart wait_for_request still defaults to its start time. */
+export const TRIGGER_WINDOW_MS = 120_000;
+export const MAX_DIFF_ENTRIES = 200;
+
 /** Every tool takes a plain JSON object and returns a plain JSON-serialisable object. */
 export type ToolResult = Record<string, unknown>;
 
@@ -98,6 +107,9 @@ export class AgentToolError extends Error {
   }
 }
 
+/** By name: dist/mcp.js has its own copy of the class (CONTRACTS §26.11), so `instanceof` fails across the two bundles. */
+export const isAgentToolError = (e: unknown): e is AgentToolError => e instanceof Error && e.name === 'AgentToolError' && typeof (e as { code?: unknown }).code === 'string';
+
 export interface AgentTools {
   readonly access: AgentAccess;
   /** Runs one tool by name with already-validated input. Rejects with AgentToolError. */
@@ -110,7 +122,7 @@ export interface AgentTools {
 export interface AppLauncher {
   launch(opts: { deviceId?: string; program?: string; flutterMode?: 'debug' | 'profile' }): Promise<{ sessionId: string }>;
   stop(sessionId?: string): Promise<{ stopped: number }>;
-  hotRestart(sessionId?: string): Promise<{ restarted: number }>;
+  hotRestart(sessionId?: string): Promise<{ restarted: number; errors?: string[] }>;
   sessions(): { id: string; deviceId?: string; program: string; mode: string; lan?: boolean }[];
 }
 

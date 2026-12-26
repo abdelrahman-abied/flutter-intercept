@@ -43,7 +43,8 @@ export function ruleLabel(rule: { id?: unknown; name?: unknown }): string {
 export function matchLabel(rule: Rule): string {
   const m = rule.match.method && rule.match.method !== '*' ? rule.match.method.toUpperCase() : 'any method';
   const op = rule.match.graphqlOperation ? ` (GraphQL ${cleanText(rule.match.graphqlOperation, 60)})` : '';
-  return `${cleanText(m, 20)} ${cleanText(rule.match.url, 200)}${op}`;
+  const text = rule.match.message ? ` (messages with ${q(rule.match.message, 60)})` : ''; // CONTRACTS §26.6
+  return `${cleanText(m, 20)} ${cleanText(rule.match.url, 200)}${op}${text}`;
 }
 
 // ------------------------------------------------------------------ approval gate

@@ -36,6 +36,8 @@ class InterceptSettingsState {
     var contractCheck: Boolean = true
     /** CONTRACTS §23.3: compare real server JSON answers with linked collections' examples. */
     var collectionDrift: Boolean = true
+    /** CONTRACTS §26.2: uncaught errors of the app, linked to the requests that may have caused them. */
+    var appErrors: Boolean = true
     var rewriteLocalhost: Boolean = true
     var upstreamProxy: String = ""
     var upstreamProxyIgnoreCertErrors: Boolean = false
@@ -90,6 +92,7 @@ class InterceptSettingsState {
             "notifications" to oneOf(notifications, NOTIFICATIONS, "errors"),
             "contractCheck" to contractCheck,
             "collectionDrift" to collectionDrift,
+            "appErrors" to appErrors,
             "rewriteLocalhost" to rewriteLocalhost,
         )
         upstreamProxy.trim().takeIf { it.isNotEmpty() }?.let { out["upstreamProxy"] = it }

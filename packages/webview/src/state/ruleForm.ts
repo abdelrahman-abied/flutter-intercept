@@ -2,6 +2,7 @@
 import type { FaultKind, MutateOp } from '@flutter-intercept/proxy/types';
 import { corsActionError } from '../coverage';
 import { isBase64, metadataValueProblem, MAX_MUTATE_OPS, reservedGrpcMetadataProblem } from '@flutter-intercept/proxy/grpc-meta';
+import { MAX_MATCH_MESSAGE_CHARS } from '@flutter-intercept/proxy/rules';
 import { looksLikeGrpcUrl } from '../grpc';
 import { checkPath } from '../jsonpath';
 import type { Rule, RuleAction } from '../protocol';
@@ -13,6 +14,7 @@ import { scriptCodeError, scriptFileError, scriptMatchError } from '../scripts';
 import { type JsonCheck, describeMatcherUrl, headerValue, isJsonContentType, newId, validateJson } from '../util';
 import type { HeaderRow } from './core';
 import { headersToRows, rowsToFlatRecord, rowsToRecord } from './drafts';
+import { isWsPattern } from '../ws';
 import { type ThrottleFields, checkThrottle, isInt, throttleFieldsOf } from './profile';
 
 /**
@@ -68,6 +70,8 @@ export interface RuleForm extends ActionFields {
   kind: RuleAction['kind'];
   /** CONTRACTS §11: '' = any operation. */
   graphqlOperation: string;
+  /** CONTRACTS §26.6 `match.message`: only for a breakpoint on ws:// / wss:// (`pausesMessages`). '' = every message. */
+  message: string;
   times: string;                // '' = unlimited; 1–1000
   expiresIn: string;            // '' = never
   expiresUnit: ExpiryUnit;
@@ -188,6 +192,7 @@ export function ruleToForm(rule?: Rule, now = Date.now()): RuleForm {
     url: rule?.match.url ?? '',
     kind: rule?.action.kind ?? 'mock',
     graphqlOperation: rule?.match.graphqlOperation ?? '',
+    message: typeof rule?.match.message === 'string' ? rule.match.message : '',
     times: rule?.times !== undefined ? String(rule.times) : '',
     expiresIn: '',
     expiresUnit: 'm',
@@ -211,7 +216,7 @@ export function ruleToForm(rule?: Rule, now = Date.now()): RuleForm {
 
 export type RuleFormField =
   | 'url' | 'method' | 'mockStatus' | 'mockDelayMs' | 'blockStatus' | 'mockHeaders'
-  | 'latencyMs' | 'kbps' | 'uploadKbps' | 'dropPct' | 'throttle' | 'times' | 'expiresIn' | 'mutate' | 'graphqlOperation' | 'cors'
+  | 'latencyMs' | 'kbps' | 'uploadKbps' | 'dropPct' | 'throttle' | 'times' | 'expiresIn' | 'mutate' | 'graphqlOperation' | 'message' | 'cors'
   | 'mockBodyFile' | 'mapTo' | 'rewrite' | 'sequence' | 'count' | 'scriptCode' | 'scriptFile'
   | 'grpcCode' | 'grpcMessages' | 'grpcDelayMs' | 'grpcGapMs' | 'grpcHeaders' | 'grpcTrailers';
 
@@ -327,6 +332,9 @@ export function firstActionError(v: ActionValidation): string | undefined {
   return first;
 }
 
+/** The rule holds WebSocket messages: the only one a message text narrows down (CONTRACTS §26.6). */
+export const pausesMessages = (f: Pick<RuleForm, 'kind' | 'url'>): boolean => f.kind === 'breakpoint' && isWsPattern(f.url);
+
 export function validateRuleForm(f: RuleForm): RuleFormValidation {
   let urlHint = 'Glob on the full URL — * matches any characters, e.g. https://api.example.com/users/*';
   const url = f.url.trim();
@@ -338,7 +346,7 @@ export function validateRuleForm(f: RuleForm): RuleFormValidation {
     else if (p.kind === 'regex') {
       if (p.error) head.url = `Invalid regular expression: ${p.error}`;
       else urlHint = `Regular expression /${p.source}/${p.flags} tested against the full URL (g/y flags ignored)`;
-    } else if (!url.includes('*') && !/^https?:\/\//i.test(url)) {
+    } else if (!url.includes('*') && !/^(https?|wss?):\/\//i.test(url)) {
       urlHint = 'Glob without * must equal the full URL (scheme included). Add * to match a prefix or part.';
     } else {
       urlHint = 'Case-sensitive glob on the full URL — * matches any characters, including /.';
@@ -351,6 +359,8 @@ export function validateRuleForm(f: RuleForm): RuleFormValidation {
   if (f.method.trim() && !/^[A-Za-z]+$/.test(f.method.trim())) head.method = 'Letters only, e.g. GET';
   const op = f.graphqlOperation.trim();
   if (op && !/^[_A-Za-z][_0-9A-Za-z]*$/.test(op)) head.graphqlOperation = 'A GraphQL operation name: letters, digits and _, e.g. getUser';
+
+  if (pausesMessages(f) && f.message.length > MAX_MATCH_MESSAGE_CHARS) head.message = `At most ${MAX_MATCH_MESSAGE_CHARS} characters.`;
 
   // CONTRACTS §18.1: a rewrite on a gRPC URL can't touch the reserved metadata in its headers either.
   const grpcUrl = looksLikeGrpcUrl(url);
@@ -494,6 +504,7 @@ export function formToRule(f: RuleForm, now = Date.now()): Rule {
   if (f.name.trim()) rule.name = f.name.trim();
   if (f.method.trim()) rule.match.method = f.method.trim().toUpperCase();
   if (f.graphqlOperation.trim()) rule.match.graphqlOperation = f.graphqlOperation.trim();
+  if (f.message && pausesMessages(f)) rule.match.message = f.message; // as typed: spaces count
   if (f.times.trim()) rule.times = Number(f.times.trim());
   if (f.keepExpiresAt !== undefined) rule.expiresAt = f.keepExpiresAt;
   else if (f.expiresIn.trim()) rule.expiresAt = now + Math.round(Number(f.expiresIn.trim()) * EXPIRY_UNIT_MS[f.expiresUnit]);

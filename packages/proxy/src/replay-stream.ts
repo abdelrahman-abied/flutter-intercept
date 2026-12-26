@@ -67,6 +67,8 @@ export function wsScript(frames: readonly Frame[] | undefined): WsScript {
   let anchor: number | undefined;
   for (const f of frames ?? []) {
     if (!f || typeof f !== 'object') continue;
+    // CONTRACTS §26.6: what the app never sent (sent from the panel) starts no turn, what it never got isn't played.
+    if ((f.dir === 'send' && f.injected) || (f.dir === 'receive' && f.dropped)) continue;
     if (isClientMessage(f)) {
       current = [];
       script.replies.push(current);

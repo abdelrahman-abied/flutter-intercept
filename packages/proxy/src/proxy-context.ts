@@ -37,6 +37,8 @@ export interface ProxyContext {
   certRefusal(url: string, headers: HeaderBag): string | undefined;
   connectHook: boolean;
   readonly connRequest: WeakMap<object, string>;
+  /** A rule was used once more (`times`, 'rule-hit' / 'rule-spent'). */
+  countHit(rule: Rule): void;
   readonly edits: HttpEdits;
   /** CONTRACTS §22.1: stateful mocks (the `handler` action). */
   readonly handlerFlow: HandlerFlow;
@@ -56,6 +58,11 @@ export interface ProxyContext {
   readonly hooks: GrpcHooks;
   readonly hopNonce: string;
   readonly host: string;
+  /**
+   * A mock's `delayMs` (counted in the timings): 'over' = answer now, 'abort' = abort(id), 'gone' = the exchange ended
+   * meanwhile. Its timer ends with it.
+   */
+  delay(ex: Exchange, ms: number): Promise<'over' | 'abort' | 'gone'>;
   readonly lanGate: LanGate | undefined;
   /** CONTRACTS §20.1: learned passthrough hosts. */
   readonly learn: LearnFlow;
@@ -73,6 +80,8 @@ export interface ProxyContext {
   readonly reqMeta: WeakMap<object, ReqMeta>;
   /** CONTRACTS §20.1: an enabled, unspent rule whose URL pattern names this host (patternNamesHost). */
   ruleNamingHost(host: string, port: number): Rule | undefined;
+  /** `times` used up or expired. */
+  ruleSpent(rule: Rule): boolean;
   readonly scripts: ScriptRunner;
   readonly sends: Map<string, SendMeta>;
   readonly server: mockttp.Mockttp | undefined;
@@ -80,6 +89,10 @@ export interface ProxyContext {
   targetsSelf(hostIn: string, port: number): boolean;
   readonly traceJoin: TraceJoin;
   readonly upstreamSpec: UpstreamProxySpec | undefined;
+  /** Mocks waiting out their `delayMs`, by exchange id. */
+  readonly waits: Map<string, (how: 'abort' | 'gone') => void>;
   readonly webSession: boolean;
+  /** CONTRACTS §26.6: the breakpoint rules that pause this WebSocket's messages, in order. */
+  wsBreakpoints(method: string, url: string): Rule[];
 }
 

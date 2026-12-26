@@ -104,6 +104,11 @@ class ImportCollectionAction : InterceptAction() {
     override fun actionPerformed(e: AnActionEvent) = runCommand(e.project, "importCollection")
 }
 
+/** CONTRACTS §26.7: shows a HAR file in the panel, next to live traffic. The sidecar asks for the file and shows the tool window. */
+class OpenHarFileAction : InterceptAction() {
+    override fun actionPerformed(e: AnActionEvent) = runCommand(e.project, "openTrafficFile")
+}
+
 class RestartSidecarAction : InterceptAction() {
     override fun actionPerformed(e: AnActionEvent) = SidecarProcess.getInstance().restart()
 }

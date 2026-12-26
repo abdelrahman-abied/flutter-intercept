@@ -66,6 +66,30 @@ describe('prepareLaunch', () => {
     expect(r.timing).toEqual([]);
   });
 
+  it('an entry that cannot be written: launched unmodified, and the user reads why', async () => {
+    fs.writeFileSync(path.join(app, '.dart_tool'), ''); // a file where the folder goes
+    const failed: string[] = [];
+    const r = await run({}, { failed: (m) => failed.push(m) });
+    expect(r.result.kind).toBe('skip');
+    expect(failed).toHaveLength(1);
+    expect(failed[0]).toMatch(/^Flutter Intercept: this launch runs without interception: .+\.$/);
+  });
+
+  it('a link planted where the entry folder goes: nothing is written behind it', async () => {
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'fi-sidecar-outside-'));
+    try {
+      fs.symlinkSync(outside, path.join(app, '.dart_tool'));
+      const failed: string[] = [];
+      const r = await run({}, { failed: (m) => failed.push(m) });
+      expect(r.result.kind).toBe('skip');
+      expect(failed).toHaveLength(1);
+      expect(fs.readdirSync(outside)).toEqual([]);
+    } finally {
+      fs.rmSync(path.join(app, '.dart_tool'), { force: true });
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
   it('gRPC hook: off with a reason when the project has no gRPC package, on when it has one or it is not known', async () => {
     const unknown = await run({});
     expect([unknown.args.includes(GRPC_OFF), unknown.grpc.length]).toEqual([false, 0]);

@@ -37,8 +37,11 @@ import {
   handlerProblem,
   isInvalidMatcher,
   mapRemoteUrl,
+  matcherMessageProblem,
+  pausesWebSocketMessages,
   pickSequenceStep,
   WEBSOCKET_ACTIONS,
+  wsEditProblem,
   type CompiledRule,
 } from './rules';
 import { ReplayStore, requestBodyHash, type BodyKey } from './replay';
@@ -64,6 +67,7 @@ import { GrpcSessionPool } from './grpc-upstream';
 import { grpcWebContentType, grpcWebVariant } from './grpc-web';
 import { grpcSelfCheck, type GrpcSupport } from './silent';
 import { graphqlOperationNames } from './graphql';
+import { isBrowserInternal } from './browser';
 import { allowedOrigin, CORS_RESPONSE_HEADERS, corsResponseHeaders, isCorsRequest, preflightMethod } from './cors';
 import { DEFAULT_MAX_FRAMES } from './frames';
 import { installWsLimit } from './ws-limit';
@@ -74,6 +78,7 @@ import { refreshRoutes } from './routes';
 import { captured, getTap, installTaps, isComplete, RESPONSE_PAUSE_LIMIT_BYTES } from './taps';
 import {
   checkLanRequest,
+  fromLanDevice,
   LanGate,
   lanGateOf,
   lanIPv4Addresses,
@@ -102,6 +107,8 @@ import type {
   ClientCertificate,
   Exchange,
   GrpcEdit,
+  WsEdit,
+  WsOutgoing,
   GrpcProxyCodec,
   RequestHandler,
   InterceptProxyOptions,
@@ -128,6 +135,7 @@ import { ReplayFlow } from './replay-flow';
 import { HttpEdits } from './http-edits';
 import { HttpTaps } from './http-taps';
 import { HandlerFlow } from './handler-flow';
+import { CheckRule, neverCached } from './check-rule';
 import type {
   Applied,
   ScriptAction,
@@ -196,6 +204,8 @@ export interface ProxyTestInternals {
   readonly grpcWebCalls: Map<string, unknown>;
   readonly grpcHeld: number;
   readonly paused: Map<string, unknown>;
+  /** CONTRACTS §26.6: bytes of WebSocket messages held at breakpoints. */
+  readonly wsHeld: number;
   readonly lanGate: LanGate | undefined;
   readonly rawServer: net.Server | undefined;
   /** CONTRACTS §19.3 / §20.1: learn a gRPC pin (`host:port` → until), as onTlsError does. */
@@ -242,6 +252,8 @@ export class InterceptProxy extends EventEmitter {
   private readonly sends = new Map<string, SendMeta>();
   private readonly sendClients = new Set<http.ClientRequest>();
   private sendAgent?: http.Agent;
+  /** CONTRACTS §26.9: the resilience check's rule, apart from the user's (setCheckRule). */
+  private check?: CheckRule;
   /** Rule spending (CONTRACTS §9.2): hits by rule id (rules with `times`), ids whose 'rule-spent' fired. */
   private readonly hits = new Map<string, number>();
   private readonly spentFired = new Set<string>();
@@ -249,6 +261,8 @@ export class InterceptProxy extends EventEmitter {
   private profile: NetworkProfile = NO_PROFILE;
   /** Faulted requests held unanswered ('timeout'): settle = the app left (true) or the hold ran out (false). */
   private readonly holds = new Map<string, (appLeft: boolean) => void>();
+  /** Mocks waiting out their `delayMs` (delay()). */
+  private readonly waits = new Map<string, (how: 'abort' | 'gone') => void>();
   /** A Flutter Web session is running: tag the browser's own requests (CONTRACTS §11.3). */
   private webSession = false;
   /** Sequence position per rule id, with the rule content it belongs to (CONTRACTS §12.3). */
@@ -368,6 +382,8 @@ export class InterceptProxy extends EventEmitter {
       get connRequest() {
         return self.connRequest;
       },
+      countHit: (...a) => self.countHit(...a),
+      delay: (...a) => self.delay(...a),
       get edits() {
         return self.edits;
       },
@@ -442,6 +458,7 @@ export class InterceptProxy extends EventEmitter {
       },
       replayFlow: (...a) => self.replayFlow(...a),
       ruleNamingHost: (...a) => self.ruleNamingHost(...a),
+      ruleSpent: (rule) => !!self.spentReason(rule, Date.now()),
       get replayStore() {
         return self.replayStore;
       },
@@ -467,9 +484,13 @@ export class InterceptProxy extends EventEmitter {
       get upstreamSpec() {
         return self.upstreamSpec;
       },
+      get waits() {
+        return self.waits;
+      },
       get webSession() {
         return self.webSession;
       },
+      wsBreakpoints: (...a) => self.wsBreakpoints(...a),
     };
   }
 
@@ -493,6 +514,9 @@ export class InterceptProxy extends EventEmitter {
       },
       get paused() {
         return self.paused as Map<string, unknown>;
+      },
+      get wsHeld() {
+        return self.ws.held.bytes;
       },
       get lanGate() {
         return self.lanGate;
@@ -786,6 +810,7 @@ export class InterceptProxy extends EventEmitter {
   }
 
   async stop(): Promise<void> {
+    this.check = undefined; // CONTRACTS §26.9: never into the next start
     const server = this.server;
     if (!server) return;
     await this.closeLan();
@@ -949,7 +974,7 @@ export class InterceptProxy extends EventEmitter {
     // `used` is the host's display copy of our count: ignored, hit counts stay ours (keyed by id).
     this.compiled = compileRules(
       rules.map(({ used: _used, ...r }) => {
-        const problem = problemOf(r.action);
+        const problem = problemOf(r.action) ?? matcherMessageProblem(r); // §26.6: never pauses more than was asked for
         if (problem) refused.push({ id: r.id, problem });
         return { ...r, ...(problem ? { enabled: false } : {}), match: { ...r.match }, action: { ...r.action } } as Rule;
       }),
@@ -975,6 +1000,24 @@ export class InterceptProxy extends EventEmitter {
         .filter(({ rule }) => rule.enabled && rule.action?.kind === 'script')
         .map(({ rule }) => ({ ruleId: rule.id, code: (rule.action as ScriptAction).code })),
     );
+    this.ws.rulesChanged(); // CONTRACTS §26.6: open connections too
+  }
+
+  /**
+   * CONTRACTS §26.9: the resilience check's rule (undefined = none): one mock, mutate or fault (not truncate) rule that is
+   * matched before all others, also before a replay, for the app's own HTTP(S) requests only: not for `send()`, CORS
+   * preflights, the browser's own requests, or LAN clients other than the device in use (`lanPeer`). It is in no list of
+   * rules and emits neither 'rule-hit' nor 'rule-spent'; its `times` count from this call on. `Exchange.matchedRuleId` names
+   * it. A `mutate` rule gives way, unused, to an enabled rule of the user (except throttle) that matches the request: that
+   * one may keep it away from the real server. What the check's rule answers leaves with `cache-control: no-store`. A request
+   * it is already answering goes on when it is replaced or removed. stop() drops it. Throws a readable error for a rule that
+   * can't be one, or when the proxy isn't running; no check rule is in place then.
+   */
+  setCheckRule(rule: Rule | undefined): void {
+    this.check = undefined;
+    if (rule === undefined || rule === null) return;
+    if (!this.server) throw new Error('Flutter Intercept: the proxy is not running');
+    this.check = new CheckRule(rule);
   }
 
   /** CONTRACTS §16.2: rules setRules refused (a grpcMock with headers the proxy owns, or invalid values); never matched. */
@@ -1466,9 +1509,10 @@ export class InterceptProxy extends EventEmitter {
    * Resume a paused exchange, optionally with an edit (RequestEdit for paused-request,
    * ResponseEdit for paused-response). No-op if the id is not paused (already resumed, timed out,
    * or the client went away). Throws on an invalid edit (bad URL / status, or a body edit of a body
-   * that is too large to have been shown in full), leaving it paused.
+   * that is too large to have been shown in full), leaving it paused. A held WebSocket message takes a WsEdit
+   * (CONTRACTS §26.6); later messages of its direction follow, up to the next one a breakpoint matches.
    */
-  resume(id: string, edit?: RequestEdit | ResponseEdit | GrpcEdit): void {
+  resume(id: string, edit?: RequestEdit | ResponseEdit | GrpcEdit | WsEdit): void {
     const p = this.paused.get(id);
     if (!p) return;
     const ex = this.book.live.get(id)?.ex;
@@ -1481,13 +1525,33 @@ export class InterceptProxy extends EventEmitter {
       if (msg !== undefined && Buffer.from(msg, 'base64').length > (grpcHookTesting.hookCap ?? GRPC_HOOK_CAP_BYTES)) {
         throw new Error('The replacement message is over 4 MB.');
       }
+    } else if (ex?.kind === 'websocket') {
+      const why = wsEditProblem(edit); // CONTRACTS §26.6
+      if (why) throw new Error(why);
+      // Decided about a message that went on meanwhile (timeout, a second click): the one held now wasn't meant.
+      const at = (edit as WsEdit | undefined)?.at;
+      if (at && (at.dir !== ex.wsPause?.dir || at.index !== ex.wsPause.index)) return;
     } else if (edit) validateEdit(p.phase, edit as RequestEdit | ResponseEdit, ex);
     p.settle({ kind: 'resume', edit: edit as RequestEdit | ResponseEdit });
   }
 
-  /** Abort a paused exchange: the client's connection is reset, state 'aborted'. No-op if not paused. */
+  /**
+   * CONTRACTS §26.6: send one message (≤ 1 MB) on an open WebSocket, passed through or replayed, as if the app or the
+   * server had. It goes out at once (also past messages held at a breakpoint; a throttle still paces it) and is recorded
+   * with `injected`. On a replayed connection a message to the server gets the recording's next reply. Throws a readable
+   * error when the message is invalid or the connection isn't open or isn't ours.
+   */
+  sendWsMessage(id: string, message: WsOutgoing): void {
+    this.ws.sendMessage(id, message);
+  }
+
+  /**
+   * Abort a paused exchange, or one whose mock still waits out its `delayMs` (CONTRACTS §26.9): the client's connection is
+   * reset, state 'aborted'. Otherwise a no-op.
+   */
   abort(id: string): void {
     this.paused.get(id)?.settle({ kind: 'abort' });
+    this.waits.get(id)?.('abort');
   }
 
   override on(event: 'exchange', listener: (e: Exchange) => void): this;
@@ -1555,11 +1619,11 @@ export class InterceptProxy extends EventEmitter {
       // Content-encoded bodies are ignored: the entry never compresses, and it would be a bomb vector.
       if (req.method === 'POST' && path === TRACE_PATH && !getHeader(req.headers, 'content-encoding') && buf.length <= TRACE_BODY_MAX) {
         for (const t of parseTraceBody(buf)) {
-          const { info, exchangeIds } = this.traceJoin.trace(t.id, t.stack, this.appPackages);
+          const { info, exchangeIds } = this.traceJoin.trace(t.id, t, this.appPackages);
           for (const id of exchangeIds) {
             const ex = this.book.store.get(id);
             if (info && ex && !ex.source) {
-              ex.source = info;
+              Object.assign(ex, info); // source, and screen / run when the entry sent them (CONTRACTS §26.5)
               this.book.emitChange(ex);
             }
           }
@@ -1596,9 +1660,14 @@ export class InterceptProxy extends EventEmitter {
     const now = Date.now();
     let note: string | undefined;
     let names: string[] | undefined;
+    let pausing: Rule | undefined;
     // CONTRACTS §24.5: only the rules that could match (by method × origin), in order; the method upper-cased once.
     const M = method.toUpperCase();
     const order = ruleCandidates(this.compiled, M, url);
+    // CONTRACTS §26.9: the check's rule is before all others.
+    const own = o.check?.match(method, url, o, () => this.userRuleMatches(method, url, o, order, now));
+    if (own && !own.deferred) return own;
+    if (own) return { deferred: true, needsResponseHook: needsResponseHook(o.check!.rule.action) || this.responseHookFrom(order, 0, M, url, now) };
     const n = order ? order.length : this.compiled.length;
     for (let k = 0; k < n; k++) {
       const c = this.compiled[order ? order[k] : k];
@@ -1640,7 +1709,16 @@ export class InterceptProxy extends EventEmitter {
       }
       if (o.ws) {
         const a = rule.action;
-        if (!WEBSOCKET_ACTIONS.has(a.kind) || (a.kind === 'fault' && a.fault === 'truncate')) {
+        // CONTRACTS §26.6: a ws:// breakpoint pauses messages (wsBreakpoints; counted per message, not here). The first
+        // match still wins, but a throttle rule below it applies too: it paces what the breakpoint lets go.
+        if (pausesWebSocketMessages(rule)) {
+          pausing ??= rule;
+          continue;
+        }
+        const applies = WEBSOCKET_ACTIONS.has(a.kind) && !(a.kind === 'fault' && a.fault === 'truncate');
+        if (pausing && applies && a.kind !== 'throttle') break;
+        if (!applies) {
+          if (pausing) continue;
           const what = a.kind === 'fault' ? 'The truncate fault' : `${capitalize(a.kind)} rule`;
           note ??= `${what}${rule.name ? ` "${rule.name}"` : ''} does not apply to WebSocket connections; passed through.`;
           continue;
@@ -1664,21 +1742,70 @@ export class InterceptProxy extends EventEmitter {
       } else {
         action = rule.action;
       }
-      if (o.count && (rule.times !== undefined || step !== undefined)) {
-        let used = this.seq.get(rule.id)?.n ?? 0;
-        if (rule.times !== undefined) {
-          used = (this.hits.get(rule.id) ?? 0) + 1;
-          this.hits.set(rule.id, used);
-          if (used >= rule.times) this.markSpent(rule.id, 'times');
-        }
-        const id = rule.id;
-        // host shows "N of M left" (Rule.used); sequences also report the step (0-based, -1 = after the steps).
-        if (step === undefined) process.nextTick(() => this.emit('rule-hit', id, used));
-        else process.nextTick(() => this.emit('rule-hit', id, used, step));
-      }
-      return { rule, action, step, note };
+      if (o.count) this.countHit(rule, step);
+      return { rule: pausing ?? rule, action, step, note };
     }
-    return { note };
+    return pausing ? { rule: pausing, action: pausing.action as Applied, note } : { note };
+  }
+
+  /**
+   * CONTRACTS §26.9: does an enabled, unspent rule of the user other than throttle match this HTTP request? 'body': only one
+   * for a GraphQL operation might, which the body will tell. `order`: matchRule's candidates.
+   */
+  private userRuleMatches(method: string, url: string, o: MatchOptions, order: readonly number[] | undefined, now: number): boolean | 'body' {
+    const M = method.toUpperCase();
+    const n = order ? order.length : this.compiled.length;
+    let names: string[] | undefined;
+    let maybe = false;
+    for (let k = 0; k < n; k++) {
+      const c = this.compiled[order ? order[k] : k];
+      const kind = c.rule.action?.kind;
+      if (kind === 'throttle' || kind === 'grpcMock' || !c.rule.enabled || this.spentReason(c.rule, now) || !baseMatches(c, M, url)) continue;
+      if (c.graphqlOperation === undefined) return true;
+      if (!o.body && o.headers && hasRequestBody(o.headers)) {
+        maybe ||= !bodyLimitReason(o.headers); // else the rule is skipped, as without the check
+        continue;
+      }
+      names ??= graphqlOperationNames(method, url, o.body?.());
+      if (names.includes(c.graphqlOperation)) return true;
+    }
+    return maybe && 'body';
+  }
+
+  /** A rule was used: `times`, and the 'rule-hit' / 'rule-spent' events. */
+  private countHit(rule: Rule, step?: number): void {
+    if (rule.times === undefined && step === undefined) return;
+    let used = this.seq.get(rule.id)?.n ?? 0;
+    if (rule.times !== undefined) {
+      used = (this.hits.get(rule.id) ?? 0) + 1;
+      this.hits.set(rule.id, used);
+      if (used >= rule.times) this.markSpent(rule.id, 'times');
+    }
+    const id = rule.id;
+    // host shows "N of M left" (Rule.used); sequences also report the step (0-based, -1 = after the steps).
+    if (step === undefined) process.nextTick(() => this.emit('rule-hit', id, used));
+    else process.nextTick(() => this.emit('rule-hit', id, used, step));
+  }
+
+  /**
+   * CONTRACTS §26.6: the enabled, unspent ws:// / wss:// breakpoints that match this connection, in order, down to a
+   * block, fault or mapRemote rule (the first match wins; a throttle rule combines with them).
+   */
+  private wsBreakpoints(method: string, url: string): Rule[] {
+    const out: Rule[] = [];
+    const now = Date.now();
+    const M = method.toUpperCase();
+    const order = ruleCandidates(this.compiled, M, url);
+    const n = order ? order.length : this.compiled.length;
+    for (let k = 0; k < n; k++) {
+      const c = this.compiled[order ? order[k] : k];
+      const { rule } = c;
+      if (!rule.enabled || c.graphqlOperation !== undefined || this.spentReason(rule, now) || !baseMatches(c, M, url)) continue;
+      const a = rule.action;
+      if (pausesWebSocketMessages(rule)) out.push(rule);
+      else if (WEBSOCKET_ACTIONS.has(a.kind) && a.kind !== 'throttle' && !(a.kind === 'fault' && a.fault === 'truncate')) break;
+    }
+    return out;
   }
 
   /** CONTRACTS §20.1: the first enabled, unspent rule whose URL pattern names `host` (patternNamesHost). */
@@ -1753,7 +1880,31 @@ export class InterceptProxy extends EventEmitter {
     });
   }
 
+  /** See ProxyContext.delay. The end of the exchange (ExchangeStore.finish) ends the wait. */
+  private delay(ex: Exchange, ms: number): Promise<'over' | 'abort' | 'gone'> {
+    if (this.book.live.get(ex.id)?.ex !== ex) return Promise.resolve('gone');
+    const from = performance.now();
+    return new Promise((resolve) => {
+      const settle = (how: 'over' | 'abort' | 'gone') => {
+        clearTimeout(timer);
+        this.waits.delete(ex.id);
+        this.book.addPhase(ex, 'delayMs', performance.now() - from);
+        resolve(how);
+      };
+      const timer = setTimeout(() => settle('over'), ms);
+      this.waits.set(ex.id, settle);
+    });
+  }
+
   // ---------------------------------------------------------------- routing
+
+  /** CONTRACTS §26.9: made by the app itself, as far as the proxy can tell (same tests as the exchange's tags). */
+  private fromApp(req: OngoingRequest, headers: HeaderBag, meta: ReqMeta | undefined): boolean {
+    if (meta?.sendNonce) return false; // send(): the editor or an agent
+    const device = fromLanDevice(requestInternals(req).socket, this.lanGate);
+    if (device !== undefined) return device;
+    return !(this.webSession && !meta?.traceId && isBrowserInternal(req.url, headers));
+  }
 
   /** Called (synchronously) by the route matchers of every rule; decided once per request. */
   private decide(req: OngoingRequest): Flow {
@@ -1786,13 +1937,15 @@ export class InterceptProxy extends EventEmitter {
       }
     }
     if (!flow) {
-      const m = this.matchRule(req.method, req.url, { count: true, headers, ...(web ? { grpcWeb: true } : {}) });
-      if (m.deferred) flow = { route: m.needsResponseHook ? 'h2' : 'h1', deferred: true, ...(m.note ? { note: m.note } : {}) };
+      const check = this.check && !asked && !web && this.fromApp(req, headers, meta) ? this.check : undefined;
+      const m = this.matchRule(req.method, req.url, { count: true, headers, ...(web ? { grpcWeb: true } : {}), ...(check ? { check } : {}) });
+      if (m.deferred) flow = { route: m.needsResponseHook ? 'h2' : 'h1', deferred: true, ...(m.note ? { note: m.note } : {}), ...(check ? { mayCheck: check } : {}) };
       else if (!m.rule && this.replayStore) {
         // CONTRACTS §12.4: rules first, then the recording.
         const body: BodyKey = !hasRequestBody(headers) ? {} : bodyLimitReason(headers) ? 'unreadable' : 'unknown';
         flow = this.replayFlow(req.method, req.url, headers, body, m.note);
       } else flow = this.flowFor(req.url, headers, m.rule, m.action, m.note, m.step);
+      if (m.check) flow.check = true;
     }
     // Map Remote / request-header rewrites change the request itself, before the LAN deny rule (next matcher) and
     // the passthrough read it: the SSRF guard then checks the MAPPED target.
@@ -2006,12 +2159,14 @@ export class InterceptProxy extends EventEmitter {
     if (flow.deferred) {
       // CONTRACTS §11.2: choose the rule now that the operation name can be read.
       const text = body && body.encoding === 'utf8' && !body.truncated ? body.text : undefined;
-      const m = this.matchRule(req.method, req.url, { count: true, body: () => text, ...(flow.grpcWeb ? { grpcWeb: true } : {}) });
+      const check = flow.mayCheck === this.check ? this.check : undefined; // CONTRACTS §26.9: not when removed meanwhile
+      const m = this.matchRule(req.method, req.url, { count: true, body: () => text, ...(flow.grpcWeb ? { grpcWeb: true } : {}), ...(check ? { check } : {}) });
       const note = m.note ?? flow.note;
       resolved =
         !m.rule && this.replayStore
           ? this.replayFlow(req.method, req.url, req.headers as HeaderBag, bodyKey(), note)
           : this.flowFor(req.url, req.headers as HeaderBag, m.rule, m.action, note, m.step);
+      if (m.check) resolved.check = true;
     } else if (flow.replay === 'deferred') {
       // CONTRACTS §12.4: the recording has responses for this URL that depend on the request body.
       resolved = this.replayFlow(req.method, req.url, req.headers as HeaderBag, bodyKey(), flow.note);
@@ -2031,6 +2186,7 @@ export class InterceptProxy extends EventEmitter {
         originalUrl: resolved.originalUrl,
         rewrite: resolved.rewrite,
         replay: resolved.replay === 'deferred' ? undefined : resolved.replay,
+        check: resolved.check,
         localError: resolved.localError,
       });
       if (tap) this.taps.applyShaping(tap, flow);
@@ -2069,14 +2225,13 @@ export class InterceptProxy extends EventEmitter {
 
     if (action?.kind === 'mock') {
       this.book.track(ex, flow);
-      if (action.delayMs && action.delayMs > 0) {
-        const from = performance.now();
-        await sleep(action.delayMs);
-        this.book.addPhase(ex, 'delayMs', performance.now() - from);
-        if (ex.state !== 'pending') return { response: 'close' }; // client left during the delay
-      }
+      // No delay: no extra tick either, a mock is over by the time send() resolves.
+      const ended = action.delayMs && (await this.edits.mockDelay(ex, action.delayMs));
+      if (ended) return ended;
+      const headers: HeaderBag = { ...(action.headers ?? {}) };
+      if (flow.check) neverCached(headers); // CONTRACTS §26.9
       const failed = (why: string) => `Mock ${flow.rule?.name || flow.rule?.id || ''}: answer ${why}`;
-      return { response: await this.edits.localAnswer(ex, action.status, { ...(action.headers ?? {}) }, action.body ?? '', failed) };
+      return { response: await this.edits.localAnswer(ex, action.status, headers, action.body ?? '', failed) };
     }
 
     // CONTRACTS §22.1: a stateful mock, answered by the host's function (handler-flow.ts).
@@ -2163,7 +2318,7 @@ export class InterceptProxy extends EventEmitter {
       if (!this.book.live.has(ex.id)) return r; // failed: the 502 replaces the response
       result = r;
     } else if (action?.kind === 'mutate') {
-      result = await this.edits.applyMutation(res, ex, action.ops);
+      result = await this.edits.applyMutation(res, ex, action.ops, flow.check);
       if (!this.book.live.has(ex.id) || ex.state !== 'pending') return 'close'; // the app left meanwhile
     } else if (flow.rewrite?.response) {
       result = await this.edits.applyRewriteResponse(res, ex, flow.rewrite);

@@ -4,8 +4,8 @@ import { useApp } from '../context';
 import type { Exchange } from '../protocol';
 import { clipName, collectionIdFromRuleId, isNoExampleExchange, limitedRemoved, noExampleCollectionName } from '../collections';
 import { authNoteOfExchange, STATEFUL_SIMULATED, storeOpOfExchange } from '../store';
-import { clientGaveUp, describeAction, findExchange, initiatorLabel, isAgentRule, ruleDisplayName } from '../state';
-import { formatBytes, formatDuration, formatTime, fullFrameLocation, isFrameworkFrame, isPaused, shortFrameLocation } from '../util';
+import { clientGaveUp, describeAction, exchangeById, initiatorLabel, isAgentRule, isOpenedId, ruleDisplayName } from '../state';
+import { formatBytes, formatDuration, formatTime, fullFrameLocation, isPaused, shortFrameLocation } from '../util';
 import { normalizePath } from '../jsonpath';
 import { useExchangeActions, type ExchangeActions } from './actions';
 import { ContractSection } from './ContractSection';
@@ -15,6 +15,10 @@ import { frameTotal, hasMessagesTab } from '../frames';
 import { GRPC_TUNNEL_HINT, GRPC_WEB_LATER, isGrpc, isGrpcTunnel, isGrpcWeb } from '../grpc';
 import { GrpcPauseEditor, GrpcStatusSection, GrpcTunnelExplanation, TrailersSection, useGrpcDecode } from './GrpcViews';
 import { FramesView } from './FramesView';
+import { ErrorLine, useBlame } from './AppErrors';
+import { StackFrames } from './StackFrames';
+import { WsPauseEditor } from './WsMessages';
+import { isCheckRuleId } from '../faults';
 import { LearnedBanner } from './Certificates';
 import { expireTokenError, expireTokenLabel } from '../scenarios';
 import { PauseEditor } from './Editors';
@@ -30,6 +34,10 @@ import {
 const PAUSE_TEXT = {
   'paused-request': 'Paused before the request reaches the server. Edit it and resume, or abort.',
   'paused-response': 'Paused before the app receives the response. Edit it and resume, or abort.',
+} as const;
+const WS_PAUSE_TEXT = {
+  'paused-request': 'Paused at a message of the app. Edit it, let it go or drop it.',
+  'paused-response': 'Paused at a message of the server. Edit it, let it go or drop it.',
 } as const;
 
 /** A label that a narrow pane shortens to `short`; `rest` stays in the accessible name (CONTRACTS §25.1). */
@@ -59,9 +67,12 @@ export function DetailPane({ ex, paneRef }: { ex: Exchange; paneRef?: Ref<HTMLEl
   const tabs = tunnel ? (['request', 'timing'] as const)
     : framed ? (['request', 'response', 'messages', 'timing'] as const) : (['request', 'response', 'timing'] as const);
   const gaveUp = clientGaveUp(state, ex);
-  const rule = ex.matchedRuleId ? state.rules.find((r) => r.id === ex.matchedRuleId) : undefined;
+  // CONTRACTS §26.7: from a file, not live traffic. What needs the connection, the app or this session isn't offered.
+  const opened = isOpenedId(ex.id);
+  const blame = useBlame().get(ex.id);
+  const rule = ex.matchedRuleId && !opened ? state.rules.find((r) => r.id === ex.matchedRuleId) : undefined;
   const ruleIndex = rule ? state.rules.indexOf(rule) : -1;
-  const colId = !rule ? collectionIdFromRuleId(ex.matchedRuleId) : undefined;
+  const colId = !rule && !opened ? collectionIdFromRuleId(ex.matchedRuleId) : undefined;
   const matchedCol = colId ? state.status.collections?.find((c) => c.id === colId) : undefined;
   // CONTRACTS §22.11: what the collection's data did ("created users 7"), on the collection's own line.
   const storeOp = matchedCol ? storeOpOfExchange(ex, state.status.collections) : undefined;
@@ -74,10 +85,10 @@ export function DetailPane({ ex, paneRef }: { ex: Exchange; paneRef?: Ref<HTMLEl
   const actions = useExchangeActions(ex);
   const create = actions.createRule;
   const sentBy = initiatorLabel(ex);
-  const original = ex.resentFrom ? findExchange(state, ex.resentFrom) : undefined;
+  const original = exchangeById(state, ex.resentFrom);
   const [expiring, setExpiring] = useState(false);
   // CONTRACTS §17.3: "mutate this field" on decoded gRPC response messages, like an HTTP JSON body.
-  const grpcFields = useMemo<TreeFieldActions | undefined>(() => (grpc
+  const grpcFields = useMemo<TreeFieldActions | undefined>(() => (grpc && !opened
     ? { mutate: actions.mutateField, disabled: isGrpcWeb(ex) ? GRPC_WEB_LATER : ex.state === 'mocked' ? MOCKED_NOTE : undefined }
     : undefined), [grpc, ex.id, ex.state]);
 
@@ -107,6 +118,9 @@ export function DetailPane({ ex, paneRef }: { ex: Exchange; paneRef?: Ref<HTMLEl
           <span class="detail-facts">
             {formatTime(ex.startedAt)}
             {ex.durationMs !== undefined && ` · ${formatDuration(ex.durationMs)}`}
+            {ex.screen && (
+              <span class="fact-screen" title="The screen the app showed when it sent this"> · screen <bdi>{ex.screen}</bdi></span>
+            )}
             {rule && (
               <>
                 {' · '}
@@ -128,7 +142,10 @@ export function DetailPane({ ex, paneRef }: { ex: Exchange; paneRef?: Ref<HTMLEl
                 {storeOp && <span class="store-op">{' · '}{storeOp.text}</span>}
               </>
             )}
-            {!rule && !matchedCol && ex.matchedRuleId && ' · matched a rule that no longer exists'}
+            {!rule && !matchedCol && ex.matchedRuleId && (
+              isCheckRuleId(ex.matchedRuleId) ? ' · bad answer from the resilience check'
+                : opened ? ' · matched a rule when it was recorded' : ' · matched a rule that no longer exists'
+            )}
             {sentBy && (
               <>
                 {' · '}
@@ -154,7 +171,7 @@ export function DetailPane({ ex, paneRef }: { ex: Exchange; paneRef?: Ref<HTMLEl
               Compare with original
             </button>
           )}
-          {ex.source && <SourceSection ex={ex} onOpen={actions.openSource} />}
+          {ex.source && !opened && <SourceSection ex={ex} onOpen={actions.openSource} />}
         </div>
         <div class="detail-actions">
           <span class="act-group">
@@ -162,31 +179,38 @@ export function DetailPane({ ex, paneRef }: { ex: Exchange; paneRef?: Ref<HTMLEl
               title={actions.off.mock ?? (grpc
                 ? 'Create a gRPC mock from this call (its response messages and status become the mock)'
                 : 'Create a mock rule from this exchange (the response becomes the mock)')}><Label short="Mock" rest=" this" /></Button>
+            {!opened && <>
             <Button onClick={() => create('block')} disabled={!!actions.off.block}
               title={actions.off.block ?? 'Create a rule that blocks requests like this one'}><Label short="Block" rest=" this" /></Button>
             <Button onClick={() => create('breakpoint')} disabled={!!actions.off.breakpoint}
               title={actions.off.breakpoint ?? (grpc
                 ? 'Create a breakpoint rule for this method: each message pauses, and the end of the call (status and trailers)'
+                : ex.kind === 'websocket' ? 'Create a breakpoint rule for this URL: each message of its next connections pauses, both ways'
                 : 'Create a breakpoint rule that pauses requests like this one')}><Label short="Break" rest=" on this" /></Button>
             <MenuButton label="More rules" title={actions.off.rules ?? 'Rewrite, script or map remote rule for this route (opens in the rule editor)'}
               items={actions.ruleItems} disabled={!!actions.off.rules}>
               <Label short="More" rest=" rules…" /> <Icon name="chevronDown" />
             </MenuButton>
+            </>}
           </span>
           <span class="act-group">
-            <Button onClick={actions.resend} disabled={!!actions.resendDisabled}
-              title={actions.resendDisabled ?? 'Send this request again through the proxy, unchanged'}>
-              Resend
-            </Button>
+            {!opened && (
+              <Button onClick={actions.resend} disabled={!!actions.resendDisabled}
+                title={actions.resendDisabled ?? 'Send this request again through the proxy, unchanged'}>
+                Resend
+              </Button>
+            )}
             <Button onClick={actions.editAndResend} disabled={!!actions.off.edit}
               title={actions.off.edit ?? 'Edit method, URL, headers or body, then send it through the proxy'}>
-              <Icon name="edit" /> <Label short="Edit" rest=" and resend" />
+              <Icon name="edit" /> <Label short="Edit" rest={opened ? ' and send' : ' and resend'} />
             </Button>
           </span>
-          <Button onClick={() => setExpiring(!expiring)} pressed={expiring} disabled={!!actions.off.expire}
-            title={actions.off.expire ?? 'Make the next request(s) like this one get 401 token_expired — test how the app refreshes its token'}>
-            <Label short="Expire" rest=" token…" />
-          </Button>
+          {!opened && (
+            <Button onClick={() => setExpiring(!expiring)} pressed={expiring} disabled={!!actions.off.expire}
+              title={actions.off.expire ?? 'Make the next request(s) like this one get 401 token_expired — test how the app refreshes its token'}>
+              <Label short="Expire" rest=" token…" />
+            </Button>
+          )}
           <MenuButton label="Copy request as" title={actions.off.copy ?? (grpc ? 'Copy this call as a grpcurl command' : 'Copy this request as code (cURL, Dart http, Dio)')} items={actions.copyItems}
             disabled={!!actions.off.copy}>
             <Icon name="copy" /> <Label short="Copy" rest=" as…" /> <Icon name="chevronDown" />
@@ -196,7 +220,8 @@ export function DetailPane({ ex, paneRef }: { ex: Exchange; paneRef?: Ref<HTMLEl
             <Label short="Generate" rest="…" /> <Icon name="chevronDown" />
           </MenuButton>
         </div>
-        {expiring && !actions.off.expire && (
+        {blame && <ErrorLine ex={ex} blame={blame} onMock={() => create('mock')} mockOff={actions.off.mock} />}
+        {expiring && !opened && !actions.off.expire && (
           <ExpireTokenForm key={ex.id} url={ex.url} onCancel={() => setExpiring(false)}
             onSubmit={(url, count) => { setExpiring(false); actions.expireToken(url, count); }} />
         )}
@@ -217,12 +242,12 @@ export function DetailPane({ ex, paneRef }: { ex: Exchange; paneRef?: Ref<HTMLEl
           </div>
         ))}
         {ex.cors && (ex.cors.problem || ex.cors.preflight || ex.cors.patched) && (
-          <CorsSection ex={ex} onAddRule={isNative(ex) ? undefined : actions.addCorsRule} />
+          <CorsSection ex={ex} onAddRule={isNative(ex) || opened ? undefined : actions.addCorsRule} />
         )}
         {isPaused(ex) && (
           <div class="pause-banner" role="status">
             <Icon name="pause" />
-            <span>{PAUSE_TEXT[ex.state as keyof typeof PAUSE_TEXT]}</span>
+            <span>{(ex.kind === 'websocket' ? WS_PAUSE_TEXT : PAUSE_TEXT)[ex.state as keyof typeof PAUSE_TEXT]}</span>
             <span class="spacer" />
             <PauseTimer ex={ex} verbose />
           </div>
@@ -238,7 +263,7 @@ export function DetailPane({ ex, paneRef }: { ex: Exchange; paneRef?: Ref<HTMLEl
         ) : (
           ex.error && <div class="msg error">{ex.error}</div>
         )}
-        {(ex.learnedPassthrough || ex.needsClientCertificate) && <LearnedBanner ex={ex} />}
+        {!opened && (ex.learnedPassthrough || ex.needsClientCertificate) && <LearnedBanner ex={ex} />}
         {isNoExampleExchange(ex) && (
           <NoExampleBanner
             collectionName={noExampleCollectionName(ex, state.status.collections)}
@@ -456,7 +481,13 @@ export function ScriptLog({ ex }: { ex: Exchange }) {
 
 const bodyFile = (ex: Exchange, side: BodyFile['side']): BodyFile => ({ id: ex.id, side, url: ex.url, at: ex.startedAt });
 
+/** CONTRACTS §26.6: a WebSocket pauses at one message; its request and response stay as they were. */
+function WsPaused({ ex }: { ex: Exchange }) {
+  return ex.wsPause ? <WsPauseEditor ex={ex} p={ex.wsPause} /> : <div class="muted pad">Paused at a breakpoint — waiting for the held message…</div>;
+}
+
 function RequestTab({ ex }: { ex: Exchange }) {
+  if (ex.state === 'paused-request' && ex.kind === 'websocket') return <WsPaused ex={ex} />;
   if (ex.state === 'paused-request') return grpcPaused(ex) ? <GrpcPauseEditor ex={ex} /> : <PauseEditor key={ex.id + ex.state} ex={ex} />;
   if (isGrpc(ex)) {
     return (
@@ -492,6 +523,7 @@ function ResponseTab({ ex, actions }: { ex: Exchange; actions: ExchangeActions }
     const disabled = isNative(ex) ? NATIVE_READ_ONLY : ex.state === 'mocked' ? MOCKED_NOTE : undefined;
     return { mutate: actions.mutateField, marks, disabled };
   }, [result, ex.id, ex.state, ex.captured]);
+  if (ex.state === 'paused-response' && ex.kind === 'websocket') return <WsPaused ex={ex} />;
   if (ex.state === 'paused-response') return grpcPaused(ex) ? <GrpcPauseEditor ex={ex} /> : <PauseEditor key={ex.id + ex.state} ex={ex} />;
   if (isGrpc(ex)) return <GrpcResponseTab ex={ex} />;
   if (ex.status === undefined) {
@@ -506,11 +538,11 @@ function ResponseTab({ ex, actions }: { ex: Exchange; actions: ExchangeActions }
   }
   return (
     <>
-      <ContractSection ex={ex} result={result} onPick={actions.pickModel} onOpen={actions.openViolation} />
+      {!isOpenedId(ex.id) && <ContractSection ex={ex} result={result} onPick={actions.pickModel} onOpen={actions.openViolation} />}
       <h4 class="section-title">Headers</h4>
       <HeadersTable headers={ex.responseHeaders} />
       <h4 class="section-title">Body</h4>
-      <BodyView body={ex.responseBody} headers={ex.responseHeaders} fields={fields} file={bodyFile(ex, 'response')} />
+      <BodyView body={ex.responseBody} headers={ex.responseHeaders} fields={isOpenedId(ex.id) ? undefined : fields} file={bodyFile(ex, 'response')} />
       <TrailersSection trailers={ex.responseTrailers} />
     </>
   );
@@ -722,17 +754,7 @@ export function SourceSection({ ex, onOpen }: { ex: Exchange; onOpen: (frame?: n
         )}
       </div>
       {expanded && (
-        <ol class="frames" aria-label="Stack frames">
-          {src.frames.map((f, i) => (
-            <li key={i} class={`frame${isFrameworkFrame(f) ? ' framework' : ''}${i === src.appFrame ? ' app' : ''}`}>
-              {f.afterAsyncGap && <div class="async-gap" role="separator">‹asynchronous gap›</div>}
-              <button type="button" class="frame-btn" title={`Open ${fullFrameLocation(f)}`} onClick={() => onOpen(i)}>
-                <span class="frame-fn">{f.fn || '<anonymous>'}</span>
-                <span class="frame-loc">{shortFrameLocation(f)}</span>
-              </button>
-            </li>
-          ))}
-        </ol>
+        <StackFrames frames={src.frames} appFrame={src.appFrame} onOpen={onOpen} />
       )}
     </div>
   );

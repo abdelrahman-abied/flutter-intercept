@@ -37,7 +37,7 @@ Intercept skips all of that:
 | | |
 | --- | --- |
 | **Live traffic** | Method, status, host, path, timing, size. Filter by URL, method, status class or paused only. |
-| **Request and response details** | Headers and bodies, with gzip/deflate/br decoded and a collapsible JSON tree. Previews for images, SVG and uploaded forms; open or save images, PDF and any other body. **Decode** reads a JWT. |
+| **Request and response details** | Headers and bodies, with gzip/deflate/br decoded and a collapsible JSON tree. Previews for images, SVG, PDF pages and uploaded forms; open or save any body. **Decode** reads a JWT. |
 | **Breakpoints** | Pause a request before it's sent or a response before your app gets it. Edit it, then resume or abort. |
 | **Mock** | Answer a request with your own status, headers, body and delay, without calling the server. |
 | **Mock from a collection** | No test server? Point it at a Postman collection, OpenAPI 3 or Swagger 2.0 file (JSON or YAML), Insomnia (v4 / v5) or a Bruno folder (`bruno.json`) and requests are answered from saved examples, chosen by query or request body, with `{{$random…}}` made-up values. Pick which example answers; your changes stay yours until you save them for the team. |
@@ -48,7 +48,10 @@ Intercept skips all of that:
 | **One-click rules** | **Mock this**, **Block this** and **Break on this** on any recorded request. |
 | **Where did it come from?** | Each request shows the line of your code that made it. **Open source** jumps there. |
 | **Find waste** | **Issues** lists duplicate requests and N+1 (one request per item of a list), what they cost and the line of code that sends them. |
+| **App errors** | The errors your app didn't catch, each with the response that caused it: "`name` is null in this response, the app expects String". |
+| **Resilience check** | Gives the app bad answers on purpose (500, 401, offline, empty, null fields) and shows which ones it can't take. |
 | **Compare** | Two requests side by side in the editor's diff, secrets hidden. |
+| **Open HAR files** | Traffic from Chrome, Charles or a teammate in the same view: filter, compare with live requests, mock. |
 | **Copy and resend** | Copy as cURL, Dart http or Dio (gRPC calls: grpcurl). Resend a request, or edit it first. |
 | **Bad networks** | Offline, Slow 3G, Flaky or custom, for your app only. Throttle and fault rules per endpoint. |
 | **Search** | `m:POST s:4xx body:"token" src:login_page.dart` and friends. |
@@ -56,7 +59,7 @@ Intercept skips all of that:
 | **Break a field** | Make a field null, remove it or change it in real responses to reproduce crashes. |
 | **Generate code** | Dart models and fixture tests from recorded traffic. |
 | **gRPC** | grpc-dart calls with their method, gRPC status, trailers and every message, decoded with your app's own generated `*.pb.dart` code (no `.proto` needed, but `.proto` files in the workspace are read too). Pause and edit each message and the final status, change fields in responses, rewrite metadata and trailers, script them, send them to another server, resend them (edited or not), mock, block, fail or slow them down, and record, replay and diff them. Copy any call as a `grpcurl` command. Flutter Web's gRPC-Web calls show as gRPC calls too. gRPC over TLS is listed undecrypted unless the app trusts the CA in debug builds, or you let an iOS simulator trust it for the session (opt-in). |
-| **Web, WebSockets, SSE, GraphQL** | Flutter Web on Chrome (with CORS help), WebSocket messages, SSE events, GraphQL operation names. |
+| **Web, WebSockets, SSE, GraphQL** | Flutter Web on Chrome (with CORS help), WebSocket messages (send, pause, edit, drop), SSE events, GraphQL operation names. |
 | **Native clients** | cupertino_http / cronet_http requests listed read-only; a warning for background isolates. |
 | **Team rules & scenarios** | Rules shared through the repo (with an approval gate), sequences like "500 then 200", expire-token tests, auth-flow timelines. |
 | **Record & replay** | Save traffic, replay it as mocks (offline demos), diff two recordings; Map Remote, rewrites, upstream proxy. |
@@ -71,6 +74,10 @@ Intercept skips all of that:
   <tr>
     <td width="50%"><img src="packages/extension/media/screenshots/previews-dark.png" alt="An uploaded form with its JSON part, a photo preview and a PDF file"><br><sub>See what an upload really sent: fields, images and files.</sub></td>
     <td width="50%"><img src="packages/extension/media/screenshots/issues-dark.png" alt="Issues lists duplicate requests and N+1 with the line of code"><br><sub><b>Issues</b> finds requests your app could avoid, and the code that sends them.</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="packages/extension/media/screenshots/app-errors-dark.png" alt="App errors, each with the request that caused it and the reason"><br><sub><b>App errors</b> says which response broke the app, and why.</sub></td>
+    <td width="50%"><img src="packages/extension/media/screenshots/resilience-check-dark.png" alt="Resilience check: which bad answers ended in an app error"><br><sub><b>Resilience check</b> tries bad answers and shows which ones the app can't take.</sub></td>
   </tr>
 </table>
 

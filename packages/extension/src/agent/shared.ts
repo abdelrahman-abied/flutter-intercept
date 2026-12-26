@@ -9,6 +9,7 @@ import type { CodegenService } from '../codegen/types';
 import type { ContractResult, ContractService } from '../contract/types';
 import type { AuthAnalysis } from '../analysis/types';
 import type { RecordingService } from '../recordings/types';
+import type { AppError, AppErrorOccurrence } from '../errors/types';
 import type { MockCollectionsHost } from '../mocks/service';
 import type { ToOpenApi, ToPostman } from '../export/types';
 import type { Screenshot, ScreenshotTarget } from '../screenshot/types';
@@ -35,6 +36,11 @@ export const MAX_COMPARE_BYTES = 16 * 1024;
 /** CONTRACTS §25.8: list_requests `issue` — issues in one answer, and request ids per issue. */
 export const MAX_ISSUES = 50;
 export const MAX_ISSUE_IDS = 20;
+
+/** CONTRACTS §26.6: a WebSocket message held at a breakpoint is the user's; agents neither see it as paused nor decide it. */
+export const isAgentPaused = (e: Exchange): boolean => (e.state === 'paused-request' || e.state === 'paused-response') && e.kind !== 'websocket';
+/** The state agents see: a connection that holds such a message is an open one. */
+export const agentState = (e: Exchange): Exchange['state'] => (e.state.startsWith('paused-') && !isAgentPaused(e) ? 'pending' : e.state);
 
 export type Frame = NonNullable<Exchange['frames']>[number];
 
@@ -175,6 +181,19 @@ export interface AgentApiDeps {
   // ---- CONTRACTS §16.4 (v0.10.0). Optional: without it gRPC messages are shown raw and the gRPC tools say why.
   /** The gRPC schema service (src/grpc/service.ts). */
   grpc?: GrpcDeps;
+  // ---- CONTRACTS §26.12 (v0.18.0). Optional: without it list_app_errors answers a clear error.
+  /** The app's errors (src/ui/appErrors.ts); `enabled` false = the setting is off. */
+  appErrors?: {
+    readonly enabled?: boolean;
+    errors(): readonly AppError[];
+    /** Whether an error quotes a response; undefined = not looked at to the end yet. */
+    quoting(id: string): boolean | undefined;
+    /** Every occurrence, uncounted; undefined = the list was emptied. */
+    onOccurrence(l: (e: AppErrorOccurrence | undefined) => void): void;
+  };
+  /** A line of one of the project's own files (`createSourceLines`), and the app's packages: to link an error again (agent/appErrors.ts). */
+  sourceLine?(uri: string, line: number): string | undefined;
+  appPackages?(): readonly string[];
 }
 
 /** take_screenshot: requests that started this long before the screenshot are listed with it. */
@@ -275,6 +294,8 @@ export type ExchangeFilter = {
   graphqlOperation?: string;
   /** CONTRACTS §11.3: the web browser's own traffic is excluded unless true. */
   includeBrowserInternal?: boolean;
+  /** CONTRACTS §26.12: text in the screen's name, as the agent sees it. */
+  screen?: string;
 };
 
 /**
@@ -282,15 +303,17 @@ export type ExchangeFilter = {
  * the URL as the agent sees it (redacted when redaction is on), so a filter can't be used as an oracle for
  * redacted query values (REVIEW-4 #1).
  */
-export function compileFilter(f: ExchangeFilter, view: (url: string) => string): (e: Exchange) => boolean {
+export function compileFilter(f: ExchangeFilter, view: (url: string) => string, screenView: (screen: string) => string = view): (e: Exchange) => boolean {
   const url = f.url !== undefined ? compileMatcher({ url: f.url, method: f.method }) : undefined;
   const method = f.method?.toUpperCase();
+  const screen = f.screen?.toLowerCase();
   return (e) => {
     if (e.browserInternal && !f.includeBrowserInternal) return false;
     if (f.sinceMs !== undefined && e.startedAt < f.sinceMs) return false;
     if (url && !url(e.method, view(e.url))) return false;
     if (!url && method !== undefined && e.method.toUpperCase() !== method) return false;
     if (f.kind !== undefined && (e.kind ?? 'http') !== f.kind) return false;
+    if (screen !== undefined && !(e.screen !== undefined && screenView(e.screen).toLowerCase().includes(screen))) return false;
     if (f.graphqlOperation !== undefined && e.graphql?.operationName !== f.graphqlOperation) return false;
     return statusMatches(e, f.status);
   };

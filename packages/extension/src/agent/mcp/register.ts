@@ -4,11 +4,12 @@
  * `flutterIntercept.connectAgent` command.
  */
 import * as vscode from 'vscode';
-import type { AgentTools, ToolName } from '../types';
+import type { AgentTools } from '../types';
 import { randomBytes } from 'crypto';
 import { runConnectAgent } from './connectFlow';
 import { CursorRegistrar, detectCursorMcp } from './cursor';
-import { DEFAULT_MCP_PORT, generateToken, startMcpServer, type RunningMcpServer, type ToolSchema } from './server';
+import { DEFAULT_MCP_PORT, generateToken } from './meta';
+import type { RunningMcpServer } from './server';
 
 export const MCP_PROVIDER_ID = 'flutterIntercept.mcp';
 export const CONNECT_AGENT_COMMAND = 'flutterIntercept.connectAgent';
@@ -16,8 +17,6 @@ export const TOKEN_KEY = 'flutterIntercept.agent.mcpToken';
 
 export interface McpDeps {
   tools: AgentTools;
-  schemas: Partial<Record<ToolName, ToolSchema>>;
-  descriptions?: Partial<Record<ToolName, string>>;
   log: (message: string) => void;
   /** Extension version, reported to MCP clients. */
   version?: string;
@@ -76,6 +75,16 @@ function agentConfig() {
   };
 }
 
+/**
+ * CONTRACTS §26.11: the MCP SDK and the tools' schemas (dist/mcp.js) are read once activation is over. `setImmediate`: a promise
+ * alone would run before VS Code gets the result of `activate`.
+ */
+async function loadServer() {
+  await new Promise<void>((r) => setImmediate(r));
+  const [{ startMcpServer }, { toolDescriptions, toolSchemas }] = await Promise.all([import('./server'), import('../schema')]);
+  return { startMcpServer, toolDescriptions, toolSchemas };
+}
+
 export async function registerMcp(context: vscode.ExtensionContext, deps: McpDeps): Promise<McpRegistration> {
   const { log } = deps;
   const changed = new vscode.EventEmitter<void>();
@@ -115,12 +124,14 @@ export async function registerMcp(context: vscode.ExtensionContext, deps: McpDep
       if (want && !server) {
         try {
           const token = await getOrCreateToken(context.secrets);
+          const { startMcpServer, toolDescriptions, toolSchemas } = await loadServer();
+          if (disposed) return;
           server = await startMcpServer({
             port: cfg.port,
             token,
             tools: deps.tools,
-            schemas: deps.schemas,
-            descriptions: deps.descriptions,
+            schemas: toolSchemas,
+            descriptions: toolDescriptions(),
             version: deps.version,
             log,
           });

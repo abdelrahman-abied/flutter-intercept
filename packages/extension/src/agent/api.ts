@@ -6,10 +6,10 @@
  * QUALITY-1 Q5: the tools live in src/agent/tools/* (one module per area), the views in views.ts, the shared state and
  * helpers in context.ts / shared.ts. This class keeps the access checks, input parsing and the call listeners.
  */
-import { parseToolInput } from './schema';
 import { appTools } from './tools/app';
 import { assertTools } from './tools/assert';
 import { contractTools } from './tools/contract';
+import { errorTools } from './tools/errors';
 import { exportTools } from './tools/export';
 import { grpcTools } from './tools/grpc';
 import { networkTools } from './tools/network';
@@ -39,9 +39,13 @@ const HANDLERS: { [T in ToolName]: ToolHandler<T> } = {
   ...collectionsTools,
   ...storeTools,
   ...exportTools,
+  ...errorTools,
   ...grpcTools,
   ...appTools,
 } as { [T in ToolName]: ToolHandler<T> };
+
+/** Loaded with the first call, then kept: Zod and the schemas are not part of activation (CONTRACTS §26.11). */
+let parseInput: typeof import('./schema').parseToolInput | undefined;
 
 export class AgentApi extends AgentViews implements AgentTools {
   private readonly listeners = new Set<(e: { tool: ToolName; at: number; ok: boolean }) => void>();
@@ -69,9 +73,10 @@ export class AgentApi extends AgentViews implements AgentTools {
       if (isWriteTool(tool) && access !== 'readWrite' && !dryRun) {
         throw new AgentToolError(`"${tool}" changes app traffic or sessions, but agent access is read-only (setting flutterIntercept.agent.access).`, 'access');
       }
+      const parse = (parseInput ??= (await import('./schema')).parseToolInput);
       let parsed: unknown;
       try {
-        parsed = parseToolInput(tool, input);
+        parsed = parse(tool, input);
       } catch (e) {
         throw new AgentToolError((e as Error).message, 'invalid');
       }

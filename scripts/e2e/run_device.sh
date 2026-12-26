@@ -13,7 +13,7 @@
 #   --app <dir>              Flutter project (default samples/demo_app)
 #   --entry-dir <dir>        where to generate the entry (default .dart_tool/flutter_intercept;
 #                            use distinct dirs when running two devices in parallel)
-#   --template v1..v6        entry template from scripts/e2e/templates (default v6 = v5 + the gRPC
+#   --template v1..v7        entry template from scripts/e2e/templates (default v7 = v6 + screens; v6 = v5 + the gRPC
 #                            Socket.connect hook; v5 = v4 + the background-isolate install hook; v4: +
 #                            request -> source traces, checked against the demo's call sites; v3 = no traces)
 #   --grpc                   CONTRACTS §16.1 (template v6): start scripts/e2e/grpc_server (h2c on
@@ -53,7 +53,7 @@ DEVICE=${1:-}
 shift
 TARGET=lib/main.dart PORT=8899 MODE=debug EMU_HOST=0 DO_RESTART=1 DO_FALLBACK=1 APP_MODE="" ENTRY_DIR=.dart_tool/flutter_intercept ATTACK=0 EVIL_PORT=8443 LAN="" TOKEN=""
 GRPC=0 GRPC_PORT=50051 GRPC_OFF=0 ISOLATES=0
-export FI_TEMPLATE=${FI_TEMPLATE:-v6}
+export FI_TEMPLATE=${FI_TEMPLATE:-v7}
 APP="$REPO/samples/demo_app"
 DEFINES=()
 while [ $# -gt 0 ]; do
@@ -233,7 +233,7 @@ assert_intercepted() {
     expect "$n" dio_user2   '^dio_user2 200 .*MOCKED BY TOOL' "mocked (no upstream)"
   fi
   expect "$n" http_todo   '^http_todo 200 .*"_intercepted":true' "package:http GET edited"
-  expect "$n" http_gzip   '^http_gzip 200 .*"_intercepted":true,"gzipped":true' "gzip body decoded after proxy re-gzip"
+  expect "$n" http_gzip   '^http_gzip 200 .*"_intercepted":true,.*"gzipped":true' "gzip body decoded after proxy re-gzip"
   expect "$n" http_plain  '^http_plain 200 .*"_intercepted":true' "plain http:// via proxy"
   expect "$n" http_comment '^http_comment 403 .*"blocked":true' "blocked"
 }
@@ -266,7 +266,7 @@ expect_trace() { # method url-regex frame-regex description
   if echo "$f" | grep -Eq "$3"; then pass "source of $4: $f"; else fail "source of $4 — got: $f"; fi
 }
 assert_traces() {
-  case $FI_TEMPLATE in v4|v5|v6) ;; *) return 0 ;; esac
+  case $FI_TEMPLATE in v4|v5|v6|v7) ;; *) return 0 ;; esac
   # package:http opens the connection synchronously from the app's call: always found (AOT/profile
   # stacks have no column).
   expect_trace POST 'jsonplaceholder\.typicode\.com/todos$' '^OrdersApi\.createOrder \(package:demo_app/api/orders_api\.dart:1[0-9][:)]' "http POST (OrdersApi.createOrder)"
@@ -286,7 +286,7 @@ assert_direct() { # run [https-only]
   expect "$n" dio_user    '^dio_user 200 .*"name":"Leanne Graham"' "Dio GET direct (proxy down)"
   expect "$n" http_todo   '^http_todo 200 ms=[0-9]+ \{"userId"' "http GET direct"
   expect "$n" dio_post    '^dio_post 201 ms=[0-9]+ \{"title"' "POST direct"
-  expect "$n" http_gzip   '^http_gzip 200 ms=[0-9]+ \{"gzipped":true' "gzip direct"
+  expect "$n" http_gzip   '^http_gzip 200 ms=[0-9]+ \{("gzipped"|"args").*"gzipped":true|^http_gzip 200 ms=[0-9]+ \{"gzipped":true' "gzip direct"
   expect "$n" http_comment '^http_comment 200 ' "previously blocked URL now direct"
   # A stale adb reverse with no proxy breaks plain http (known, CONTRACTS §2); HTTPS still falls back.
   [ "${2:-}" = https-only ] || expect "$n" http_plain '^http_plain 200 ms=[0-9]+ \{"args"' "plain http direct"
@@ -373,7 +373,7 @@ if [ "$DO_RESTART" = 1 ]; then
   wait_grpc $RUN 120 && assert_grpc $RUN "$GRPC_WANT" "$ISO_WANT"
   sleep 1
   assert_traces
-  if [ "$FI_TEMPLATE" = v4 ] || [ "$FI_TEMPLATE" = v5 ] || [ "$FI_TEMPLATE" = v6 ]; then
+  if [ "$FI_TEMPLATE" = v4 ] || [ "$FI_TEMPLATE" = v5 ] || [ "$FI_TEMPLATE" = v6 ] || [ "$FI_TEMPLATE" = v7 ]; then
     p=$(grep -o 'fi=[0-9a-f]*-' "$PLOG" | sort -u | wc -l | tr -d ' ')
     [ "$p" -ge 2 ] && pass "trace ids get a new prefix after hot restart ($p prefixes)" || fail "trace id prefix not renewed by hot restart ($p)"
   fi

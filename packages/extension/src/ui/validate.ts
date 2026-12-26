@@ -4,9 +4,9 @@
  * rule (a rule without `match` must not become match-all) nor forward an edit the proxy would turn into a broken
  * response for the app. Pure: no vscode.
  */
-import type { GrpcEdit, GrpcPause, RequestEdit, ResponseEdit, Rule, RuleAction } from '@flutter-intercept/proxy';
+import type { GrpcEdit, GrpcPause, RequestEdit, ResponseEdit, Rule, RuleAction, WsOutgoing } from '@flutter-intercept/proxy';
 import type { NetworkProfile } from '@flutter-intercept/proxy/network';
-import { grpcEditProblem, ruleProblem } from '@flutter-intercept/proxy/rules';
+import { grpcEditProblem, ruleProblem, wsOutgoingProblem } from '@flutter-intercept/proxy/rules';
 import { pathError } from '../agent/paths';
 import {
   GRPC_CALL_RESERVED,
@@ -26,6 +26,8 @@ import {
 } from '@flutter-intercept/proxy/grpc-meta';
 import { grpcMethodFromGlob, grpcMethodPath } from '../grpc/service';
 import { scriptFileSyntaxError } from '../rules/scriptFile';
+import { FAULT_CASES, MAX_FAULT_ENDPOINTS, type FaultCase } from '../faults';
+import { MAX_SEARCH_CHARS } from './bodies';
 import type { BodyTarget } from './bodyFiles';
 import type { SendDraft } from './protocol';
 
@@ -202,7 +204,7 @@ export function validateRule(raw: unknown, where = 'rule'): Rule {
   if (raw.shared !== undefined && raw.shared !== true) fail(where, 'shared must be true or absent');
   const m = raw.match;
   if (!isObj(m)) fail(where, 'match is required (a rule without match would match everything)');
-  onlyKeys(m, ['url', 'method', 'graphqlOperation'], `${where}.match`);
+  onlyKeys(m, ['url', 'method', 'graphqlOperation', 'message'], `${where}.match`); // message (§26.6): ruleProblem below
   if (typeof m.url !== 'string' || !m.url.trim() || m.url.length > 8192) fail(`${where}.match`, 'url must be a non-empty string (use "*" to match everything)');
   if (m.method !== undefined && (typeof m.method !== 'string' || (m.method !== '' && m.method !== '*' && !TOKEN.test(m.method)))) {
     fail(`${where}.match`, 'method must be an HTTP method name');
@@ -780,4 +782,60 @@ export function validateComparePair(raw: unknown): { a: string; b: string } {
   const b = checkExchangeId(raw.b, 'compareExchanges', 'b');
   if (a === b) fail('compareExchanges', 'pick two different requests');
   return { a, b };
+}
+
+// ------------------------------------------------------------------ CONTRACTS §26.13 (untrusted: the panel's page)
+
+/** `openErrorSource`: the error's id, and a frame index the controller compares with that error's stack. */
+export function validateErrorSource(raw: unknown): { id: string; frame?: number } {
+  if (!isObj(raw)) fail('openErrorSource', 'must be an object');
+  onlyKeys(raw, ['type', 'id', 'frame'], 'openErrorSource');
+  if (typeof raw.id !== 'string' || !/^err-\d{1,15}$/.test(raw.id)) fail('openErrorSource', 'id must be the id of an app error');
+  if (raw.frame !== undefined && !isInt(raw.frame, 0, 1000)) fail('openErrorSource', 'frame must be an index into the stack trace');
+  return { id: raw.id, ...(raw.frame !== undefined ? { frame: raw.frame } : {}) };
+}
+
+/** `sendWsMessage`: a text or a binary message (the proxy's own rules), rebuilt from the checked fields. */
+export function validateWsOutgoing(raw: unknown): { id: string; message: WsOutgoing } {
+  if (!isObj(raw)) fail('sendWsMessage', 'must be an object');
+  onlyKeys(raw, ['type', 'id', 'to', 'text', 'base64'], 'sendWsMessage');
+  const id = checkExchangeId(raw.id, 'sendWsMessage', 'id');
+  const problem = wsOutgoingProblem(raw);
+  if (problem) throw new InvalidMessageError(problem);
+  const { to, text, base64 } = raw as unknown as WsOutgoing;
+  return { id, message: { to, ...(text !== undefined ? { text } : {}), ...(base64 !== undefined ? { base64 } : {}) } };
+}
+
+/** `getBodies` */
+export function validateBodyIds(raw: unknown): string {
+  if (!isObj(raw)) fail('getBodies', 'must be an object');
+  onlyKeys(raw, ['type', 'id'], 'getBodies');
+  return checkExchangeId(raw.id, 'getBodies', 'id');
+}
+
+/** `searchBodies`: `seq` grows with every search of a panel; an empty text ends the last one. */
+export function validateBodySearch(raw: unknown): { seq: number; text: string } {
+  if (!isObj(raw)) fail('searchBodies', 'must be an object');
+  onlyKeys(raw, ['type', 'seq', 'text'], 'searchBodies');
+  if (!isInt(raw.seq, 0, Number.MAX_SAFE_INTEGER)) fail('searchBodies', 'seq must be a number that grows');
+  if (typeof raw.text !== 'string' || raw.text.length > MAX_SEARCH_CHARS) fail('searchBodies', `text must be a string of at most ${MAX_SEARCH_CHARS} characters`);
+  return { seq: raw.seq, text: raw.text };
+}
+
+/** An endpoint key of the check: `GET https://host/route/{id}`. */
+const MAX_FAULT_KEY = 64 * 1024 + 32;
+
+/** `startFaultRun`: known tests on endpoints the runner itself offered (it refuses a key it doesn't know). */
+export function validateFaultRun(raw: unknown): { endpoints: string[]; cases: FaultCase[]; restart: boolean } {
+  if (!isObj(raw)) fail('startFaultRun', 'must be an object');
+  onlyKeys(raw, ['type', 'endpoints', 'cases', 'restart'], 'startFaultRun');
+  const { endpoints, cases, restart } = raw;
+  if (!Array.isArray(endpoints) || !endpoints.length || endpoints.length > MAX_FAULT_ENDPOINTS || !endpoints.every((k) => typeof k === 'string' && k.length > 0 && k.length <= MAX_FAULT_KEY)) {
+    fail('startFaultRun', `choose 1–${MAX_FAULT_ENDPOINTS} endpoints`);
+  }
+  if (!Array.isArray(cases) || !cases.length || cases.length > FAULT_CASES.length || !cases.every((c) => FAULT_CASES.includes(c as FaultCase))) {
+    fail('startFaultRun', `choose tests from: ${FAULT_CASES.join(', ')}`);
+  }
+  if (typeof restart !== 'boolean') fail('startFaultRun', 'restart must be true or false');
+  return { endpoints: [...new Set(endpoints as string[])], cases: [...new Set(cases as FaultCase[])], restart };
 }

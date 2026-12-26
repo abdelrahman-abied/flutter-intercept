@@ -13,11 +13,13 @@ import { closeFrame, payloadFrame } from './frames';
 import { markProxySocket, WS_MAX_MESSAGE_BYTES } from './ws-limit';
 import { lanGateOf } from './lan';
 import { describeProfile } from './network';
-import type { Exchange } from './types';
+import type { Exchange, WsOutgoing } from './types';
 import type { Flow, StreamState, ThrottleProfile, WsLike, PacedWs } from './flow-types';
 import { BLOCK_BODY, FAULT_LABELS, throttleLabel, profileLabel, toWsUrl, toBuffer, isTooBig } from './proxy-util';
 import { rewritePairs } from './rewrite-flow';
 import type { ProxyContext } from './proxy-context';
+import { WsConnection, type WsHeldBudget } from './ws-messages';
+import { wsOutgoingProblem } from './rules';
 
 /**
  * REVIEW-8 #6: a throttled WebSocket direction may hold this many bytes waiting for the simulated link; beyond it the
@@ -99,7 +101,31 @@ export function paceWebSocket(target: unknown, shape: LinkShape, source: unknown
 
 /** WebSocket upgrades: routing, recording, refusals, local answers and Map Remote. */
 export class WsFlow {
+  /** CONTRACTS §26.6: bytes held at message breakpoints right now, across connections. */
+  readonly held: WsHeldBudget = { bytes: 0 };
+
   constructor(private readonly px: ProxyContext) {}
+
+  /** setRules: open connections follow the breakpoint rules (what is held stays held until it is decided). */
+  rulesChanged(): void {
+    for (const { ex, stream } of this.px.book.live.values()) stream?.ws?.setBreakpoints(this.px.wsBreakpoints(ex.method, ex.url));
+  }
+
+  /** CONTRACTS §26.6: `sendWsMessage`. */
+  sendMessage(id: string, message: WsOutgoing): void {
+    const why = wsOutgoingProblem(message);
+    if (why) throw new Error(why);
+    const ex = this.px.book.store.get(id);
+    if (!ex) throw new Error('This connection is not known any more; the message was not sent.');
+    if (ex.kind !== 'websocket') throw new Error('Messages can only be sent on a WebSocket connection.');
+    if (ex.captured) throw new Error('This WebSocket does not go through the proxy, so no message can be sent on it.');
+    const live = this.px.book.live.get(id);
+    if (!live) throw new Error('This WebSocket is closed; the message was not sent.');
+    const conn = live.stream?.ws;
+    if (!conn) throw new Error('This WebSocket is not open yet; the message was not sent.');
+    if (message.text !== undefined) conn.inject(message.to, Buffer.from(message.text, 'utf8'), false);
+    else conn.inject(message.to, Buffer.from(message.base64!, 'base64'), true);
+  }
 
   // ---------------------------------------------------------------- WebSockets (CONTRACTS §11.1)
 
@@ -198,12 +224,21 @@ export class WsFlow {
         paceWebSocket(ws, { latencyMs: th.latencyMs, kbps: th.kbps }, up, note);
         paceWebSocket(up, { latencyMs: th.latencyMs, kbps: th.uploadKbps }, ws, note);
       }
-      ws.on('message', (data, isBinary) => this.px.book.addFrame(ex, payloadFrame('send', isBinary ? 'binary' : 'text', toBuffer(data))));
+      // CONTRACTS §26.6: after the throttle, so a breakpoint's pause comes before the pacing.
+      const kill = () => {
+        resetOrDestroy(req as unknown as Parameters<typeof resetOrDestroy>[0]);
+        (up as unknown as PacedWs | undefined)?.terminate?.();
+      };
+      const conn = new WsConnection(this.px, ex, { app: ws as unknown as PacedWs, server: up as unknown as PacedWs | undefined, kill }, this.held);
+      st.ws = conn;
+      conn.setBreakpoints(this.px.wsBreakpoints(ex.method, ex.url));
+      ws.on('message', (data, isBinary) => conn.arrived('send', data, isBinary));
       ws.on('ping', (d) => this.px.book.addFrame(ex, payloadFrame('send', 'ping', toBuffer(d))));
       ws.on('pong', (d) => this.px.book.addFrame(ex, payloadFrame('send', 'pong', toBuffer(d))));
       // Over the size limit (ws-limit.ts): ws closes that side with 1009; close the other side with 1009 too
       // (mockttp's pipe would otherwise just drop it). Our listeners run before the pipe's.
       ws.on('error', (e) => {
+        conn.letGo();
         if (!isTooBig(e)) return;
         st.tooBig ??= 'send';
         try {
@@ -214,6 +249,7 @@ export class WsFlow {
       });
       if (up) {
         up.on('error', (e) => {
+          conn.letGo();
           if (!isTooBig(e)) return;
           st.tooBig ??= 'receive';
           try {
@@ -222,14 +258,18 @@ export class WsFlow {
             /* already closing */
           }
         });
-        up.on('message', (data, isBinary) => this.px.book.addFrame(ex, payloadFrame('receive', isBinary ? 'binary' : 'text', toBuffer(data))));
+        up.on('message', (data, isBinary) => conn.arrived('receive', data, isBinary));
         up.on('ping', (d) => this.px.book.addFrame(ex, payloadFrame('receive', 'ping', toBuffer(d))));
         up.on('pong', (d) => this.px.book.addFrame(ex, payloadFrame('receive', 'pong', toBuffer(d))));
         up.once('close', (code, reason) => {
           st.serverClose ??= { code, reason: toBuffer(reason) };
+          conn.letGo();
         });
       }
-      ws.once('close', (code, reason) => this.onWsClosed(ex, code, toBuffer(reason)));
+      ws.once('close', (code, reason) => {
+        conn.letGo(); // recorded before the exchange ends
+        this.onWsClosed(ex, code, toBuffer(reason));
+      });
     });
   }
 

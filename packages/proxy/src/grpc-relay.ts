@@ -533,8 +533,8 @@ export class GrpcRelay {
     this.px.book.addNote(call.ex, text);
   }
 
-  /** abort(id) on a paused gRPC call: RST_STREAM CANCEL both ways. */
-  grpcAbort(call: GrpcCall): void {
+  /** abort(id) on a paused gRPC call, or one whose mock is still waiting: RST_STREAM CANCEL both ways. */
+  grpcAbort(call: GrpcCall, why = 'Aborted at a breakpoint.'): void {
     const { ex, up } = call;
     call.localReset = true;
     try {
@@ -544,7 +544,7 @@ export class GrpcRelay {
     }
     this.grpcReset(call, http2.constants.NGHTTP2_CANCEL);
     if (call.isLive()) {
-      ex.error = 'Aborted at a breakpoint.';
+      ex.error = why;
       this.px.book.finish(ex, 'aborted');
     }
   }

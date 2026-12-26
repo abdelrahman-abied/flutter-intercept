@@ -74,6 +74,7 @@ describe('approval gate', () => {
     expect(cleanText('a\u0000b\u200bc')).toBe('a b c');
     expect(matchLabel({ ...mock('a'), match: { url: 'https://api/*', method: 'post' } })).toBe('POST https://api/*');
     expect(matchLabel(mock('a'))).toBe('any method https://api.example.com/a');
+    expect(matchLabel({ ...mock('a'), match: { url: 'wss://api/*', message: 'or\nder' } })).toBe('any method wss://api/* (messages with "or der")');
   });
 });
 

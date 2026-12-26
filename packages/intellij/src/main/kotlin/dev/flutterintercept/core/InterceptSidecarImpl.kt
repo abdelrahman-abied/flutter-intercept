@@ -16,6 +16,7 @@ import dev.flutterintercept.sidecar.RpcTimeoutException
 import dev.flutterintercept.sidecar.SidecarProcess
 import dev.flutterintercept.sidecar.str
 import java.io.File
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
@@ -76,6 +77,10 @@ class InterceptSidecarImpl(private val project: Project) : InterceptSidecar, Dis
         webLaunchUrl?.let { params["webLaunchUrl"] = it }
         sidecar.notifyIfRunning("sessionStarted", params)
     }
+
+    // The text is the app's: never logged.
+    override fun sessionOutput(sessionId: String, text: String): CompletableFuture<*> =
+        sidecar.notifyIfRunning("sessionOutput", mapOf("sessionId" to sessionId, "text" to text))
 
     override fun sessionEnded(sessionId: String) {
         sidecar.notifyIfRunning("sessionEnded", mapOf("sessionId" to sessionId))

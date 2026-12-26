@@ -1,4 +1,4 @@
-// Builds dist/webview.js (IIFE, minified) + dist/webview.css for the extension.
+// Builds dist/webview.js (IIFE, minified) + dist/webview.css for the extension, and the PDF viewer's files (src/pdfBuild.mjs).
 //   node build.mjs          production bundle
 //   node build.mjs --watch  rebuild on change
 //   node build.mjs --dev    bundle + fake host, served at http://localhost:5178/dev/
@@ -7,6 +7,7 @@ import { readFileSync, statSync } from 'node:fs';
 import { gzipSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
+import { buildPdf } from './src/pdfBuild.mjs';
 
 const root = dirname(fileURLToPath(import.meta.url));
 const args = new Set(process.argv.slice(2));
@@ -49,9 +50,13 @@ function report() {
   }
 }
 
+// Loaded only for the pages of a PDF: neither part of webview.js nor of its size.
+const pdfBytes = await buildPdf(join(root, 'dist'));
+
 if (!watch) {
   await esbuild.build(app);
   report();
+  console.log(`dist/pdf*.js       ${(pdfBytes / 1024).toFixed(1).padStart(6)} kB  (loaded when the pages of a PDF are shown)`);
 } else {
   const ctxApp = await esbuild.context(app);
   await ctxApp.watch();

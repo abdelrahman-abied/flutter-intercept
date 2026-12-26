@@ -7,7 +7,8 @@
  *                             redeemed by GET only. Answers the page itself (no redirect) with a fresh per-page
  *                             WebSocket secret in `window.__FI_WS__`. Anything else at `/` (no token, used, expired,
  *                             unknown, or a reload) → 403 "open it again from the IDE".
- *   GET /webview.js|webview.css|theme.css   public bundle content (no secrets): no credentials needed
+ *   GET /webview.js|webview.css|theme.css   public bundle content (no secrets): no credentials needed; /pdf.js and
+ *                             /pdf.worker.js too, read from disk when the panel asks for them (CONTRACTS §26.8)
  *   GET /ws?t=<page secret>   WebSocket upgrade carrying HostMsg / ViewMsg JSON (one message per frame). A page secret
  *                             is valid while its page has a socket open, for 30 s after its last socket closed (the
  *                             view's reconnect backoff), and for 60 s after the page load if never used; at most 32
@@ -60,6 +61,9 @@ function tokenOk(given: string | null, token: string): boolean {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
+/** 1.8 MB that most people never ask for: not kept in memory. Fixed names, never a path from a request. */
+const ON_DEMAND: ReadonlyMap<string, string> = new Map([['/pdf.js', 'pdf.js'], ['/pdf.worker.js', 'pdf.worker.js']]);
+
 export const ONE_TIME_TTL_MS = 60_000;
 const MAX_ONE_TIME = 64;
 const MAX_PAGES = 32;
@@ -80,6 +84,7 @@ export function nonce(): string {
   return randomBytes(24).toString('base64url');
 }
 
+/** `worker-src blob:`: the PDF viewer's worker (CONTRACTS §26.8), started from text; it inherits this policy. */
 export function contentSecurityPolicy(origin: string, n: string): string {
   const ws = origin.replace(/^http:/, 'ws:');
   return [
@@ -89,6 +94,7 @@ export function contentSecurityPolicy(origin: string, n: string): string {
     `img-src ${origin} data:`,
     `font-src ${origin}`,
     `connect-src ${ws}`,
+    'worker-src blob:',
     "base-uri 'none'",
     "form-action 'none'",
     "frame-ancestors 'none'",
@@ -303,6 +309,14 @@ export class UiServer {
     if (p === '/theme.css') return send(200, themeCss(), 'text/css; charset=utf-8');
     const asset = this.assets.get(p);
     if (asset) return send(200, asset.body, asset.type);
+    const file = ON_DEMAND.get(p);
+    if (file) {
+      return fs.readFile(path.join(this.o.webviewDir, file), (err, body) => {
+        if (!err) return send(200, body, 'text/javascript; charset=utf-8');
+        this.o.log?.(`traffic UI: ${file} is missing from ${this.o.webviewDir}`);
+        send(404, 'Not Found');
+      });
+    }
     send(404, 'Not Found');
   }
 

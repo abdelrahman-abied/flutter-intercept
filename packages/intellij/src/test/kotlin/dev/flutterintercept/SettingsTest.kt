@@ -29,6 +29,7 @@ class SettingsTest {
         agentMcpPort = 50000
         autoPassthrough = false
         collectionDrift = false
+        appErrors = false
         nodePath = "/opt/homebrew/bin/node"
     }
 
@@ -41,6 +42,7 @@ class SettingsTest {
         assertEquals("/opt/homebrew/bin/node", back.nodePath)
         assertFalse(back.autoPassthrough)
         assertFalse(back.collectionDrift)
+        assertFalse(back.appErrors)
         assertEquals(2, back.clientCertificates.size)
         assertEquals("/k.pem", back.clientCertificates[1].key)
         assertEquals(s, back)
@@ -60,6 +62,7 @@ class SettingsTest {
         assertEquals(mapOf("enabled" to true, "decryptHosts" to emptyList<String>(), "trustOnSimulator" to false), m["grpc"])
         assertEquals("CONTRACTS §20.7: on by default", true, m["autoPassthrough"])
         assertEquals("CONTRACTS §23.3: on by default", true, m["collectionDrift"])
+        assertEquals("CONTRACTS §26.2: on by default", true, m["appErrors"])
     }
 
     @Test
@@ -67,7 +70,7 @@ class SettingsTest {
         val json = JsonLineRpc.GSON.toJsonTree(sample().toSidecarSettings(IdeHttpProxy("http://proxy.corp:3128", listOf("localhost")))).asJsonObject
         assertEquals(
             setOf("enabled", "port", "captureSource", "webEnabled", "nativeClients", "backgroundIsolates", "notifications", "contractCheck",
-                "collectionDrift", "rewriteLocalhost", "upstreamProxy", "upstreamProxyIgnoreCertErrors", "tlsPassthrough", "autoPassthrough", "clientCertificates", "grpc", "agent",
+                "collectionDrift", "appErrors", "rewriteLocalhost", "upstreamProxy", "upstreamProxyIgnoreCertErrors", "tlsPassthrough", "autoPassthrough", "clientCertificates", "grpc", "agent",
                 "ideHttpProxy"),
             json.keySet(),
         )
@@ -75,6 +78,7 @@ class SettingsTest {
         assertEquals(listOf("*.bank.example", "pinned.example"), json.getAsJsonArray("tlsPassthrough").map { it.asString })
         assertFalse(json.get("autoPassthrough").asBoolean)
         assertFalse(json.get("collectionDrift").asBoolean)
+        assertFalse(json.get("appErrors").asBoolean)
         val certs = json.getAsJsonArray("clientCertificates")
         assertEquals(setOf("host", "pfx"), (certs[0] as JsonObject).keySet())
         assertEquals(setOf("host", "cert", "key"), (certs[1] as JsonObject).keySet())

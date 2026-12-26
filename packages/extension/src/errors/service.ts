@@ -1,0 +1,370 @@
+/**
+ * CONTRACTS §26.2: the app errors of all sessions, for both hosts. No vscode, nothing on disk.
+ *
+ * The console gives the uncaught ones; the framework's come from the VM service (`flutterError`) where there is one, else from the
+ * console text too. Each error is linked (link.ts) 300 ms after it, when its answer and source have arrived, and once more after 2 s.
+ */
+import type { Exchange } from '@flutter-intercept/proxy';
+import { isGeneratedEntryFrame, parseDartStack, pickAppFrame } from '@flutter-intercept/proxy/source';
+import { ConsoleErrors, type CapturedError } from './console';
+import { linkError } from './link';
+import { fromFlutterError } from './structured';
+import { cleanLine, cleanText, copyOf } from './text';
+import type { AppError, AppErrorOccurrence, ErrorLink } from './types';
+
+export interface AppErrorService {
+  sessionStarted(id: string): void;
+  sessionEnded(id: string): void;
+  /** Whether the VM service's `Extension` stream of this session is being read. */
+  structured(id: string, on: boolean): void;
+  console(id: string, text: string, stream?: 'stdout' | 'stderr'): void;
+  /** `extensionData` of a `Flutter.Error` event. */
+  flutterError(id: string, data: unknown): void;
+  /** Oldest first, ≤ 100. An entry that didn't change is the same object. */
+  errors(): AppError[];
+  /** Whether an answer was seen that this error quotes; undefined = its answers haven't been looked at to the end yet (≤ about 2 s). */
+  quoting(id: string): boolean | undefined;
+  clear(): void;
+  dispose(): void;
+  /** At most every 250 ms. */
+  onDidChange(l: () => void): { dispose(): void };
+}
+
+export interface AppErrorDeps {
+  exchanges(): readonly Exchange[];
+  /** A line (1-based) of one of the project's own files (checkSourcePath), ≤ 1 000 chars. Asked up to ~60 times per error. */
+  sourceLine(uri: string, line: number): string | undefined;
+  appPackages(): readonly string[];
+  /** Every occurrence, before it is counted: who may not learn that two texts are equal can't use `errors()` (§26.12). */
+  occurred?(e: AppErrorOccurrence): void;
+  log?(m: string): void;
+  now?(): number;
+  /** The ids' counter, shared by the services of one host run: an id is never used for another error. */
+  ids?: { next: number };
+  setTimeout?(fn: () => void, ms: number): unknown;
+  clearTimeout?(handle: unknown): void;
+}
+
+const MAX_ERRORS = 100;
+const MAX_FRAMES = 60;
+const MAX_MESSAGE = 2000;
+/** Of a frame's `uri` and `fn`, each. */
+const MAX_NAME = 500;
+const CHANGE_MS = 250;
+const LINK_MS = 300;
+const LINK_AGAIN_MS = 2000;
+/** Linking may use a tenth of the time, whatever an app throws. */
+const REST = 9;
+/** The framework prints its errors as text only when it doesn't send them as events; this long an event may still come. */
+const TEXT_HOLD_MS = 1000;
+
+interface Session {
+  id: string;
+  console: ConsoleErrors;
+  reading: boolean;
+  /** An event has come: this app sends its framework errors as data. */
+  events: boolean;
+  held: Set<unknown>;
+}
+
+interface Entry {
+  error: AppError;
+  key: string;
+  session: Session;
+  run?: string;
+  /** The next look at the exchanges, for the occurrence at `at`. */
+  link?: { at: number; due: number; second: boolean };
+  /** An occurrence after that one. */
+  again?: number;
+  linkedAt: number;
+  /** Both looks of one occurrence are over; one of them found an answer that the text quotes. */
+  settled?: true;
+  quotes?: true;
+}
+
+export function createAppErrorService(deps: AppErrorDeps): AppErrorService {
+  const now = deps.now ?? Date.now;
+  const later = deps.setTimeout ?? ((fn: () => void, ms: number): unknown => setTimeout(fn, ms));
+  const cancel = deps.clearTimeout ?? ((h: unknown): void => clearTimeout(h as NodeJS.Timeout));
+
+  const sessions = new Map<string, Session>();
+  let entries: Entry[] = [];
+  const ids = deps.ids ?? { next: 1 };
+  let disposed = false;
+
+  /** What the host answers, or `instead` when it throws: its output is read on, whatever happens there. */
+  const ask = <T>(get: () => T, instead: T): T => {
+    try {
+      return get();
+    } catch (e) {
+      deps.log?.(`App errors: the host failed: ${e instanceof Error ? e.message : String(e)}`);
+      return instead;
+    }
+  };
+
+  // ---- telling the host
+
+  const listeners = new Set<() => void>();
+  let changeTimer: unknown;
+  let changePending = false;
+  let changedAt = -Infinity;
+  const changed = (): void => {
+    if (changePending || disposed) return;
+    changePending = true;
+    // Never from inside the call that caused it: a burst of output is one change.
+    changeTimer = later(() => {
+      changePending = false;
+      changedAt = now();
+      for (const l of [...listeners]) {
+        try {
+          l();
+        } catch (e) {
+          deps.log?.(`App errors: a listener failed: ${e instanceof Error ? e.message : String(e)}`);
+        }
+      }
+    }, Math.max(0, changedAt + CHANGE_MS - now()));
+  };
+
+  // ---- linking
+
+  let linkTimer: unknown;
+  let linkDue = Infinity;
+  let restUntil = 0;
+  const schedule = (): void => {
+    let due = Infinity;
+    for (const e of entries) if (e.link) due = Math.min(due, e.link.due);
+    due = Math.max(due, restUntil);
+    if (due === linkDue) return;
+    if (linkDue !== Infinity) cancel(linkTimer);
+    linkDue = due;
+    if (due !== Infinity) linkTimer = later(linkNow, Math.max(0, due - now()));
+  };
+
+  const linkNow = (): void => {
+    linkDue = Infinity;
+    const start = now();
+    const ready = entries.filter((e) => e.link && e.link.due <= start).sort((a, b) => a.link!.due - b.link!.due);
+    for (const e of ready) {
+      linkOne(e);
+      if (now() - start >= 5) break;
+    }
+    const end = now();
+    restUntil = end + Math.min(1000, (end - start) * REST);
+    schedule();
+  };
+
+  const linkOne = (e: Entry): void => {
+    const job = e.link;
+    if (!job) return;
+    let found: ErrorLink[] = [];
+    try {
+      found = linkError({ ...e.error, at: job.at }, deps.exchanges(), deps);
+    } catch (err) {
+      deps.log?.(`App errors: could not look for the response behind an error: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    e.linkedAt = now();
+    if (found.some((l) => l.evidence.some((x) => x.kind === 'quote'))) e.quotes = true;
+    const links = mergeLinks(found, e.error.links);
+    if (JSON.stringify(links) !== JSON.stringify(e.error.links)) {
+      e.error = { ...e.error, links };
+      changed();
+    }
+    if (!job.second && !found.some((l) => l.confidence === 'likely')) {
+      e.link = { at: job.at, due: Math.max(job.at + LINK_AGAIN_MS, e.linkedAt), second: true };
+    } else {
+      e.link = undefined;
+      e.settled = true;
+      if (e.again !== undefined) nextLink(e, e.again);
+    }
+  };
+
+  /** An error that comes again and again is looked at once every 2 s. */
+  const nextLink = (e: Entry, at: number): void => {
+    if (e.link) {
+      e.again = at;
+      return;
+    }
+    e.again = undefined;
+    e.link = { at, due: Math.max(at + LINK_MS, e.linkedAt + LINK_AGAIN_MS), second: false };
+  };
+
+  // ---- recording
+
+  /**
+   * Which start of the app this is, as far as the requests say (§26.5): the same error after a hot restart is a new one. With two
+   * sessions their requests are mixed, and nothing is said.
+   */
+  let runAt = -Infinity;
+  let run: string | undefined;
+  const currentRun = (at: number): string | undefined => {
+    if (sessions.size !== 1) return undefined;
+    if (at - runAt >= 100 || at < runAt) {
+      runAt = at;
+      run = undefined;
+      let newest = -Infinity;
+      const all = ask(deps.exchanges, []);
+      for (let i = all.length - 1; i >= Math.max(0, all.length - 50); i--) {
+        const x = all[i];
+        if (typeof x?.run === 'string' && x.startedAt > newest) [newest, run] = [x.startedAt, x.run];
+      }
+    }
+    return run;
+  };
+
+  const record = (session: Session, c: CapturedError): void => {
+    if (disposed) return;
+    const appPackages = ask(deps.appPackages, []);
+    // Our own entry's wrappers are in many stacks; they are noise there, and their path is absolute.
+    const frames = parseDartStack(c.stack, MAX_FRAMES * 2).filter((f) => !isGeneratedEntryFrame(f)).slice(0, MAX_FRAMES);
+    // They are slices of the stack's text, and would keep all of it for as long as the error is listed.
+    for (const f of frames) {
+      f.uri = copyOf(f.uri, MAX_NAME);
+      f.fn = copyOf(f.fn, MAX_NAME);
+    }
+    const appFrame = pickAppFrame(frames, appPackages);
+    const message = cleanText(c.message, MAX_MESSAGE) || 'Error without a message';
+    const top = appFrame === undefined ? undefined : frames[appFrame];
+    // `_FooState#1a2b3` is another object, not another error.
+    const key = [c.source, message.replace(/#[0-9a-f]{5}\b/g, '#'), top ? `${top.uri}:${top.line}:${top.column}` : ''].join('\n');
+    const inRun = currentRun(c.at);
+    const library = c.library && cleanLine(c.library, 200);
+    const widget = c.widget && cleanLine(c.widget, 200);
+    const seen: AppErrorOccurrence = {
+      at: c.at,
+      sessionId: session.id,
+      source: c.source,
+      message,
+      ...(library ? { library } : {}),
+      ...(widget ? { widget } : {}),
+      frames,
+      ...(appFrame !== undefined ? { appFrame } : {}),
+    };
+    ask(() => deps.occurred?.(seen), undefined);
+
+    const same = entries.find((e) => e.key === key && e.session === session && (e.run === inRun || e.run === undefined || inRun === undefined));
+    if (same) {
+      const { error } = same;
+      same.error = { ...error, at: Math.min(error.at, c.at), lastAt: Math.max(error.lastAt, c.at), count: error.count + 1 };
+      same.run ??= inRun;
+      nextLink(same, c.at);
+    } else {
+      const error: AppError = { ...seen, id: `err-${ids.next++}`, lastAt: c.at, count: 1, links: [] };
+      const entry: Entry = { error, key, session, linkedAt: -Infinity, ...(inRun !== undefined ? { run: inRun } : {}) };
+      nextLink(entry, c.at);
+      entries.push(entry);
+      if (entries.length > MAX_ERRORS) {
+        // The one that has been quiet the longest, not the one that began first.
+        const quiet = entries.reduce((a, b) => (b.error.lastAt < a.error.lastAt ? b : a));
+        entries = entries.filter((e) => e !== quiet);
+      }
+    }
+    schedule();
+    changed();
+  };
+
+  const fromConsole = (session: Session, c: CapturedError): void => {
+    if (c.source === 'unhandled' || !session.reading) return record(session, c);
+    if (session.events) return;
+    // The stream is being read, but this app may print its errors instead (`structuredErrors` off): wait for the event.
+    const timer = later(() => {
+      session.held.delete(timer);
+      if (!session.events) record(session, c);
+    }, TEXT_HOLD_MS);
+    session.held.add(timer);
+  };
+
+  const dropHeld = (s: Session): void => {
+    for (const t of s.held) cancel(t);
+    s.held.clear();
+  };
+
+  const endSession = (s: Session): void => {
+    s.console.end();
+    sessions.delete(s.id);
+  };
+
+  return {
+    sessionStarted(id) {
+      if (disposed) return;
+      const old = sessions.get(id);
+      if (old) endSession(old);
+      const session: Session = {
+        id,
+        reading: false,
+        events: false,
+        held: new Set(),
+        console: new ConsoleErrors({ onError: (e) => fromConsole(session, e), now, setTimeout: later, clearTimeout: cancel }),
+      };
+      sessions.set(id, session);
+    },
+    sessionEnded(id) {
+      const s = sessions.get(id);
+      if (s) endSession(s);
+    },
+    structured(id, on) {
+      const s = sessions.get(id);
+      if (!s) return;
+      s.reading = on;
+      if (!on) s.events = false;
+    },
+    console(id, text, stream) {
+      if (typeof text === 'string' && text) sessions.get(id)?.console.feed(text, stream);
+    },
+    flutterError(id, data) {
+      const s = sessions.get(id);
+      if (!s) return;
+      const e = fromFlutterError(data);
+      if (!e) return;
+      s.reading = true;
+      s.events = true;
+      dropHeld(s);
+      record(s, { ...e, at: now() });
+    },
+    quoting(id) {
+      const e = entries.find((x) => x.error.id === id);
+      return e?.quotes || (e?.settled ? false : undefined);
+    },
+    errors: () => entries.map((e) => e.error).sort((a, b) => a.at - b.at),
+    clear() {
+      // Also what has begun and isn't listed yet: it would turn up after the Clear.
+      for (const s of sessions.values()) {
+        s.console.dispose();
+        dropHeld(s);
+      }
+      if (!entries.length) return;
+      entries = [];
+      schedule();
+      changed();
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      for (const s of sessions.values()) {
+        s.console.dispose();
+        dropHeld(s);
+      }
+      sessions.clear();
+      entries = [];
+      schedule();
+      if (changePending) cancel(changeTimer);
+      listeners.clear();
+    },
+    onDidChange(l) {
+      listeners.add(l);
+      return { dispose: () => void listeners.delete(l) };
+    },
+  };
+}
+
+/**
+ * A newer look at one occurrence knows more (sources, later answers), so it replaces what was only `possible`; the `likely` ones of
+ * earlier occurrences stay behind the new ones. After those, what may explain this occurrence as well, if a fact speaks for it.
+ */
+function mergeLinks(found: ErrorLink[], known: ErrorLink[]): ErrorLink[] {
+  const out: ErrorLink[] = [];
+  const add = (l: ErrorLink): void => void (out.some((x) => x.exchangeId === l.exchangeId) || out.push(l));
+  for (const l of [...found, ...known]) if (l.confidence === 'likely') add(l);
+  if (!out.length) return found.length ? found : known;
+  for (const l of found) if (l.evidence.some((e) => e.kind !== 'call' && e.kind !== 'class')) add(l);
+  return out.slice(0, 3);
+}

@@ -202,12 +202,8 @@ export class GrpcWebFlow {
   /** CONTRACTS §19.1: grpcMock for a gRPC-Web call: HTTP 200, the request's variant, frames, then the trailer frame. */
   async answerGrpcWeb(ex: Exchange, flow: Flow, a: Extract<RuleAction, { kind: 'grpcMock' }>): Promise<CallbackRequestResult> {
     this.px.book.track(ex, flow);
-    if (a.delayMs && a.delayMs > 0) {
-      const from = performance.now();
-      await sleep(a.delayMs);
-      this.px.book.addPhase(ex, 'delayMs', performance.now() - from);
-      if (ex.state !== 'pending') return { response: 'close' };
-    }
+    const ended = a.delayMs && (await this.px.edits.mockDelay(ex, a.delayMs));
+    if (ended) return ended;
     const variant = flow.grpcWeb!;
     const code = a.code ?? 0;
     const messages = (a.messages ?? []).map((m) => Buffer.from(String(m), 'base64'));

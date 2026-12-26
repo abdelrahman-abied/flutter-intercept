@@ -1,5 +1,51 @@
 # Changelog
 
+## 0.18.0
+
+### Which response broke the app?
+
+- **App errors** lists the errors your app didn't catch, each with the request that caused it and the reason in words: *"`name` is
+  null in this response, the app expects String"*. Click the line of code, look at the request, or press **Mock this** to try
+  the fix. When the evidence is weak it says "possibly related".
+- **Resilience check** gives your app bad answers on purpose for the endpoints you pick (500, 401, no answer, offline, empty,
+  null fields) and shows which ones end in an app error. Only GET requests, and it never changes what your server gets.
+- **Screens and restarts**: each request shows the screen that was open (filter with `screen:/cart`), and a line in the list
+  marks where the app was restarted. **Since last restart** hides what came before.
+
+### WebSocket messages
+
+- **Send a message…** to the server, or to the app as if the server had sent it.
+- **Pause and edit messages**: a breakpoint on a `ws://` or `wss://` address holds each message, or only those that contain a
+  text. Change it, let it go or drop it.
+
+### Files
+
+- **Open file…** shows a HAR file from Chrome, Charles, Proxyman or a teammate in the same view: filter, compare it with live
+  requests, generate a model, or **Mock this**. Saved recordings open the same way.
+- **PDF pages** are shown in the panel with **Show pages**.
+
+### Lighter
+
+- Loading the extension takes almost 40 % less time, because the MCP server is loaded later and only when agents have access.
+- Long bodies stay out of the panel until you look at them: for 1000 answers of 100 KB, 2.4 MB of memory instead of 105 MB.
+
+### AI agents
+
+- New tool `list_app_errors`; `get_request` shows the errors a response caused and its screen, and `list_requests` filters
+  by `screen` and `sinceRestart`.
+- With redaction on, error texts are redacted like bodies. Once a rule has answered something, agents see less of them, so
+  that an error can't confirm a guess about a hidden value.
+
+### Security and fixes
+
+- A generated entry is never written through a link in the project, which could have led outside of it.
+- A redacted HAR file could still show a whole redirect address.
+- A wrong passphrase of a client certificate was sometimes reported as an unknown decoder problem.
+- When a launch can't be prepared, the app starts without interception and a message says why.
+- Colours of status codes, badges and error texts are easier to read in light themes.
+- In dark themes an empty round button looked like the chosen one, for example in the rule editor.
+- Reviewed independently before the release: docs/REVIEW-18.md.
+
 ## 0.17.0
 
 ### A calmer panel

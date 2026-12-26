@@ -68,6 +68,8 @@
             <separator/>
             <action id="FlutterIntercept.ConnectAgent" class="dev.flutterintercept.actions.ConnectAgentAction"
                     text="Connect AI Agent…" description="Copy the MCP setup for Claude Code, Cursor, Windsurf, Gemini CLI or another client"/>
+            <action id="FlutterIntercept.OpenHarFile" class="dev.flutterintercept.actions.OpenHarFileAction"
+                    text="Open HAR File…" description="Show the requests of a HAR file in the Flutter Intercept tool window"/>
             <action id="FlutterIntercept.ExportOpenApi" class="dev.flutterintercept.actions.ExportOpenApiAction"
                     text="Export Traffic as OpenAPI…" description="Write the recorded traffic to an OpenAPI 3.1 file"/>
             <action id="FlutterIntercept.ExportPostman" class="dev.flutterintercept.actions.ExportPostmanAction"

@@ -162,6 +162,13 @@ describe('host patterns, TLS record finder, replay schedule, noProxy (unit)', ()
     expect(new AppDataFinder().push(cut)).toBe(9);
   });
 
+  it('CONTRACTS §26.6: a message sent from the panel starts no turn, one the app never got is not played', () => {
+    const f = (dir: Frame['dir'], at: number, text: string, kind: Frame['kind'] = 'text'): Frame => ({ dir, at, kind, text, size: text.length });
+    const s = wsScript([{ ...f('send', 0, 'mine'), injected: true }, f('receive', 10, 'to mine'), { ...f('send', 20, 'q'), dropped: true }, { ...f('receive', 30, 'held back'), dropped: true }, { ...f('receive', 40, 'from the panel'), injected: true }]);
+    expect(s.opening.map((x) => x.frame.text)).toEqual(['to mine']);
+    expect(s.replies.map((r) => r.map((x) => x.frame.text))).toEqual([['from the panel']]);
+  });
+
   it('replay schedules: gaps kept up to 5 s, negative gaps clamped, keyed to client messages', () => {
     const ev = (at: number, text: string): Frame => ({ dir: 'receive', at, kind: 'event', text, size: text.length });
     expect(sseSchedule([ev(1000, 'a'), ev(1300, 'b'), ev(60_000, 'c'), ev(50_000, 'd')]).map((s) => s.delayMs)).toEqual([0, 300, MAX_REPLAY_GAP_MS, 0]);

@@ -188,8 +188,10 @@ export function utf8ByteLength(s: string): number {
 }
 
 const sizeCache = new WeakMap<Body, number>();
+/** Decoded size; of an omitted body (CONTRACTS §26.10) what the host says. */
 export function bodyByteLength(body: Body | undefined): number | undefined {
   if (!body) return undefined;
+  if (body.omitted) return body.bytes ?? 0;
   let n = sizeCache.get(body);
   if (n === undefined) {
     n = body.encoding === 'base64' ? base64ByteLength(body.text) : utf8ByteLength(body.text);

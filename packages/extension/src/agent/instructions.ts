@@ -32,9 +32,10 @@ export const AGENT_SECTION = [
   '1. Start the app with `launch_app` (or the user presses F5); `get_status` lists sessions. Code changed: `hot_restart`.',
   '2. Trigger the flow, then `wait_for_request` with a URL glob (`*` = any characters, e.g. `*/api/login*`; no',
   '   regexes) and inspect the result with `get_request`: method, URL, headers, request body, status and response.',
-  '3. `list_requests` (filter by url, method, status, state, `kind`, `graphqlOperation`) gives an overview.',
+  '3. `list_requests` (filter by url, method, status, state, `kind`, `screen`, `sinceRestart`) gives an overview.',
   '- `get_request_source` gives the Dart file:line that sent a request (path relative to the project).',
   '- Slow calls: `list_requests` with `slowerThanMs`, then `get_request` `timings` (dns, connect, tls, wait, …).',
+  '- The app shows an error or an empty screen: `list_app_errors` gives the error, its line and the response behind it.',
   '- Wasted requests (duplicate, N+1): `list_requests` `issue: "any"`. It worked before? `get_request` `compareWith`.',
   '- `take_screenshot` shows what the app displays now (the user confirms each one) plus the last requests.',
   '- Large JSON bodies, model classes: `get_body_shape` gives keys, types and array lengths without the values.',
@@ -82,8 +83,7 @@ export const AGENT_SECTION = [
   '  `[agent] …`; rules with `times`/`ttlMs` remove themselves), stop `replay_recording` and reset',
   '  `simulate_network` to `none`. Shared rules (`shared: true`, from `.vscode/flutter-intercept.json`) are the team\'s.',
   '- Secrets (auth headers, cookies, tokens, passwords) appear as `[redacted]`. That is intentional.',
-  '- Release builds are never intercepted (use debug or profile). Write tools may ask the user to confirm; the user',
-  '  can make agent access read-only or turn it off.',
+  '- Release builds are never intercepted (use debug or profile). Write tools may ask the user to confirm.',
   SECTION_END,
 ].join('\n');
 

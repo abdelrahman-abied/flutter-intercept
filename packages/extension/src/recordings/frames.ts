@@ -57,6 +57,8 @@ export function copyFrame(f: Frame): Frame {
   if (f.compressed) out.compressed = true;
   if (f.sizeUnknown) out.sizeUnknown = true;
   if (f.edited) out.edited = true;
+  if (f.dropped) out.dropped = true; // CONTRACTS §26.6: WebSocket only (dropped gRPC messages are left out before)
+  if (f.injected) out.injected = true;
   return out;
 }
 
@@ -133,9 +135,20 @@ function validFrame(v: unknown, kind: StreamKind, where: string): Frame {
     }
     f.id = v.id;
   }
-  for (const flag of ['compressed', 'sizeUnknown', 'edited'] as const) {
+  for (const flag of ['compressed', 'sizeUnknown'] as const) {
     if (v[flag] === undefined) continue;
     if (fk !== 'message' || v[flag] !== true) fail(`${where}.${flag}`, 'must be true, on a gRPC message frame');
+    f[flag] = true;
+  }
+  const wsMessage = kind === 'websocket' && (fk === 'text' || fk === 'binary');
+  if (v.edited !== undefined) {
+    if (!(fk === 'message' || wsMessage) || v.edited !== true) fail(`${where}.edited`, 'must be true, on a WebSocket or gRPC message');
+    f.edited = true;
+  }
+  // CONTRACTS §26.6
+  for (const flag of ['dropped', 'injected'] as const) {
+    if (v[flag] === undefined) continue;
+    if (!wsMessage || v[flag] !== true) fail(`${where}.${flag}`, 'must be true, on a WebSocket message');
     f[flag] = true;
   }
   if (v.closeCode !== undefined) {

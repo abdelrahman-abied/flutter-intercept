@@ -1,9 +1,11 @@
 /** Edit & resend (CONTRACTS §9.3 `send`, gRPC §18.4) and snippets. Split out of ../state.ts (QUALITY-1 Q6). */
 import { GRPC_SEND_MAX_MESSAGES } from '@flutter-intercept/proxy/grpc-meta';
+import { clipName } from '../collections';
 import { type GrpcDecodeEntry, decodedMessages, isGrpc } from '../grpc';
-import type { Exchange, SendDraft, SnippetFormat } from '../protocol';
-import { type Headers, isAbsoluteUrl, isPaused } from '../util';
-import type { Composer, GrpcComposer, HeaderRow } from './core';
+import type { Exchange, SendDraft, SnippetFormat, ViewMsg } from '../protocol';
+import { type Headers, isAbsoluteUrl, isPaused, splitUrl } from '../util';
+import { bodyText, withBodies } from './bodies';
+import type { Composer, GrpcComposer, HeaderRow, State } from './core';
 import { headersToRows, rowsToRecord } from './drafts';
 import { grpcMessageError } from './ruleForm';
 
@@ -57,15 +59,42 @@ export function composerFromExchange(ex: Exchange, decode?: GrpcDecodeEntry): Co
     };
   }
   const bodyNote = unsendableBody(ex);
-  const text = !bodyNote && ex.requestBody ? ex.requestBody.text : '';
+  // CONTRACTS §26.10: an omitted body is filled in when it is here (composerWithBody); until then composerWaits().
+  const text = !bodyNote && ex.requestBody && !ex.requestBody.omitted ? ex.requestBody.text : '';
   return {
     resentFrom: ex.id,
     draft: { kind: 'request', method: ex.method, url: ex.url, headers: headersToRows(ex.requestHeaders), body: text },
     bodyNote,
-    originalBody: bodyNote ? undefined : text,
+    originalBody: bodyNote || ex.requestBody?.omitted ? undefined : text,
     open: true,
     sending: false,
   };
+}
+
+/** The original request's body was omitted and isn't here yet: the draft can't be sent, or it would go without its body. */
+export function composerWaits(c: Composer): c is Composer & { resentFrom: string } {
+  return c.resentFrom !== undefined && !c.grpc && c.bodyNote === undefined && c.originalBody === undefined;
+}
+
+const BODY_GONE = 'The original body is no longer available — it is not included.';
+export const BODY_LATE = "The original body didn't arrive — it is not included.";
+
+/** A `bodies` answer for `id` came: the waiting composer gets the body, or the reason why it goes without. */
+export function composerWithBody(c: Composer | undefined, id: string, state: Pick<State, 'bodies'>): Composer | undefined {
+  if (!c || !composerWaits(c) || c.resentFrom !== id) return c;
+  const read = bodyText({ id, requestBody: { text: '', encoding: 'utf8', omitted: true } }, 'request', state);
+  if (read.kind === 'omitted') return c;
+  if (read.kind === 'gone' || !read.body) return { ...c, bodyNote: BODY_GONE };
+  const bodyNote = unsendableBody({ requestBody: read.body });
+  if (bodyNote) return { ...c, bodyNote };
+  return { ...c, originalBody: read.body.text, draft: { ...c.draft, body: read.body.text } };
+}
+
+/** The body didn't come: the draft can be sent without it, and says so. "Try again" waits once more (`undefined`). */
+export function composerLate(c: Composer | undefined, late: boolean): Composer | undefined {
+  if (!c) return c;
+  if (late) return composerWaits(c) ? { ...c, bodyNote: BODY_LATE } : c;
+  return c.bodyNote === BODY_LATE ? { ...c, bodyNote: undefined } : c;
 }
 
 export function blankComposer(): Composer {
@@ -133,7 +162,10 @@ export function grpcUnsendable(ex: Exchange): string | undefined {
   return isGrpc(ex) ? grpcRequestMessages(ex).problem : undefined;
 }
 
-/** One-click "Resend": the recorded request as is. undefined when its body can't be reproduced. */
+/**
+ * One-click "Resend": the recorded request as is. undefined when its body can't be reproduced, also when it was omitted and
+ * isn't here yet (`resend` waits for it).
+ */
 export function resendRequest(ex: Exchange): SendDraft | undefined {
   if (isGrpc(ex)) {
     if (!canResend(ex)) return undefined;
@@ -142,11 +174,57 @@ export function resendRequest(ex: Exchange): SendDraft | undefined {
     const rows = grpcSendHeaders(ex.requestHeaders);
     return { method: 'POST', url: ex.url, ...(rows.length ? { headers: rowsToRecord(rows) } : {}), grpc: { messages } };
   }
-  if (!canResend(ex) || unsendableBody(ex)) return undefined;
+  if (!canResend(ex) || unsendableBody(ex) || ex.requestBody?.omitted) return undefined;
   const req: SendDraft = { method: ex.method, url: ex.url };
   if (Object.keys(ex.requestHeaders).length) req.headers = ex.requestHeaders;
   if (ex.requestBody?.text) req.body = ex.requestBody.text;
   return req;
+}
+
+// ---------------------------------------------------------------- resend with an omitted body (CONTRACTS §26.10)
+
+/** Exchanges "Resend" was pressed on whose body is still on the way, and since when. */
+const resends = new Map<string, { ex: Exchange; at: number }>();
+/** How long "Resend" and "Edit and resend" wait for the body. A request that goes out long after the click would be a surprise. */
+export const RESEND_WAIT_MS = 10_000;
+
+/** What to show when a request isn't sent again; `title` names the whole address. */
+export interface NotSent { text: string; title: string }
+const notSent = (ex: Exchange, why: string): NotSent => {
+  const route = `${ex.method} ${splitUrl(ex.url).path.split('?')[0] || '/'}`;
+  return { text: `Not sent again: the body of ${clipName(route, 60)} ${why}.`, title: `Not sent again: the body of ${ex.method} ${ex.url} ${why}.` };
+};
+const LATE = "didn't arrive in time";
+
+/** "Resend": at once, or as soon as the request's body is here. `onLate`: it didn't come, and nothing was sent. */
+export function resend(ex: Exchange, state: Pick<State, 'bodies'>, post: (m: ViewMsg) => void, onLate: (problem: NotSent) => void): void {
+  const request = resendRequest(withBodies(ex, state));
+  if (request) post({ type: 'send', request, resentFrom: ex.id });
+  else if (canResend(ex) && !unsendableBody(ex) && ex.requestBody?.omitted) {
+    const wait = { ex, at: Date.now() };
+    resends.set(ex.id, wait);
+    post({ type: 'getBodies', id: ex.id });
+    setTimeout(() => {
+      if (resends.get(ex.id) !== wait) return; // sent, or pressed again
+      resends.delete(ex.id);
+      onLate(notSent(ex, LATE));
+    }, RESEND_WAIT_MS);
+  }
+}
+
+/** Sends what waited for a body that is here now; what to show when one can't be sent. */
+export function sendWaiting(state: Pick<State, 'bodies'>, post: (m: ViewMsg) => void): NotSent | undefined {
+  let problem: NotSent | undefined;
+  for (const [id, { ex, at }] of resends) {
+    const late = Date.now() - at > RESEND_WAIT_MS;
+    const read = bodyText(ex, 'request', state);
+    if (read.kind === 'omitted' && !late) continue;
+    resends.delete(id);
+    const request = late ? undefined : resendRequest(withBodies(ex, state));
+    if (request) post({ type: 'send', request, resentFrom: id });
+    else problem = notSent(ex, late ? LATE : 'is no longer available');
+  }
+  return problem;
 }
 
 /** Who sent an exchange that the app didn't (list badge + detail line). */

@@ -200,20 +200,20 @@ describe('trace sink and x-fi-id', () => {
     const j = new TraceJoin(3, 1000);
     for (let i = 0; i < 5; i++) j.exchange(`waiting-${i}`, `ex${i}`, [], 0);
     expect(j.pending.exchanges).toBe(3);
-    expect(j.trace('waiting-0', STACK, [], 1).exchangeIds).toEqual([]); // evicted (oldest)
-    expect(j.trace('waiting-4', STACK, [], 2).exchangeIds).toEqual(['ex4']);
+    expect(j.trace('waiting-0', { stack: STACK }, [], 1).exchangeIds).toEqual([]); // evicted (oldest)
+    expect(j.trace('waiting-4', { stack: STACK }, [], 2).exchangeIds).toEqual(['ex4']);
     expect(j.exchange('waiting-4', 'ex-redirect', [], 3)).toBeDefined(); // same id again (redirect)
     expect(j.exchange('waiting-4', 'ex-late', [], 5000)).toBeUndefined(); // trace expired
-    j.trace('t1', STACK, [], 10_000);
+    j.trace('t1', { stack: STACK }, [], 10_000);
     expect(j.exchange('t1', 'a', [], 10_500)).toBeDefined();
     expect(j.exchange('t1', 'b', [], 11_001)).toBeUndefined();
-    for (let i = 0; i < 10; i++) j.trace(`many-${i}`, STACK, [], 20_000);
+    for (let i = 0; i < 10; i++) j.trace(`many-${i}`, { stack: STACK }, [], 20_000);
     expect(j.pending.traces).toBe(3);
     // nobody waiting: stored raw, not parsed
-    expect(j.trace('unasked-1', STACK, [], 20_000).info).toBeUndefined();
+    expect(j.trace('unasked-1', { stack: STACK }, [], 20_000).info).toBeUndefined();
     // total size budget for raw stacks
     const small = new TraceJoin(100, 60_000, 1000);
-    for (let i = 0; i < 5; i++) small.trace(`sized-${i}`, 'x'.repeat(400), [], 0);
+    for (let i = 0; i < 5; i++) small.trace(`sized-${i}`, { stack: 'x'.repeat(400) }, [], 0);
     expect(small.pending.traces).toBe(2);
   });
 });

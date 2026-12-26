@@ -11,6 +11,8 @@ export const DEFAULT_MCP_PORT = 47823;
 export type EffectiveSidecarSettings = SidecarSettings & {
   /** CONTRACTS §23.3: compare real server JSON answers with linked collections' examples. Default true. */
   collectionDrift: boolean;
+  /** CONTRACTS §26.2: uncaught errors of the app, linked to its requests. Default true. */
+  appErrors: boolean;
 };
 
 export const DEFAULT_SETTINGS: EffectiveSidecarSettings = {
@@ -23,6 +25,7 @@ export const DEFAULT_SETTINGS: EffectiveSidecarSettings = {
   notifications: 'errors',
   contractCheck: true,
   collectionDrift: true,
+  appErrors: true,
   rewriteLocalhost: true,
   upstreamProxyIgnoreCertErrors: false,
   tlsPassthrough: [],
@@ -70,6 +73,7 @@ export function normalizeSettings(raw: unknown): EffectiveSidecarSettings {
     notifications: oneOf(s.notifications, ['errors', 'all', 'off'] as const, d.notifications),
     contractCheck: bool(s.contractCheck, d.contractCheck),
     collectionDrift: bool(s.collectionDrift, d.collectionDrift),
+    appErrors: bool(s.appErrors, d.appErrors),
     rewriteLocalhost: bool(s.rewriteLocalhost, d.rewriteLocalhost),
     ...(upstream ? { upstreamProxy: upstream } : {}),
     upstreamProxyIgnoreCertErrors: bool(s.upstreamProxyIgnoreCertErrors, d.upstreamProxyIgnoreCertErrors),

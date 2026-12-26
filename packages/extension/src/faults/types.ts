@@ -1,0 +1,41 @@
+/** CONTRACTS §26.9: the resilience check. No vscode, no Node APIs. */
+
+export const FAULT_CASES = ['error-500', 'unauthorized', 'timeout', 'offline', 'empty', 'null-fields'] as const;
+export type FaultCase = (typeof FAULT_CASES)[number];
+export type FaultState = 'waiting' | 'testing' | 'ok' | 'error' | 'not-applicable' | 'not-called';
+
+export interface FaultResult {
+  state: FaultState;
+  /** The request that got the bad answer. */
+  exchangeId?: string;
+  /** The app error it led to. */
+  errorId?: string;
+}
+
+export interface FaultEndpoint {
+  key: string;
+  method: string;
+  host: string;
+  /** `routeTemplate`, no query values. */
+  route: string;
+  cases: Partial<Record<FaultCase, FaultResult>>;
+}
+
+export interface FaultRun {
+  state: 'running' | 'done' | 'stopped';
+  /** Hot restart before every case. */
+  restart: boolean;
+  startedAt: number;
+  endpoints: FaultEndpoint[];
+  /** Why it stopped by itself, e.g. the restart failed. One readable sentence. */
+  problem?: string;
+}
+
+/** An endpoint the user can choose. */
+export interface FaultCandidate {
+  key: string;
+  method: string;
+  host: string;
+  route: string;
+  count: number;
+}

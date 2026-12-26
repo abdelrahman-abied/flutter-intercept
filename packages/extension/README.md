@@ -38,6 +38,15 @@ and the traffic shows up.
 - Keyboard navigation and a resizable detail pane.
 - **Issues** counts requests your app could avoid: the same request sent again, and one request per item of a list
   (N+1), with the line of code that sends them ([details](#find-duplicate-requests-and-n1)).
+- Each request shows the **screen** that was open when the app sent it, and a line marks where the app was restarted.
+
+**App errors: which response broke the app?**
+- **App errors** lists the errors your app didn't catch, each with the request that caused it and the reason, for example
+  "`name` is null in this response, the app expects String" ([details](#find-the-response-that-broke-the-app)).
+- **Resilience check** gives the app bad answers on purpose and shows which ones it can't take
+  ([details](#check-how-the-app-takes-bad-answers)).
+- Errors are read from the debug console and the Dart VM service, and kept in memory only. Turn it off with
+  `flutterIntercept.appErrors`.
 
 **Mock from a collection — no test server needed**
 - Point Flutter Intercept at your team's Postman collection (v2.0 / v2.1), OpenAPI 3 or Swagger 2.0 document (JSON or
@@ -106,6 +115,8 @@ and the traffic shows up.
 **WebSockets, SSE and GraphQL**
 - WebSocket connections and Server-Sent Events streams are recorded message by message, live, in a **Messages**
   tab. Block and fault rules work on sockets.
+- **Send a message…** on an open WebSocket, or pause, change and drop its messages with a breakpoint
+  ([details](#send-pause-and-edit-websocket-messages)).
 - GraphQL requests show their operation name; filter with `op:getUser` and match rules to one operation.
 
 **gRPC**
@@ -175,13 +186,14 @@ and the traffic shows up.
 
 **Request and response details**
 - Headers and bodies. gzip/deflate/br are decoded and JSON shows as a collapsible tree.
-- Previews for images and SVG, the parts of an uploaded form (text, images, files), and a card for PDF files. **Open**
+- Previews for images and SVG, the parts of an uploaded form (text, images, files), and the pages of PDF files. **Open**
   shows an image or PDF in its viewer; **Save…** writes any body, or one part of an upload, to a file
   ([details](#preview-open-and-save-files)).
 - **Decode** shows what a JWT says, and whether it had expired when it was sent
   ([details](#read-a-token-jwt)).
 - **Compare** puts two requests side by side in VS Code's diff editor, secrets hidden
   ([details](#compare-two-requests)).
+- **Open file…** shows a HAR file or a saved recording in the same view ([details](#open-a-har-file)).
 
 ![An uploaded form: its JSON part, a preview of the attached photo and a PDF file, each with Open and Save](media/screenshots/previews-dark.png)
 
@@ -311,7 +323,8 @@ Cursor, Windsurf, and any client that speaks MCP (Model Context Protocol).
 | What the agent can do | Tool |
 | --- | --- |
 | See whether the proxy and app sessions are running | `get_status` |
-| List recent requests (filter by URL, method, status, state), or only duplicate and N+1 requests (`issue`) | `list_requests` |
+| List recent requests (filter by URL, method, status, state, `screen`, `sinceRestart`), or only duplicate and N+1 requests (`issue`) | `list_requests` |
+| See the app's uncaught errors, with the line of code and the response that probably caused each | `list_app_errors` |
 | Read one request in full (headers, bodies, timing phases, script log, error), or what differs from another one (`compareWith`) | `get_request` |
 | Wait until the app makes a matching request (with a timeout) | `wait_for_request` |
 | See requests paused at a breakpoint | `list_paused` |
@@ -618,7 +631,7 @@ You'll narrow a busy list down to the requests you care about.
    - `m:POST` (method), `s:404`, `s:4xx` or `s:error` (status);
    - `t:json` (also `html`, `image`, `text`, `xml`, `binary`, `grpc`, `other`);
    - `body:token` or `body:"a phrase"`, `h:authorization` or `h:name=value`;
-   - `state:paused` (also `mocked`, `blocked`, `error`, `simulated`, `resent`), `src:login_page.dart`;
+   - `state:paused` (also `mocked`, `blocked`, `error`, `simulated`, `resent`), `src:login_page.dart`, `screen:/cart`;
    - `contract:error` (also `warning`, `ok`, `unchecked`): the [model check](#check-responses-against-your-models);
    - `kind:ws` (also `sse`, `http`, `tunnel`, `grpc`), `op:getUser` (GraphQL), `cors:problem` (also `ok`,
      `preflight`, `patched`), `captured:native`, `browser:internal` (or `app`);
@@ -923,7 +936,7 @@ You'll look at the files your app uploads and downloads.
 2. Each part is a row with its field name, file name, type and size. Text and images are shown right there.
 3. Click **Open** next to an image or a PDF to see it in full, or **Save…** to keep it.
 4. Select a response that is an image, an SVG or a PDF. An SVG has **Preview** and **Source**; a PDF shows a card with
-   **Open** and **Save…**.
+   **Show pages**, **Open** and **Save…**.
 
 **You should see:** the image in an editor tab, or the PDF in your PDF viewer. **Save…** asks for a place first and
 suggests the file's own name.
@@ -932,7 +945,8 @@ suggests the file's own name.
 file would end up in git, you're asked first: it holds data from your traffic.
 
 **Note:** an SVG that repeats its own parts very many times, or an image over 100 megapixels, isn't drawn, because it could
-freeze the panel. The panel says so, and you can still read an SVG's source or save the file.
+freeze the panel. The panel says so, and you can still read an SVG's source or save the file. The same goes for a PDF page
+that is too complex. PDF pages don't show form fields, comments and some kinds of pictures and fonts; **Open** shows them all.
 
 ### Read a token (JWT)
 
@@ -979,6 +993,44 @@ You'll find requests your app sends for nothing.
 **Tip:** a common cause of duplicates is a request started in `build()`, or two widgets that load the same data. Retries
 after an error, paging and search while typing are not reported, and a parameter that only gets past a cache (`?_=…`)
 doesn't make requests different. With redaction on, agents don't get issues about requests a rule answered or changed.
+
+### Find the response that broke the app
+
+You'll go from a red screen to the answer that caused it.
+
+1. Use the app until something fails, for example with `type 'Null' is not a subtype of type 'String'`.
+2. Click **App errors** in the filter row (it only appears when there are any).
+3. Each error shows its message, how often it came, the line of your code, and the request it points to with the reason.
+4. Click the line to open it, or **Show request** to see the answer. The request itself says **Likely caused an app error**.
+5. Press **Mock this** to change the answer, fix your model, and try again.
+
+**You should see:** for example "`name` is null in this response, the app expects String; same function `UserApi.me`".
+
+![App errors: each error with the line of code and the request that caused it, and why](media/screenshots/app-errors-dark.png)
+
+**Tip:** "possibly related" means the evidence is weak, and an error without a request has nothing to do with your traffic as
+far as we can tell. Errors your app catches itself aren't listed. **Hide** the ones you know. With several apps running, an
+error can point to a request of the other one.
+
+### Check how the app takes bad answers
+
+You'll find out which screens can't handle an error before your users do.
+
+1. Use the app, so that its requests are in the list. Then click **Resilience check** (the shield).
+2. Choose the endpoints and the bad answers: **500 error**, **401 unauthorized**, **Timeout**, **Offline**, **Empty answer** or
+   **Null fields**.
+3. Click **Start** and go on using the app. Each test runs the next time the app asks for that endpoint. For requests the app
+   sends when it starts, turn on **Restart the app between tests** (VS Code only).
+4. Open a cell of the result to see the request or the app error.
+
+**You should see:** a table that says for each endpoint and bad answer whether the app was ok or ended in an error.
+**Copy report** copies it as Markdown, with routes but no values.
+
+![Resilience check: endpoints and bad answers in a table, three of them ended in an app error](media/screenshots/resilience-check-dark.png)
+
+**Tip:** a bar says that the app is getting bad answers on purpose, and **Stop** ends it at once. Only GET requests with a JSON
+answer are offered, and nothing that reaches your server is changed. The check never touches your rules. If two apps run, the
+first one that asks for the endpoint gets the bad answer.
 
 ### Simulate a slow, flaky or offline network
 
@@ -1130,6 +1182,38 @@ You'll follow a live socket or event stream message by message.
 
 **Tip:** filter the list with `kind:ws` or `kind:sse`. Block and **Fault** rules work on sockets, so you can test
 reconnects; mocks and resend don't. Each message keeps up to 64 KB; older ones are dropped on long connections.
+
+### Send, pause and edit WebSocket messages
+
+You'll test what your app does with a message the server rarely sends.
+
+1. Select an open WebSocket (its row shows **WS**) and open **Messages**.
+2. Click **Send a message…**, choose **↓ To the app** or **↑ To the server**, write it and send it.
+3. To hold messages instead, right-click the row and choose **Break on this**. The rule's address starts with `wss://`. In
+   **Rules** you can fill in **Only messages that contain**, for example `"type":"price"`.
+4. When a message is held, change it and click **Resume with edit**, or use **Resume unchanged** or **Drop message**.
+
+**You should see:** messages you sent, changed or dropped marked as such in the list.
+
+![A held WebSocket message, edited before the server gets it](media/screenshots/websocket-edit-dark.png)
+
+**Tip:** later messages in the same direction wait behind the held one, and the other direction goes on. If a message had
+already gone on when you decided, the panel says so and nothing happens to the next one. Agents can't send, hold or
+change WebSocket messages.
+
+### Open a HAR file
+
+You'll look at traffic from a browser, another tool or a teammate next to your own.
+
+1. Click **Open file…** in the toolbar (or run **Flutter Intercept: Open HAR File…**) and pick a `.har` file. For a saved
+   recording, click **Open** in the **Recordings** tab.
+2. Filter it, read it, copy from it, generate a model or a fixture, or **Mock this**.
+3. Compare one of its requests with a live one: **Select for compare**, go **Back to live**, then **Compare with…**.
+
+**You should see:** a bar that says an opened file is shown. Live traffic goes on meanwhile.
+
+**Tip:** a file can be up to 100 MB. Its requests never get into exports, recordings, issues or what agents see. HAR files often
+hold passwords and tokens, so think before you share one.
 
 ### Work with GraphQL operations
 

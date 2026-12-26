@@ -1,6 +1,7 @@
 /**
  * Bottom-panel WebviewView hosting packages/webview (copied to dist/webview/ by build.mjs).
- * HTML template and CSP exactly as in docs/spikes/webview.md / CONTRACTS §4.
+ * HTML template and CSP exactly as in docs/spikes/webview.md / CONTRACTS §4, plus `worker-src blob:` for the PDF viewer (§26.8):
+ * its worker is started from text that a script with the nonce brought, and it inherits this policy, so it has no network.
  */
 import * as crypto from 'crypto';
 import * as vscode from 'vscode';
@@ -22,7 +23,7 @@ export function webviewHtml(args: { cspSource: string; nonce: string; scriptUri:
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${cspSource}; script-src 'nonce-${n}'; img-src ${cspSource} data:; font-src ${cspSource};">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${cspSource}; script-src 'nonce-${n}'; img-src ${cspSource} data:; font-src ${cspSource}; worker-src blob:;">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <link rel="stylesheet" href="${styleUri}">
   <title>Flutter Intercept</title>

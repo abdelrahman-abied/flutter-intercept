@@ -4,8 +4,8 @@
 import type { AuthAnalysis } from '../../analysis/types';
 import { isRecordable } from '../../ui/controller';
 import { redactText } from '../redact';
-import { MAX_DIFF_ENTRIES, ToolInput } from '../schema';
-import { AgentToolError, ToolResult } from '../types';
+import type { ToolInput } from '../schema';
+import { AgentToolError, MAX_DIFF_ENTRIES, ToolResult } from '../types';
 import { streamCounts } from '../shared';
 import type { AgentViews } from '../views';
 import type { ToolHandlers } from './types';

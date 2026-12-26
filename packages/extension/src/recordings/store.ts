@@ -21,7 +21,7 @@ import * as path from 'path';
 import { randomBytes } from 'crypto';
 import type { Exchange, ReplayOptions } from '@flutter-intercept/proxy';
 import { redactExchange } from '../agent/samples';
-import { redactText } from '../agent/redact';
+import { redactText, redactUrl } from '../agent/redact';
 import { MAX_NOTE_CHARS, MAX_NOTES } from '@flutter-intercept/proxy/grpc-meta';
 import { capFrames, copyFrame, redactFrame } from './frames';
 import { diff, diffText } from './diff';
@@ -138,6 +138,7 @@ export function slugify(name: string): string {
  */
 export function recordedExchange(e: Exchange, redact = false, grpc?: RecordingGrpc): RecordedExchange {
   const out = recordedExchangeInner(e, redact, grpc);
+  if (redact && out.screen) out.screen = redactText(redactUrl(out.screen)).slice(0, 200);
   if (redact && out.notes) out.notes = out.notes.map((n) => redactText(n));
   return out;
 }
@@ -176,6 +177,7 @@ function pick(e: Exchange): Exchange {
     ...(e.simulated ? { simulated: e.simulated } : {}),
     ...(e.initiator ? { initiator: e.initiator } : {}),
     ...(e.graphql ? { graphql: e.graphql } : {}),
+    ...(e.screen ? { screen: e.screen } : {}), // CONTRACTS §26.5
     // CONTRACTS §19.4 (redacted in `recordedExchange` when saving redacted)
     ...(e.notes?.length ? { notes: e.notes.slice(0, MAX_NOTES).map((n) => String(n).slice(0, MAX_NOTE_CHARS)) } : {}),
   };

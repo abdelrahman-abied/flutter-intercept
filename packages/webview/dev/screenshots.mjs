@@ -103,8 +103,20 @@ const SCENES = {
   'mock-this-dark': { size: [1400, 640], query: PLAIN, run: `${CALM} await host(${js({ type: 'rules', rules: RULES })}); await row('/v1/products/167'); await click(/^Mock/); await click('Format');` },
   'rules-dark': { size: [1400, 400], query: PLAIN, run: `${CALM} await host(${js({ type: 'rules', rules: RULES })}); await click(/^Rules/);` },
   'previews-dark': { size: [1400, 600], query: PLAIN, run: `${CALM} ${UPLOAD} await row('/v1/reviews'); await click('Request');` },
-  'jwt-dark': { size: [1400, 600], query: NEW, run: `${CALM} need(all('.row').findLast((e) => e.textContent.includes('/v1/me') && e.textContent.includes('401')), 'the 401').click(); await wait(200); await click('Request'); await click(/^Decode/);` },
-  'issues-dark': { size: [1400, 480], query: NEW, run: `${CALM} await row('/v1/settings'); await click(/issues/i);` },
+  'jwt-dark': { size: [1400, 600], query: `${NEW}&v18=0`, run: `${CALM} need(all('.row').findLast((e) => e.textContent.includes('/v1/me') && e.textContent.includes('401')), 'the 401').click(); await wait(200); await click('Request'); await click(/^Decode/);` },
+  'issues-dark': { size: [1400, 480], query: `${NEW}&v18=0`, run: `${CALM} await row('/v1/settings'); await click(/issues/i);` },
+  'app-errors-dark': { size: [1400, 600], query: NEW, run: `${CALM} await click(/^App errors/); await click(/^Details of type/);` },
+  'resilience-check-dark': {
+    size: [1400, 600], query: `${NEW}&faultMs=30`,
+    run: `${CALM} await click(/Resilience check/); await click(/^All 5/, 'label, button'); await click(/^Start/); await wait(1700);`,
+  },
+  'websocket-edit-dark': {
+    size: [1400, 600], query: `${NEW}&wsPaused=1`,
+    run: `${CALM} await row('/chat'); await click(/^Request/);
+      const text = need(all('.ws-pause-editor textarea')[0], 'the held message');
+      text.value = '{"type":"order","orderId":"o_7731","items":[],"total":0}';
+      text.dispatchEvent(new Event('input', { bubbles: true })); await wait(200);`,
+  },
   'collections-dark': {
     size: [1180, 700], query: PLAIN,
     run: `await click(/^Collections/);

@@ -31,6 +31,13 @@ export {
   GRPC_TRAILER_RESERVED,
   targetsProxy,
   GRPC_STATUS_MESSAGE_MAX_BYTES,
+  // v0.18.0 (CONTRACTS §26.6)
+  MAX_MATCH_MESSAGE_CHARS,
+  pausesWebSocketMessages,
+  wsEditProblem,
+  wsOutgoingProblem,
+  WS_HOLD_MAX_BYTES,
+  WS_SEND_MAX_BYTES,
 } from './rules';
 export type { PickedStep, StepAction } from './rules';
 export { requestBodyHash, grpcMessageHash } from './replay';
@@ -87,6 +94,9 @@ export type {
   HandlerRequest,
   HandlerResponse,
   RequestHandler,
+  WsEdit,
+  WsOutgoing,
+  WsPause,
 } from './types';
 // v0.10.0 (CONTRACTS §16.2)
 export {

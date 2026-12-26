@@ -7,7 +7,7 @@ To contribute, see [CONTRIBUTING.md](../CONTRIBUTING.md).
 | Path | What |
 | --- | --- |
 | `packages/proxy` | `@flutter-intercept/proxy`: the MITM proxy, rules and exchange store, built on mockttp. Its subpath `/rules` is dependency-free and shared with the webview. |
-| `packages/webview` | Preact UI bundle (`dist/webview.js` and `dist/webview.css`): traffic list, detail view, pause editor, rules. |
+| `packages/webview` | Preact UI bundle (`dist/webview.js` and `dist/webview.css`; `dist/pdf.js`, `dist/pdf.worker.js` and `dist/pdf.LICENSE.txt` for PDF pages): traffic list, detail view, pause editor, rules. |
 | `packages/extension` | The VS Code extension: debug provider, entry generator, devices (adb, iPhone LAN mode), proxy host, panel, status bar, `.vsix` packaging. |
 | `samples/demo_app` | A Flutter app using plain Dio and package:http, with **no tool code**. Used by the device checks. |
 | `scripts/e2e` | Device end-to-end checks (`run_device.sh`), entry templates, a test MITM proxy, the SDK compatibility harness. |
@@ -47,7 +47,7 @@ The root `npm run build` builds them in the right order.
 | --- | --- | --- |
 | `packages/proxy` | `npm run build` | `tsc` → `dist/` (with `.d.ts`). |
 | | `npm test` | vitest; some tests compile and drive a real Dart client. |
-| `packages/webview` | `npm run build` | esbuild → `dist/webview.js` + `dist/webview.css` (minified). |
+| `packages/webview` | `npm run build` | esbuild → `dist/webview.js` + `dist/webview.css` (minified), and `dist/pdf.js` + `dist/pdf.worker.js` + `dist/pdf.LICENSE.txt`. Build it before the extension and the sidecar. |
 | | `npm test` | `tsc` typecheck, then vitest (state, util, lossless JSON, components with happy-dom). |
 | | `npm run dev` | Browser dev harness with a fake host at `http://127.0.0.1:5178/dev/index.html`. |
 | `packages/extension` | `npm run typecheck` | `tsc --noEmit`. |

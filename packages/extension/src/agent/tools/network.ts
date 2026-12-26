@@ -6,7 +6,7 @@ import { describeProfile, NETWORK_PRESETS, presetProfile, type NetworkPresetId, 
 import { grpcResendMessages, resolveSendGrpc, sanitizeGrpcSendHeaders, sanitizeSendHeaders, validateSendDraft, validateEdit } from '../../ui/controller';
 import { REDACTED } from '../redact';
 import { decodeGrpcMessages, grpcMethodPath } from '../../grpc/service';
-import { ToolInput } from '../schema';
+import type { ToolInput } from '../schema';
 import { AgentToolError, ToolResult } from '../types';
 import { throttleFields, opLabel, restoreRedactedJson, restoreRedactedHeaders, restoreRedactedQuery } from '../shared';
 import type { AgentViews } from '../views';
@@ -103,11 +103,13 @@ export async function resendRequest(ag: AgentViews, i: ToolInput<'resend_request
     body = e.requestBody.text;
   }
   const headers = sanitizeSendHeaders(edit?.headers !== undefined ? restoreRedactedHeaders(edit.headers, e.requestHeaders) : e.requestHeaders);
+  const method = (edit?.method ?? e.method).toUpperCase();
+  if (i.edit !== undefined || (method !== 'GET' && method !== 'HEAD')) ag.appErrors.agentSends();
   const sinceMs = ag.now();
   let id: string;
   try {
     ({ id } = await ag.deps.host.send({
-      method: (edit?.method ?? e.method).toUpperCase(),
+      method,
       url,
       ...(headers ? { headers } : {}),
       ...(body !== undefined ? { body } : {}),
@@ -169,6 +171,7 @@ export async function resendGrpc(ag: AgentViews, e: Exchange, edit: RequestEdit 
     throw bad((err as Error).message);
   }
   const headers = sanitizeGrpcSendHeaders(edit?.headers !== undefined ? restoreRedactedHeaders(edit.headers, e.requestHeaders) : e.requestHeaders);
+  ag.appErrors.agentSends();
   const sinceMs = ag.now();
   let id: string;
   try {

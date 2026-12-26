@@ -33,6 +33,8 @@ export interface SidecarSettings {
   grpc?: { enabled: boolean; decryptHosts: string[]; trustOnSimulator?: boolean };
   /** CONTRACTS §23.3: compare real server JSON answers with linked collections' examples. Absent = on (older plugins). */
   collectionDrift?: boolean;
+  /** CONTRACTS §26.2: read uncaught errors of the app and link them to requests. Absent = on (older plugins). */
+  appErrors?: boolean;
 }
 
 export type DeviceKind = 'android-emulator' | 'android-device' | 'ios-simulator' | 'ios-device' | 'macos' | 'linux' | 'windows' | 'web' | 'other';
@@ -87,11 +89,13 @@ export type PluginRequest =
   | { method: 'sessionStarted'; params: SessionStartedParams }  // → { intercepted: boolean }
   | { method: 'sessionEnded'; params: SessionEndedParams }
   | { method: 'connectAgent'; params: { client: 'claude' | 'cursor' | 'gemini' | 'windsurf' | 'other' } } // → { text: string } to copy; error code `unavailable` when agent access is off
-  | { method: 'command'; params: { name: 'clear' | 'toggle' | 'exportOpenApi' | 'exportPostman' | 'saveCaCertificate' | 'importCollection' | 'mockFromTraffic' } } // → { enabled } | { path } | { id } | {} (CONTRACTS §23.2: mockFromTraffic)
+  | { method: 'command'; params: { name: 'clear' | 'toggle' | 'exportOpenApi' | 'exportPostman' | 'saveCaCertificate' | 'importCollection' | 'mockFromTraffic' | 'openTrafficFile' } } // → { enabled } | { path } | { id } | {} (CONTRACTS §23.2: mockFromTraffic; §26.7: openTrafficFile)
   // Added while building (sidecar report):
   | { method: 'workspaceFolders'; params: { workspaceFolders: string[] } } // a project window opened / closed
   | { method: 'uiVisible'; params: { visible: boolean } }                  // the tool window is on screen (no failure notifications then)
   | { method: 'fileSaved'; params: { path: string } }                      // → { approved: boolean } (a script file saved in the IDE is approved, like VS Code)
+  /** CONTRACTS §26.2: what an intercepted run printed (stdout and stderr, whole lines), at most every 100 ms, ≤ 64 KB of UTF-8. */
+  | { method: 'sessionOutput'; params: { sessionId: string; text: string } } // → null
   | { method: 'uiUrl'; params?: undefined }                                // → { url } a fresh one-time UI URL (system-browser fallback, CONTRACTS §15.4)
   | { method: 'shutdown'; params?: undefined };
 
@@ -126,6 +130,8 @@ export type SidecarRequest =
   // CONTRACTS §21.6 / §21.11 ("Mock from a collection…" in the panel and plugin; src/collections.ts). Both sides check what they receive.
   /** The IDE's file chooser for a Postman collection or OpenAPI 3 document; cancelled → null. */
   | { method: 'ui.chooseCollectionFile'; params: { defaultDir?: string } }                                                                // → absolute path | null
+  /** CONTRACTS §26.7: the IDE's file chooser for a HAR file; cancelled → null. */
+  | { method: 'ui.chooseTrafficFile'; params: { defaultDir?: string } }                                                                   // → absolute path | null
   /** Native modal for a collection outside the project: Copy without credentials / Copy as it is / Cancel. */
   | { method: 'ui.confirmCopyCollection'; params: { fileName: string } }                                                                  // → 'sanitised' | 'as-is' | null
   /** Ask for an unset URL variable (e.g. `baseUrl`), offering origins seen in the session's traffic; cancelled → null. */

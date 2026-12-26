@@ -4,7 +4,8 @@
  *   legacy adapter). Isolates are learnt from the `dart.serviceExtensionAdded` custom event (no names: the core
  *   asks `getIsolate`). Not available in profile mode: the Flutter DAP does not connect a debugger there.
  * - `ws`: a direct JSON-RPC WebSocket to the `vmServiceUri` of the `dart.debuggerUris` event (loopback only),
- *   streaming `Isolate` events (names included). Used when `dap` doesn't answer (profile mode).
+ *   streaming `Isolate` events (names included). Used when `dap` doesn't answer (profile mode), and for what the DAP
+ *   can't do: holding new isolates (isolates.ts) and the `Extension` stream (flutterErrors.ts).
  */
 
 export type VmTransportEvent =
@@ -13,6 +14,13 @@ export type VmTransportEvent =
   | { kind: 'extension-added'; isolateId: string; rpc: string }
   /** `Debug` stream (only when subscribed, see `connectWsTransport` `streams`): an isolate paused at start. */
   | { kind: 'pause-start'; isolateId: string; name?: string }
+  /**
+   * `Extension` stream (only when subscribed), CONTRACTS §26.2: a `Flutter.Error` event's raw `extensionData` (app
+   * input) and the VM's clock; one over `MAX_FLUTTER_ERROR_CHARS`, which isn't parsed; a service extension was switched.
+   */
+  | { kind: 'flutter-error'; data: unknown; at?: number }
+  | { kind: 'flutter-error-too-large'; chars: number }
+  | { kind: 'extension-state'; rpc: string; value: unknown }
   | { kind: 'closed' };
 
 export interface VmTransport {
@@ -103,11 +111,19 @@ export function toWsUri(uri: string): string {
   return uri;
 }
 
+/** A `Flutter.Error` event is 10–40 KB; one with a huge widget tree is dropped unparsed (CONTRACTS §26.2). */
+export const MAX_FLUTTER_ERROR_CHARS = 1024 * 1024;
+
+/** `streamNotify` of the Extension stream, told from the start of a message that is too large to parse. */
+function isExtensionEvent(head: string): boolean {
+  return head.includes('"streamNotify"') && /"streamId"\s*:\s*"Extension"/.test(head);
+}
+
 /**
  * Opens the WebSocket, subscribes to `streams` (default the Isolate stream). Never logs the URI (it embeds the auth
  * token).
  */
-export async function connectWsTransport(uri: string, Ctor: WebSocketCtor, opts: { timeoutMs?: number; streams?: ('Isolate' | 'Debug')[] } = {}): Promise<VmTransport> {
+export async function connectWsTransport(uri: string, Ctor: WebSocketCtor, opts: { timeoutMs?: number; streams?: ('Isolate' | 'Debug' | 'Extension')[] } = {}): Promise<VmTransport> {
   const timeoutMs = opts.timeoutMs ?? 5000;
   const events = new Emitter();
   const pending = new Map<string, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
@@ -143,8 +159,13 @@ export async function connectWsTransport(uri: string, Ctor: WebSocketCtor, opts:
   ws.onclose = () => fail('VM service WebSocket closed');
   ws.onmessage = (ev) => {
     let msg: { id?: unknown; result?: unknown; error?: { code?: unknown; message?: string; data?: { details?: string } }; method?: string; params?: { streamId?: string; event?: Record<string, unknown> } };
+    const text = typeof ev.data === 'string' ? ev.data : String(ev.data);
+    if (text.length > MAX_FLUTTER_ERROR_CHARS && isExtensionEvent(text.slice(0, 200))) {
+      events.emit({ kind: 'flutter-error-too-large', chars: text.length });
+      return;
+    }
     try {
-      msg = JSON.parse(typeof ev.data === 'string' ? ev.data : String(ev.data));
+      msg = JSON.parse(text);
     } catch {
       return;
     }
@@ -159,6 +180,17 @@ export async function connectWsTransport(uri: string, Ctor: WebSocketCtor, opts:
       const e = msg.params.event as { kind?: string; isolate?: { id?: string; name?: string } };
       const isolateId = e.isolate?.id;
       if (e.kind === 'PauseStart' && typeof isolateId === 'string') events.emit({ kind: 'pause-start', isolateId, name: typeof e.isolate?.name === 'string' ? e.isolate.name : undefined });
+      return;
+    }
+    if (msg.method === 'streamNotify' && msg.params?.streamId === 'Extension' && msg.params.event) {
+      const e = msg.params.event as { extensionKind?: unknown; extensionData?: unknown; timestamp?: unknown };
+      const data = e.extensionData;
+      if (!data || typeof data !== 'object') return;
+      if (e.extensionKind === 'Flutter.Error') events.emit({ kind: 'flutter-error', data, at: typeof e.timestamp === 'number' ? e.timestamp : undefined });
+      else if (e.extensionKind === 'Flutter.ServiceExtensionStateChanged') {
+        const { extension, value } = data as { extension?: unknown; value?: unknown };
+        if (typeof extension === 'string') events.emit({ kind: 'extension-state', rpc: extension, value });
+      }
       return;
     }
     if (msg.method === 'streamNotify' && msg.params?.streamId === 'Isolate' && msg.params.event) {

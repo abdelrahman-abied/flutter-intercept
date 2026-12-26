@@ -24,6 +24,18 @@ export interface VmHostDeps {
    * new isolates of intercepted sessions (debug mode); `"warn"` only warns (v0.5.0 behaviour). Read on each isolate.
    */
   backgroundIsolates?(): 'intercept' | 'warn';
+  /**
+   * CONTRACTS §26.2: a `Flutter.Error` event of this session: the raw `extensionData`, which is app input. Only with this
+   * callback does the watcher open the extra WebSocket for them.
+   */
+  onFlutterError?(sessionId: string, data: unknown): void;
+  /**
+   * CONTRACTS §26.2: whether framework errors of this session reach `onFlutterError` now. Starts as false; false again
+   * when the connection is lost, when the app stops posting them, and at the end of the session.
+   */
+  onStructuredErrors?(sessionId: string, on: boolean): void;
+  /** Setting `flutterIntercept.appErrors`, read when a session starts; absent = true. */
+  appErrors?(): boolean;
 }
 
 export interface VmWatcher {

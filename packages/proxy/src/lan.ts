@@ -497,6 +497,16 @@ export function isLanConnection(connection: unknown): boolean {
   return walk(connection) !== undefined;
 }
 
+/**
+ * CONTRACTS §26.9: is this connection the LAN device's, i.e. of the peer pinned on the gate that is open now? undefined: not a
+ * LAN connection. (Another peer is refused with 407 before any rule; the proxy's own resends for LAN calls are no device.)
+ */
+export function fromLanDevice(connection: unknown, open: LanGate | undefined): boolean | undefined {
+  const info = walk(connection);
+  if (!info) return undefined;
+  return info.gate === open && !info.gate.closed && info.peer === info.gate.peer;
+}
+
 function peerOf(socket: net.Socket): string {
   return normalizeIp(lanTesting.peerOf?.(socket) ?? socket.remoteAddress ?? '');
 }

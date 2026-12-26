@@ -4,7 +4,8 @@ import { clipName } from '../collections';
 import { contentClassOf } from '../filter';
 import type { Exchange, Rule, RuleAction, SnippetFormat } from '../protocol';
 import type { MutateOp } from '@flutter-intercept/proxy/types';
-import { canResend, describeMutateOp, findExchange, grpcUnsendable, resendRequest, SNIPPET_LABEL, snippetFormatsFor, unsendableBody } from '../state';
+import { canResend, describeMutateOp, exchangeById, grpcUnsendable, isOpenedId, SNIPPET_LABEL, snippetFormatsFor, unsendableBody } from '../state';
+import { resend as resendExchange } from '../state/composer';
 import { corsRuleFor, isNative, NATIVE_READ_ONLY, routeGlob } from '../coverage';
 import { newId, splitUrl } from '../util';
 import { isTunnel, TUNNEL_NO_ACTION } from '../connection';
@@ -131,10 +132,7 @@ export function useExchangeActions(ex: Exchange): ExchangeActions {
     : unsendableBody(ex)
       ? 'The original body is binary or truncated — use “Edit and resend”'
       : undefined;
-  const resend = () => {
-    const request = resendRequest(ex);
-    if (request) post({ type: 'send', request, resentFrom: ex.id });
-  };
+  const resend = () => resendExchange(ex, state, post, (p) => dispatch({ type: 'notice', ...p })); // its body may still be on the way (CONTRACTS §26.10)
   const editAndResend = () => dispatch({ type: 'openComposer', id: ex.id });
   const openSource = (frame?: number) => {
     const f = frame ?? ex.source?.appFrame;
@@ -201,9 +199,9 @@ export function useExchangeActions(ex: Exchange): ExchangeActions {
   });
   // CONTRACTS §25.5: the older one is the left side of the diff.
   const compare = (a: string, b: string) => post({ type: 'compareExchanges', a, b });
-  const original = ex.resentFrom && !isTunnel(ex) ? findExchange(state, ex.resentFrom) : undefined;
+  const original = isTunnel(ex) ? undefined : exchangeById(state, ex.resentFrom);
   const compareWithOriginal = original && (() => compare(original.id, ex.id));
-  const picked = state.compareId ? findExchange(state, state.compareId) : undefined;
+  const picked = exchangeById(state, state.compareId);
   const compareOff = isTunnel(ex) ? COMPARE_OFF : undefined;
   const compareItems: MenuItem[] = [
     ...(picked && picked.id !== ex.id ? [{
@@ -217,19 +215,29 @@ export function useExchangeActions(ex: Exchange): ExchangeActions {
     ...(picked ? [{ label: 'Cancel compare', title: `Forget ${shortRouteLabel(picked)}`, onSelect: () => dispatch({ type: 'selectForCompare' }) }] : []),
     ...(compareWithOriginal ? [{ label: 'Compare with original', title: 'Open this request and the one it was resent from in the editor\'s diff', onSelect: compareWithOriginal }] : []),
   ];
-  const menuItems: MenuItem[] = [
-    ...copyItems,
-    { label: 'Resend', onSelect: resend, disabled: !!resendDisabled, title: resendDisabled, separatorBefore: true },
-    { label: 'Edit and resend…', onSelect: editAndResend, disabled: !!off.edit, title: off.edit },
-    ...(ex.source ? [{ label: 'Open source', onSelect: () => openSource(), separatorBefore: true }] : []),
-    { label: 'Mock this', onSelect: () => createRule('mock'), separatorBefore: true, disabled: !!off.mock, title: off.mock },
-    { label: 'Block this', onSelect: () => createRule('block'), disabled: !!off.block, title: off.block },
-    { label: 'Break on this', onSelect: () => createRule('breakpoint'), disabled: !!off.breakpoint, title: off.breakpoint },
-    ...ruleItems,
+  const mock: MenuItem = { label: 'Mock this', onSelect: () => createRule('mock'), separatorBefore: true, disabled: !!off.mock, title: off.mock };
+  const last: MenuItem[] = [
     { ...compareItems[0], separatorBefore: true },
     ...compareItems.slice(1),
     { ...generateItems[0], separatorBefore: true },
     generateItems[1],
+  ];
+  // CONTRACTS §26.7: what works on a request from a file.
+  const menuItems: MenuItem[] = isOpenedId(ex.id) ? [
+    ...copyItems,
+    { label: 'Edit and send…', onSelect: editAndResend, disabled: !!off.edit, title: off.edit, separatorBefore: true },
+    mock,
+    ...last,
+  ] : [
+    ...copyItems,
+    { label: 'Resend', onSelect: resend, disabled: !!resendDisabled, title: resendDisabled, separatorBefore: true },
+    { label: 'Edit and resend…', onSelect: editAndResend, disabled: !!off.edit, title: off.edit },
+    ...(ex.source ? [{ label: 'Open source', onSelect: () => openSource(), separatorBefore: true }] : []),
+    mock,
+    { label: 'Block this', onSelect: () => createRule('block'), disabled: !!off.block, title: off.block },
+    { label: 'Break on this', onSelect: () => createRule('breakpoint'), disabled: !!off.breakpoint, title: off.breakpoint },
+    ...ruleItems,
+    ...last,
   ];
   return {
     copy, resend, editAndResend, openSource, createRule, mutateField, pickModel, openViolation, generateModel, generateFixture,

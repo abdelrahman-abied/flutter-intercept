@@ -5,7 +5,7 @@ import * as path from 'path';
 import type { ExportResult } from '../../export/types';
 import type { Screenshot } from '../../screenshot/types';
 import { writeExportFile } from '../har';
-import { ToolInput } from '../schema';
+import type { ToolInput } from '../schema';
 import { AgentToolError, TOOL_IMAGES, ToolImage, ToolResult } from '../types';
 import { SCREENSHOT_RECENT_MS, SCREENSHOT_RECENT_MAX, MAX_SCREENSHOT_BYTES } from '../shared';
 import type { AgentViews } from '../views';

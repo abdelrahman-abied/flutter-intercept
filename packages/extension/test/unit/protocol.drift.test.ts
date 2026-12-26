@@ -30,6 +30,17 @@ function shapes(file: string): Map<string, string[]> {
     if (!(ts.getCombinedModifierFlags(st) & ts.ModifierFlags.Export)) continue;
     out.set(st.name.text, members(st));
   }
+  // CONTRACTS §26: `export type { A, B } from '../errors/types'` counts as declared here, with that file's members.
+  for (const st of src.statements) {
+    if (!ts.isExportDeclaration(st) || !st.exportClause || !ts.isNamedExports(st.exportClause) || !st.moduleSpecifier) continue;
+    const from = (st.moduleSpecifier as ts.StringLiteral).text;
+    if (!from.startsWith('.')) continue; // re-exports of the proxy's types are the same declaration in both copies
+    const other = shapes(path.resolve(path.dirname(file), `${from}.ts`));
+    for (const e of st.exportClause.elements) {
+      const m = other.get((e.propertyName ?? e.name).text);
+      if (m) out.set(e.name.text, m);
+    }
+  }
   return out;
 }
 

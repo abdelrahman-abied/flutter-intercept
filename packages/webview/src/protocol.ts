@@ -1,12 +1,13 @@
 // CONTRACTS §3 types come from the proxy package (type-only import: nothing is bundled).
 // §4 message types are defined here, verbatim from docs/CONTRACTS.md.
-import type { Exchange, GrpcEdit, LearnedPassthroughReason, RequestEdit, ResponseEdit, Rule, RuleAction } from '@flutter-intercept/proxy/types';
+import type { Body, Exchange, GrpcEdit, LearnedPassthroughReason, RequestEdit, ResponseEdit, Rule, RuleAction, StackFrame, WsEdit } from '@flutter-intercept/proxy/types';
 import type { NetworkProfile } from '@flutter-intercept/proxy/network';
 export type { NetworkProfile } from '@flutter-intercept/proxy/network';
 
 export type {
   Body, BodyEncoding, Exchange, ExchangeState, Matcher, RequestEdit, ResponseEdit, Rule, RuleAction,
   Frame, GraphqlInfo, CorsInfo, Timings, GrpcInfo, GrpcPause, GrpcEdit,
+  StackFrame, WsEdit, WsOutgoing, WsPause,
 } from '@flutter-intercept/proxy/types';
 
 // host → webview
@@ -27,6 +28,14 @@ export type HostMsg =
   // CONTRACTS §25.9
   | { type: 'bodySaved'; name: string } // base name only
   | { type: 'trafficIssues'; issues: TrafficIssue[] }
+  // CONTRACTS §26.13 (v0.18.0)
+  | { type: 'appErrors'; errors: AppError[] }                          // all of them, oldest first
+  | { type: 'openedTraffic'; file: OpenedFile; exchanges: Exchange[]; more?: true } // parts of ≤ 500; `more` on all but the last
+  | { type: 'trafficFileClosed'; id: string }
+  | { type: 'bodies'; id: string; request?: Body; response?: Body; gone?: true }
+  | { type: 'bodyMatches'; seq: number; ids: string[] }                // all matches so far
+  | { type: 'faultEndpoints'; endpoints: FaultCandidate[]; canRestart: boolean }
+  | { type: 'faultRun'; run?: FaultRun }
   // CONTRACTS §13.7
   | { type: 'select'; id: string }                                     // focus this exchange (from a notification's "Show")
   | { type: 'exported'; format: ExportFormat; path: string }           // after a successful 'export'
@@ -77,8 +86,19 @@ export type ViewMsg =
   | { type: 'saveBody'; id: string; side: 'request' | 'response'; part?: number }
   | { type: 'openBody'; id: string; side: 'request' | 'response'; part?: number }
   | { type: 'compareExchanges'; a: string; b: string }
+  // CONTRACTS §26.13 (v0.18.0)
+  | { type: 'openErrorSource'; id: string; frame?: number }             // an app error's own line (or another frame)
+  | { type: 'sendWsMessage'; id: string; to: 'app' | 'server'; text?: string; base64?: string }
+  | { type: 'openTrafficFile' }                                        // the IDE's file picker (HAR)
+  | { type: 'openRecording'; id: string }
+  | { type: 'closeTrafficFile'; id: string }
+  | { type: 'getBodies'; id: string }                                  // host answers 'bodies'
+  | { type: 'searchBodies'; seq: number; text: string }                // host answers 'bodyMatches'; '' = stop
+  | { type: 'getFaultEndpoints' }                                      // host answers 'faultEndpoints'
+  | { type: 'startFaultRun'; endpoints: string[]; cases: FaultCase[]; restart: boolean }
+  | { type: 'stopFaultRun' }
   | { type: 'ready' }
-  | { type: 'resume'; id: string; edit?: RequestEdit | ResponseEdit | GrpcEdit } // GrpcEdit: CONTRACTS §17.2
+  | { type: 'resume'; id: string; edit?: RequestEdit | ResponseEdit | GrpcEdit | WsEdit } // GrpcEdit: CONTRACTS §17.2, WsEdit: §26.6
   | { type: 'abort'; id: string }
   | { type: 'setRules'; rules: Rule[] }
   | { type: 'clear' }
@@ -363,4 +383,98 @@ export interface StoreOpView {
   resource: string;
   op: 'list' | 'create' | 'get' | 'replace' | 'patch' | 'delete';
   itemId?: string;
+}
+
+// ---- CONTRACTS §26 (v0.18.0): mirrors of packages/extension/src/{errors,opened,faults}/types.ts
+
+export interface AppError {
+  /** `err-<n>`, unique per host run. */
+  id: string;
+  /** Host epoch ms of the first occurrence. */
+  at: number;
+  lastAt: number;
+  /** The same error again (same source, message and top app frame) in the same run of the app. */
+  count: number;
+  sessionId: string;
+  /** Reported by the Flutter framework (build, layout, gesture…) | uncaught async. */
+  source: 'flutter' | 'unhandled';
+  /** ≤ 2 000 chars, control characters removed. App-controlled text. */
+  message: string;
+  /** e.g. `widgets library` */
+  library?: string;
+  /** The widget the framework names, ≤ 200 chars. */
+  widget?: string;
+  /** ≤ 60 */
+  frames: StackFrame[];
+  /** Index into `frames` of the app's own line. */
+  appFrame?: number;
+  /** ≤ 3, best first; empty = no evidence. */
+  links: ErrorLink[];
+}
+
+export interface ErrorLink {
+  exchangeId: string;
+  confidence: 'likely' | 'possible';
+  evidence: ErrorEvidence[];
+}
+
+export type ErrorEvidence =
+  /** The response has (or lacks) the value the error names. Path and Dart type names only, never the value. */
+  | { kind: 'value'; path: string; expected?: string; actual: string }
+  /** The error quotes this response's body. */
+  | { kind: 'quote' }
+  | { kind: 'http'; detail: 'status' | 'url' | 'timeout'; status?: number }
+  | { kind: 'call'; fn: string }
+  | { kind: 'class'; name: string };
+
+export interface OpenedFile {
+  id: string;
+  /** Base name of the file, or the recording's name. */
+  name: string;
+  kind: 'har' | 'recording';
+  count: number;
+  /** Entries that could not be read. */
+  skipped: number;
+  /** ≤ 5 readable sentences, never file content. */
+  problems: string[];
+}
+
+export const FAULT_CASES = ['error-500', 'unauthorized', 'timeout', 'offline', 'empty', 'null-fields'] as const;
+export type FaultCase = (typeof FAULT_CASES)[number];
+export type FaultState = 'waiting' | 'testing' | 'ok' | 'error' | 'not-applicable' | 'not-called';
+
+export interface FaultResult {
+  state: FaultState;
+  /** The request that got the bad answer. */
+  exchangeId?: string;
+  /** The app error it led to. */
+  errorId?: string;
+}
+
+export interface FaultEndpoint {
+  key: string;
+  method: string;
+  host: string;
+  /** `routeTemplate`, no query values. */
+  route: string;
+  cases: Partial<Record<FaultCase, FaultResult>>;
+}
+
+export interface FaultRun {
+  state: 'running' | 'done' | 'stopped';
+  /** Hot restart before every case. */
+  restart: boolean;
+  startedAt: number;
+  endpoints: FaultEndpoint[];
+  /** Why it stopped by itself, e.g. the restart failed. One readable sentence. */
+  problem?: string;
+}
+
+/** An endpoint the user can choose. */
+export interface FaultCandidate {
+  key: string;
+  method: string;
+  host: string;
+  route: string;
+  count: number;
 }

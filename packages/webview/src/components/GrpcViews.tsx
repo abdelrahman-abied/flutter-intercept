@@ -14,7 +14,7 @@ import type { TreeFieldActions } from './Viewers';
 import { dirArrow, dirLabel, formatRelative, frameSizeText, frameSizeTitle, hexDump } from '../frames';
 import { parseJsonLossless } from '../json';
 import { formatBytes, formatTime, type Headers } from '../util';
-import { Button } from './bits';
+import { Button, isHeldKey } from './bits';
 import { Icon } from './Icon';
 import { copyText, HeadersTable, JsonTree } from './Viewers';
 
@@ -271,6 +271,7 @@ function GrpcMessagePause({ ex, p }: { ex: Exchange; p: Extract<GrpcPause, { kin
     ? { messageJson: JSON.parse(json) as unknown }
     : { message: base64.replace(/\s+/g, '') });
   const onKeyDown = (e: KeyboardEvent) => {
+    if (isHeldKey(e)) return;
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
       e.preventDefault();
       if (canEdit) resume(edit());
@@ -350,7 +351,7 @@ function GrpcStatusPause({ ex, p }: { ex: Exchange; p: Extract<GrpcPause, { kind
   const fixed = !(Number.isInteger(p.code) && p.code >= 0 && p.code < GRPC_CODES.length);
   return (
     <form class="pause-editor grpc-pause-editor" aria-label="Edit the end of the gRPC call" onSubmit={(e) => e.preventDefault()}
-      onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); if (canEdit) resume(edit()); else if (!changed && !busy) resume(); } }}>
+      onKeyDown={(e) => { if (!isHeldKey(e) && e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); if (canEdit) resume(edit()); else if (!changed && !busy) resume(); } }}>
       <div class="msg info grpc-pause-what" role="note">{grpcPauseTitle(p)}</div>
       <div class="field-row">
         <label class="field">

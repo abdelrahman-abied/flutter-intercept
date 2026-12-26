@@ -12,7 +12,7 @@ import { act } from 'preact/test-utils';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { App } from '../src/components/App';
 import type { Host } from '../src/host';
-import type { Exchange, HostMsg, Rule, Status, TrafficIssue } from '../src/protocol';
+import type { AppError, Exchange, HostMsg, Rule, Status, TrafficIssue } from '../src/protocol';
 
 const FILE = join(__dirname, 'ui-inventory.json');
 const WRITE = process.env.FI_WRITE_INVENTORY === '1';
@@ -104,6 +104,45 @@ const ISSUES: TrafficIssue[] = [
   { id: 'iss-2', kind: 'duplicate', method: 'GET', host: 'api.example.com', route: '/settings', count: 2, ids: ['token', 'resent2'], windowMs: 90, extraMs: 30, extraBytes: 0 },
 ];
 
+/** v0.18.0 (CONTRACTS §26.4 – §26.9). */
+const frames18: Exchange['frames'] = [
+  { dir: 'send', at: T0, kind: 'text', text: 'hi', size: 2 }, { dir: 'receive', at: T0, kind: 'text', text: 'x', size: 1, edited: true },
+  { dir: 'send', at: T0, kind: 'text', text: 'typing', size: 6, dropped: true }, { dir: 'receive', at: T0, kind: 'text', text: 'test', size: 4, injected: true },
+];
+const V18: Record<string, Exchange> = {
+  before: ex('before', { run: 'run-1', durationMs: 0 }), // over when the other run starts
+  caused: ex('caused', { run: 'run-2', screen: '/profile', source }),
+  nearby: ex('nearby', { run: 'run-2' }),
+  bad: ex('bad', { run: 'run-2', state: 'mocked', status: 500, matchedRuleId: 'fault-check-1' }),
+  open: ex('open', { kind: 'websocket', url: 'wss://live.example.com/chat', status: 101, state: 'pending', durationMs: undefined, frames: frames18 }),
+  held: ex('held', { kind: 'websocket', url: 'wss://live.example.com/feed', status: 101, state: 'paused-request', durationMs: undefined, frames: frames18, wsPause: { dir: 'send', index: 2, kind: 'text', text: '{"a":1}', size: 7 } }),
+};
+const ERRORS: AppError[] = [
+  {
+    id: 'err-1', at: T0, lastAt: T0, count: 1, sessionId: 's', source: 'flutter', library: 'widgets library', widget: 'FutureBuilder<User>', message: "type 'Null' is not a subtype of type 'String'\nmore",
+    frames: [{ fn: 'User.fromJson', uri: 'package:app/models/user.dart', line: 24, column: 5 }], appFrame: 0,
+    links: [{ exchangeId: 'caused', confidence: 'likely', evidence: [{ kind: 'value', path: 'name', expected: 'String', actual: 'Null' }] }],
+  },
+  {
+    id: 'err-2', at: T0, lastAt: T0, count: 3, sessionId: 's', source: 'unhandled', message: 'A RenderFlex overflowed', frames: [],
+    links: [{ exchangeId: 'nearby', confidence: 'possible', evidence: [{ kind: 'class', name: 'OrderTile' }] }, { exchangeId: 'gone', confidence: 'possible', evidence: [{ kind: 'call', fn: 'OrdersApi.page' }] }],
+  },
+];
+const CHECK: Extract<HostMsg, { type: 'faultRun' }>['run'] = {
+  state: 'running', restart: true, startedAt: T0,
+  endpoints: [{
+    key: 'k', method: 'GET', host: 'api.example.com', route: '/items/{id}',
+    cases: {
+      'error-500': { state: 'ok', exchangeId: 'bad' }, unauthorized: { state: 'error', errorId: 'err-1' }, timeout: { state: 'testing' }, offline: { state: 'waiting' },
+      empty: { state: 'not-applicable' }, 'null-fields': { state: 'not-called' },
+    },
+  }],
+};
+const OPENED: HostMsg = {
+  type: 'openedTraffic', file: { id: 'f1', name: 'bug.har', kind: 'har', count: 1, skipped: 2, problems: ['Entry 3: no request URL.'] },
+  exchanges: [ex('open-f1-0', { matchedRuleId: 'old', url: 'https://staging.example.com/items/1' })],
+};
+
 const RULES: Rule[] = [
   { id: 'r-shared', enabled: true, shared: true, name: 'Team flags', match: { url: '*/flags' }, action: { kind: 'block', mode: 'reset' } } as unknown as Rule,
   { id: 'r-mock', enabled: true, name: 'Mock items', match: { method: 'GET', url: '*/items/mocked*' }, action: { kind: 'mock', status: 200, headers: {}, body: '{}' } } as unknown as Rule,
@@ -144,7 +183,8 @@ function nameOf(el: Element): string {
 const controls = new Set<string>();
 const facts = new Set<string>();
 const FACTS = '.badge, .statusline > *, .detail-facts, .source, .msg, .warning-text, .approval-list li, .approval-text, .replay-text, .host-error-text, .pause-banner, .list-head span, .row > span, .url, .section-title, .rule-sub, .hint, .upstream-chip, .c-host, .c-path, .c-state'
-  + ', .file-main, .parts-count, .part-line > :not(.file-actions-inline, .seg), .jwt-note, .jwt-title, .jwt-times span, .issue-what, .issue-sub, .chip-text';
+  + ', .file-main, .parts-count, .part-line > :not(.file-actions-inline, .seg), .jwt-note, .jwt-title, .jwt-times span, .issue-what, .issue-sub, .chip-text'
+  + ', .err-link-text, .err-line-text, .run-divider, .file-bar-text, .file-notes, .check-sum, .check-cell, .check-table th, .ws-pause-what, .pe-summary';
 
 function collect(): void {
   for (const el of root.querySelectorAll('button, [role=tab], [role=menuitem], input, select, textarea')) {
@@ -276,6 +316,69 @@ describe('UI inventory (CONTRACTS §25.1): nothing from 0.16.0 is lost', () => {
     await menu(1);
     collect();
     check('v17:issues-and-compare');
+  });
+
+  const send = (...msgs: HostMsg[]) => act(async () => { for (const m of msgs) listener!(m); await tick(); });
+  const press = (start: string) => click(Array.from(root.querySelectorAll('button')).find((b) => nameOf(b).startsWith(start))!);
+  const everyTab = async () => {
+    for (const t of Array.from(root.querySelectorAll('.tabs [role=tab]'))) { await click(t); await collectAll(); }
+  };
+
+  it('v0.18.0: app errors, restarts, since last restart', async () => {
+    await mount({ view: 'traffic', selectedId: 'caused' }, STATUS, V18);
+    await send({ type: 'appErrors', errors: ERRORS });
+    await everyTab();
+    await click(root.querySelector('.errors-toggle')!);
+    await press('Details');
+    collect();
+    await press('Hide A RenderFlex');
+    await press('Show hidden app errors');
+    collect();
+    await press('Since last restart');
+    collect();
+    check('v18:errors');
+  });
+
+  it('v0.18.0: resilience check', async () => {
+    await mount({ view: 'traffic', selectedId: 'bad' }, STATUS, V18);
+    await click(root.querySelector('.check-toggle')!);
+    await send({ type: 'faultEndpoints', canRestart: true, endpoints: [{ key: 'k', method: 'GET', host: 'api.example.com', route: '/items/{id}', count: 4 }, { key: 'k2', method: 'GET', host: 'api.example.com', route: '/me', count: 1 }] });
+    collect();
+    await send({ type: 'appErrors', errors: ERRORS }, { type: 'faultRun', run: CHECK });
+    collect();
+    await send({ type: 'faultRun', run: { ...CHECK!, state: 'stopped', problem: 'The app could not be restarted.' } });
+    collect();
+    check('v18:check');
+  });
+
+  it('v0.18.0: an opened file', async () => {
+    await mount({ view: 'traffic', selectedId: 'caused' }, STATUS, V18);
+    await send(OPENED);
+    await collectAll();
+    await click(root.querySelector('.row')!);
+    await everyTab();
+    await act(() => { root.querySelector('.row')!.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 5, clientY: 5 })); });
+    collect();
+    check('v18:file');
+  });
+
+  it('v0.18.0: WebSocket messages', async () => {
+    await mount({ view: 'traffic', selectedId: 'open' }, STATUS, V18);
+    await everyTab();
+    await click(Array.from(root.querySelectorAll('.tabs [role=tab]')).find((t) => t.textContent!.startsWith('Messages'))!);
+    await press('Send a message');
+    collect();
+    await click(Array.from(root.querySelectorAll<HTMLElement>('.row')).find((r) => r.textContent!.includes('/feed'))!);
+    await everyTab();
+    check('v18:websocket');
+  });
+
+  it('v0.18.0: a breakpoint for WebSocket messages', async () => {
+    await mount({ view: 'rules' });
+    await send({ type: 'rules', rules: [{ id: 'ws', enabled: true, match: { url: 'wss://live.example.com/*', message: 'order' }, action: { kind: 'breakpoint', phase: 'both' } }] });
+    await click(Array.from(root.querySelectorAll('button')).find((b) => nameOf(b).startsWith('Edit') || b.title.startsWith('Edit'))!);
+    collect();
+    check('v18:rule');
   });
 
   if (WRITE) it('writes the inventory', save);

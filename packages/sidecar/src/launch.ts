@@ -12,6 +12,7 @@
 import * as path from 'path';
 import { withSoftTimeout, type ReverseTracker } from '../../extension/src/adb';
 import { isGeneratedEntry, writeEntry } from '../../extension/src/entry/generator';
+import { launchProblemText } from '../../extension/src/ui/launchProblem';
 import type { LanOpening } from '../../extension/src/proxyHost';
 import { usesGrpc } from '../../extension/src/source/resolve';
 import { newLanDefinesPath, prepareLan, writeLanDefines, type LanDeps } from '../../extension/src/debug/lanPrepare';
@@ -62,6 +63,8 @@ export interface LaunchDeps {
   lanDefinesDir?: string;
   /** The web-server device / own browser profile was not intercepted: shown once by the host. */
   webSkipped?(message: string): void;
+  /** The launch couldn't be prepared and goes on without interception: what the user reads. */
+  failed?(message: string): void;
   log(msg: string): void;
   /** Max wait for adb (the reverse continues in the background). Default 3000 ms. */
   adbBudgetMs?: number;
@@ -95,6 +98,7 @@ export async function prepareLaunch(deps: LaunchDeps, p: PrepareLaunchParams): P
   } catch (e) {
     const reason = `internal error, launching unmodified: ${(e as Error)?.message ?? e}`;
     deps.log(`[prepareLaunch] ${reason}`);
+    deps.failed?.(launchProblemText(e));
     return { result: skip(reason) };
   }
 }

@@ -175,7 +175,7 @@ export function ruleLabel(r: Rule): string {
 
 /** "POST https://api.example.com/graphql · op getUser". */
 export function matcherLabel(m: Rule['match']): string {
-  return `${m.method ? m.method.toUpperCase() + ' ' : ''}${m.url}${m.graphqlOperation ? ` · op ${m.graphqlOperation}` : ''}`;
+  return `${m.method ? m.method.toUpperCase() + ' ' : ''}${m.url}${m.graphqlOperation ? ` · op ${m.graphqlOperation}` : ''}${m.message ? ` · message with “${shortText(m.message)}”` : ''}`;
 }
 
 /** Rules created through the Agent API are named "[agent] …" (CONTRACTS §8). */

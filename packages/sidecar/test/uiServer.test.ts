@@ -101,7 +101,7 @@ describe('UiServer', () => {
     const csp = r.headers['content-security-policy'] as string;
     const nonce = /'nonce-([^']+)'/.exec(csp)![1];
     expect(csp).toBe(
-      `default-src 'none'; style-src ${origin}; script-src 'nonce-${nonce}'; img-src ${origin} data:; font-src ${origin}; connect-src ws://127.0.0.1:${port}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+      `default-src 'none'; style-src ${origin}; script-src 'nonce-${nonce}'; img-src ${origin} data:; font-src ${origin}; connect-src ws://127.0.0.1:${port}; worker-src blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
     );
     // frame-ancestors only works as a header; the meta copy leaves it out.
     expect(r.body).toContain(`content="${csp.replace("; frame-ancestors 'none'", '')}"`);
@@ -120,6 +120,20 @@ describe('UiServer', () => {
     expect((await req(port, '/webview.css')).headers['content-type']).toContain('text/css');
     expect((await req(port, '/theme.css')).body).toContain('--vscode-editor-background');
     expect((await req(port, '/nope')).status).toBe(404);
+  });
+
+  it('serves the PDF viewer from disk when it is asked for; 404 when it is not there (CONTRACTS §26.8)', async () => {
+    expect((await req(port, '/pdf.js')).status).toBe(404);
+    fs.writeFileSync(path.join(dir, 'pdf.js'), 'pdf()');
+    fs.writeFileSync(path.join(dir, 'pdf.worker.js'), 'worker()');
+    fs.writeFileSync(path.join(dir, 'pdf.LICENSE.txt'), 'license');
+    const js = await req(port, '/pdf.js');
+    expect([js.status, js.body, js.headers['content-type']]).toEqual([200, 'pdf()', 'text/javascript; charset=utf-8']);
+    expect([js.headers['x-content-type-options'], js.headers['cross-origin-resource-policy']]).toEqual(['nosniff', 'same-origin']);
+    expect((await req(port, '/pdf.worker.js')).body).toBe('worker()');
+    expect((await req(port, '/pdf.js', { origin: 'http://127.0.0.1:9999' })).status).toBe(403);
+    // Only the two names: nothing else of the folder, and no way out of it.
+    for (const p of ['/pdf.LICENSE.txt', '/pdf.js/', '/x/../pdf.txt', '/%2e%2e/%2e%2e/package.json', '/pdf.worker.js.map']) expect((await req(port, p)).status, p).toBe(404);
   });
 
   it('refuses a foreign Host or Origin', async () => {

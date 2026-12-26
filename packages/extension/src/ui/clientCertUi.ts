@@ -280,7 +280,7 @@ export function createClientCertUi(platform: ClientCertPlatform, opts: ClientCer
           try {
             validate(cert);
           } catch (err) {
-            throw new CertProblem(reasonOf(err, passphrase !== undefined, 'panel'));
+            throw new CertProblem(reasonOf(err, passphrase !== undefined, 'panel', cert));
           }
           const entries = await readEntries();
           const at = entries.findIndex((e) => sameHost(e, host));

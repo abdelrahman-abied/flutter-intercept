@@ -1,6 +1,7 @@
 /** Paused-exchange drafts: headers rows, edits, validation. Split out of ../state.ts (QUALITY-1 Q6). */
 import type { Exchange, RequestEdit, ResponseEdit } from '../protocol';
 import { type Headers, type JsonCheck, headerValue, isAbsoluteUrl, isJsonContentType, validateJson } from '../util';
+import { withBodies } from './bodies';
 import type { Draft, HeaderRow, RequestDraft, ResponseDraft, State } from './core';
 
 // ---------------------------------------------------------------- paused-exchange drafts
@@ -61,9 +62,12 @@ export function headersChanged(original: Headers | undefined, rows: HeaderRow[])
   return normalizedHeaders(original ?? {}) !== normalizedHeaders(rowsToRecord(rows));
 }
 
-/** Body editing is only safe for complete UTF-8 bodies (or no body at all). */
+/**
+ * Body editing is only safe for complete UTF-8 bodies (or no body at all). An omitted one (CONTRACTS §26.10) is not here:
+ * it can't be edited, and it is never part of an edit.
+ */
 export function isBodyEditable(body: Exchange['requestBody']): boolean {
-  return !body || (body.encoding === 'utf8' && !body.truncated);
+  return !body || (body.encoding === 'utf8' && !body.truncated && !body.omitted);
 }
 
 export function draftFromExchange(ex: Exchange): Draft | undefined {
@@ -88,9 +92,9 @@ export function draftFromExchange(ex: Exchange): Draft | undefined {
 }
 
 /** The draft the editor shows: the user's draft if it matches the paused phase, else a fresh one. */
-export function currentDraft(state: Pick<State, 'drafts'>, ex: Exchange): Draft | undefined {
+export function currentDraft(state: Pick<State, 'drafts' | 'bodies'>, ex: Exchange): Draft | undefined {
   const d = state.drafts[ex.id];
-  return d && d.kind === draftKindFor(ex) ? d : draftFromExchange(ex);
+  return d && d.kind === draftKindFor(ex) ? d : draftFromExchange(withBodies(ex, state));
 }
 
 /** Only the fields that differ from the paused request; undefined when nothing changed. */

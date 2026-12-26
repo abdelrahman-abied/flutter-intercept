@@ -12,13 +12,14 @@ import { startMcpServer } from '../../src/agent/mcp/server';
 import { toolDescriptions, toolSchemas } from '../../src/agent/schema';
 import { parseYaml } from '../../src/mocks/yaml';
 import type { AgentTools } from '../../src/agent/types';
+import { packagedSmoke } from './packaged';
 
 /**
  * PERF-2 #4: the MCP server through this bundle, where the SDK's Zod 3 paths are stubs that throw — every real tool
  * schema converts to JSON Schema, validates good input and rejects bad input on the Zod 4 paths.
  */
-/** CONTRACTS §22.11: 47 tools + get_store, set_store, store_snapshot. */
-const EXPECTED_TOOLS = 52;
+/** CONTRACTS §22.11, §23.5 and §26.12 (list_app_errors). */
+const EXPECTED_TOOLS = 53;
 
 async function mcpSmoke(): Promise<string> {
   const calls: string[] = [];
@@ -130,9 +131,10 @@ async function viaTunnel(proxyPort: number, target: string, path: string): Promi
   await proxy.stop();
   origin.close();
   const mcp = await mcpSmoke();
+  const packaged = await packagedSmoke(EXPECTED_TOOLS);
   // PERF-3: js-yaml is bundled as its loader only (build.mjs jsYamlLoaderOnlyPlugin) — the shim must still parse.
   const y = parseYaml('openapi: 3.1.0\npaths:\n  /a:\n    get: {responses: {200: {description: ok}}}\nlist: &l [1, 2]\ncopy: *l\n', 'smoke.yaml');
   if (y.problem || JSON.stringify(y.value) !== '{"openapi":"3.1.0","paths":{"/a":{"get":{"responses":{"200":{"description":"ok"}}}}},"list":[1,2],"copy":[1,2]}') fail(`YAML loader shim: ${y.problem ?? JSON.stringify(y.value)}`);
   if (!parseYaml('a: !!js/function "f"', 'x.yaml').problem) fail('YAML loader shim accepted a custom tag');
-  console.log(`[bundle-smoke] ok: bound ${addr.address}, pool active, 5 tunnels -> ${upstreamConns} upstream conn, mock + 502 ok, start ${startMs} ms, ${mcp}, yaml ok`);
+  console.log(`[bundle-smoke] ok: bound ${addr.address}, pool active, 5 tunnels -> ${upstreamConns} upstream conn, mock + 502 ok, start ${startMs} ms, ${mcp}, ${packaged}, yaml ok`);
 })().catch((e) => fail(String(e?.stack ?? e)));

@@ -5,7 +5,7 @@ import type { Exchange } from '@flutter-intercept/proxy';
 import type { ContractResult } from '../../contract/types';
 import { fixtureApi } from '../../ui/controller';
 import { contractForAgent, decodeJson, decodeSample, defaultFixtureName, defaultModelName, FINAL_STATES, looksJson, MAX_FIXTURES, modelSamples, redactExchange, redactJsonValue, routeOf, testPackageFor } from '../samples';
-import { ToolInput } from '../schema';
+import type { ToolInput } from '../schema';
 import { AgentToolError, ToolResult } from '../types';
 import type { AgentViews } from '../views';
 import type { ToolHandlers } from './types';

@@ -1,5 +1,5 @@
 // Bundles src/main.ts (and the vscode-free extension modules it imports) into one dist/sidecar.js and copies the
-// webview bundle (packages/webview/dist/{webview.js,webview.css}) to dist/webview/.
+// webview bundle (packages/webview/dist: WEBVIEW_FILES below) to dist/webview/.
 // Same mockttp handling as packages/extension/build.mjs and packages/cli/build.mjs: optional native/wasm deps stay
 // external, unreachable upstream-proxy agents are stubbed, mockttp's admin server / remote client must never be
 // bundled, and nothing may import `vscode`.
@@ -11,7 +11,10 @@ import { fileURLToPath } from 'url';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const version = JSON.parse(fs.readFileSync(path.join(here, 'package.json'), 'utf8')).version;
 
-for (const p of ['../proxy/dist/index.js', '../webview/dist/webview.js', '../webview/dist/webview.css']) {
+/** The panel, the PDF viewer it loads on demand, and that library's license (CONTRACTS §26.8). */
+const WEBVIEW_FILES = ['webview.js', 'webview.css', 'pdf.js', 'pdf.worker.js', 'pdf.LICENSE.txt'];
+
+for (const p of ['../proxy/dist/index.js', ...WEBVIEW_FILES.map((f) => `../webview/dist/${f}`)]) {
   if (!fs.existsSync(path.join(here, p))) {
     console.error(`missing ${p}: build packages/proxy and packages/webview first (npm run build at the repo root)`);
     process.exit(1);
@@ -78,4 +81,4 @@ if (/require\(\s*["']vscode["']\s*\)/.test(code)) {
 
 fs.rmSync(path.join(here, 'dist', 'webview'), { recursive: true, force: true });
 fs.mkdirSync(path.join(here, 'dist', 'webview'), { recursive: true });
-for (const f of ['webview.js', 'webview.css']) fs.copyFileSync(path.join(here, '..', 'webview', 'dist', f), path.join(here, 'dist', 'webview', f));
+for (const f of WEBVIEW_FILES) fs.copyFileSync(path.join(here, '..', 'webview', 'dist', f), path.join(here, 'dist', 'webview', f));

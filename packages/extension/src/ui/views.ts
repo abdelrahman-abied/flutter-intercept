@@ -12,6 +12,7 @@ import type { ContractResult, ContractService } from '../contract/types';
 import type { AuthAnalysis } from '../analysis/types';
 import type { RecordingMeta } from '../recordings/types';
 import type { SharedRulesState } from '../rules/types';
+import { listedBody } from './bodies';
 import type { AuthFlowSummary, ContractSummary, RecordingSummary, SnippetFormat, Status } from './protocol';
 
 /** `Rule "Name" reason…` → {name, reason}; other lines keep the whole text as the reason. At most 50, each capped. */
@@ -149,16 +150,44 @@ export function uiFrameCost(f: Frame): number {
   return (f.text?.length ?? 0) + (f.base64?.length ?? 0) + (f.event?.length ?? 0) + (f.id?.length ?? 0) + 32;
 }
 
-/** A WebSocket / SSE exchange that is still open (its frames keep changing). */
+/** A WebSocket / SSE exchange that is still open (its frames keep changing), also while a message of it is held (§26.6). */
 export function isLiveStream(e: Exchange): boolean {
-  return !!e.kind && e.state === 'pending';
+  return !!e.kind && (e.state === 'pending' || !!e.wsPause);
+}
+
+/** Which message a WebSocket holds; undefined = none. Another one is shown at once. */
+export function heldMessage(e: Exchange): string | undefined {
+  return e.wsPause && wsMessageKey(e.wsPause);
+}
+export const wsMessageKey = (m: { dir: string; index: number }): string => `${m.dir}:${m.index}`;
+
+/** What a panel gets again and again for a held message, at most per second (it can be 8 MB, and every update carries it). */
+const HELD_CHARS_PER_S = 1_000_000;
+
+/** Ms until the next update of an open stream: `every`, and longer the larger the message it holds. */
+export function streamPause(e: Exchange, every: number): number {
+  const chars = (e.wsPause?.text?.length ?? 0) + (e.wsPause?.base64?.length ?? 0);
+  return Math.max(every, Math.ceil((chars * 1000) / HELD_CHARS_PER_S));
 }
 
 /**
- * The exchange as sent to the webview: at most UI_MAX_FRAMES newest frames and UI_MAX_FRAME_CHARS of frame
- * payload (text, base64, SSE event name and id: `uiFrameCost`), the older ones added to `framesDropped`. Other exchanges are returned as is.
+ * The exchange as sent to the webview. CONTRACTS §26.10: a body over 2 KB is left out (`omitted`), but not while the
+ * exchange is paused: the panel edits it. At most UI_MAX_FRAMES newest frames and UI_MAX_FRAME_CHARS of frame payload
+ * (text, base64, SSE event name and id: `uiFrameCost`), the older ones added to `framesDropped`.
  */
 export function uiExchange(e: Exchange): Exchange {
+  return listedBodies(shownFrames(e));
+}
+
+function listedBodies(e: Exchange): Exchange {
+  if (e.state === 'paused-request' || e.state === 'paused-response') return e;
+  const requestBody = e.requestBody && listedBody(e.requestBody);
+  const responseBody = e.responseBody && listedBody(e.responseBody);
+  if (requestBody === e.requestBody && responseBody === e.responseBody) return e;
+  return { ...e, ...(requestBody ? { requestBody } : {}), ...(responseBody ? { responseBody } : {}) };
+}
+
+function shownFrames(e: Exchange): Exchange {
   const frames = e.frames;
   if (!frames || !frames.length) return e;
   let keep = 0;

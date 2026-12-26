@@ -11,9 +11,10 @@ full project-relative path without `.dart`, `/` → `__` (`lib/main.dart` → `e
 When that mapping is lossy (a character outside `[A-Za-z0-9_]` replaced, or `__` already in a segment) or
 the target is outside the project root, `_<first 8 hex of sha1(path)>` is appended. Overwritten every session.
 The **content is device independent** (same bytes for an emulator and a simulator session).
-Uses **dart:io, dart:async and dart:convert only** — never adds a dependency to the app.
+The entry uses **`dart:` libraries only** and imports `screen_none.dart`, or in Flutter projects `screen_flutter.dart` (§26.5), generated
+beside it; the sha covers all of them. It never adds a dependency to the app.
 
-Template v6 (placeholders in `{{ }}`) — v5 plus the gRPC `Socket.connect` hook (§16.1, docs/spikes/template-v6.md); v5 = v4 plus `flutterInterceptInstall()` for background isolates (§13.3,
+Template v7 (placeholders in `{{ }}`) — v6 plus the screen of each request (§26.5, docs/spikes/template-v7.md); v6 = v5 plus the gRPC `Socket.connect` hook (§16.1, docs/spikes/template-v6.md); v5 = v4 plus `flutterInterceptInstall()` for background isolates (§13.3,
 docs/spikes/background-isolates.md); v4 = v3 plus request → source (§9.1), validated on Android emulator + iOS
 simulator and Dart SDKs 3.0–3.13 (docs/spikes/template-v4.md; v3: docs/spikes/template-v3.md). It **trusts** this
 install's CA (below) instead of accepting any certificate:
@@ -28,6 +29,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import '{{TARGET_IMPORT}}' as target; // package:<app>/<path> when under lib/, else relative
+import 'screen_none.dart' if (dart.library.ui) 'screen_flutter.dart' as screen; // generated beside this file
 
 // Flutter sessions pass --dart-define=FLUTTER_INTERCEPT_PROXY=<host:port> (device dependent);
 // the default serves plain Dart sessions, which run on the host and take no dart-define.
@@ -52,6 +54,10 @@ const _traceBatch = 50;
 const _traceQueueLimit = 1000;
 // Flutter apps keep the side channel's connection for the next batch; plain Dart programs close it.
 const _flutterApp = bool.fromEnvironment('dart.library.ui');
+// The name of the screen a request was opened on goes with its stack (CONTRACTS §26.5), from the main isolate only:
+// the others have no widgets. `main` below sets the flag; background isolates never run it.
+const _screens = _traceEnabled && !bool.fromEnvironment('dart.vm.product');
+bool _mainIsolate = false;
 
 // Random per isolate start (so ids stay unique across hot restarts) + a counter.
 final String _tracePrefix = () {
@@ -70,10 +76,11 @@ final String _tracePrefix = () {
 int _traceCount = 0;
 
 class _PendingTrace {
-  _PendingTrace(this.id, this.stack, this.chain);
+  _PendingTrace(this.id, this.stack, this.chain, this.seen);
   final String id;
   final StackTrace stack;
   final List<StackTrace>? chain;
+  final Object? seen;
 
   /// The VM stack, then (whole) earlier registrations in package:stack_trace's Chain format.
   String format() {
@@ -191,7 +198,7 @@ Future<HttpClientRequest> _traced(Future<HttpClientRequest> request) {
   _traceCount++;
   final id = '$_tracePrefix-${_traceCount.toRadixString(36)}';
   if (_pendingTraces.length >= _traceQueueLimit) _pendingTraces.removeAt(0);
-  _pendingTraces.add(_PendingTrace(id, stack, _currentChain));
+  _pendingTraces.add(_PendingTrace(id, stack, _currentChain, _screens && _mainIsolate ? screen.screenNow() : null));
   _traceTimer ??= Zone.root.createTimer(const Duration(milliseconds: 100), _flushTraces);
   return request.then((HttpClientRequest r) {
     try {
@@ -211,6 +218,7 @@ void _flushTraces() {
     _pendingTraces.removeRange(0, n);
     _postTraces(batch);
   }
+  if (_screens && _mainIsolate) screen.screenForget();
 }
 
 class _UntracedOverrides extends HttpOverrides {}
@@ -226,9 +234,10 @@ Future<void> _postTraces(List<_PendingTrace> batch) async {
           ..maxConnectionsPerHost = 1;
     final traces = <Map<String, String>>[];
     for (final t in batch) {
-      traces.add(<String, String>{'id': t.id, 'stack': t.format()});
+      final name = screen.screenName(t.seen);
+      traces.add(<String, String>{'id': t.id, 'stack': t.format(), if (name != null) 'screen': name});
     }
-    final body = utf8.encode(jsonEncode(<String, Object>{'traces': traces}));
+    final body = utf8.encode(jsonEncode(<String, Object>{'traces': traces, if (_mainIsolate) 'main': true}));
     final request = await client.postUrl(_traceUrl);
     request.headers.contentType = ContentType.json;
     request.contentLength = body.length;
@@ -584,6 +593,7 @@ void flutterInterceptInstall() {
 }
 
 Future<void> main(List<String> args) async {
+  _mainIsolate = true;
   final overrides = _install();
   // Zone value wins over a later `HttpOverrides.global = ...` inside the app.
   await HttpOverrides.runWithHttpOverrides(() {
@@ -759,7 +769,7 @@ type ViewMsg =
 Host obligations: answer every `ready` with `snapshot`; reply `rules` after `setRules` and
 `createRuleFromExchange`; `cleared` after `clear`; `status` after `setInterceptEnabled`.
 
-CSP (from docs/spikes/webview.md): `default-src 'none'; style-src ${cspSource}; script-src 'nonce-${nonce}'; img-src ${cspSource} data:; font-src ${cspSource};`
+CSP (from docs/spikes/webview.md): `default-src 'none'; style-src ${cspSource}; script-src 'nonce-${nonce}'; img-src ${cspSource} data:; font-src ${cspSource}; worker-src blob:;` (`worker-src`: PDF pages, §26.8)
 
 The webview bundle is a single `dist/webview.js` + `dist/webview.css`, loaded by the
 extension with a CSP nonce. It must use VSCode theme CSS variables (`--vscode-*`) only.
@@ -944,7 +954,7 @@ Exchange.initiator?: 'editor' | 'agent';   // absent = the app
 Exchange.resentFrom?: string;              // id of the exchange this one was resent from
 Exchange.simulated?: string;               // human label when a throttle/fault/profile affected it
 Exchange.viaLan?: true;                    // came through the LAN listener (§7)
-Rule.times?: number;                       // rule applies to the first N matching requests, then is spent
+Rule.times?: number;                       // rule applies to the first N matching requests, then is spent (ws:// breakpoint: N paused messages, §26.6)
 Rule.expiresAt?: number;                   // epoch ms; spent after this
 Rule.used?: number;                        // host-set hit count for rules with `times` (display only, not persisted)
 RuleAction +=
@@ -1164,7 +1174,7 @@ Plan: docs/ROADMAP.md §4 (0.5.0), owners in docs/PLAN.md "v0.5.0". Types alread
 - 'exchange' events for frames are coalesced (≤ 1 per exchange per 100 ms) and the body byte budget counts
   frame payloads.
 - As built: upgrades are recorded with `ws://` / `wss://` URLs and rules match those; mock / breakpoint /
-  mutate / throttle / cors / truncate never apply to an upgrade (passed through with a note, `times` not used);
+  mutate / throttle / cors / truncate never apply to an upgrade (passed through with a note, `times` not used; a `ws://` / `wss://` breakpoint does: §26.6);
   block, reset/dns/timeout faults and the offline profile answer it locally. Close code 1006 on either side or a
   refused upgrade → `error` (no body recorded). The app sees a clean close when the server dies (mockttp can't
   forward 1006). SSE exchanges keep **no `responseBody`** — frames are the record; the app closing the stream →
@@ -1657,7 +1667,7 @@ Android Studio ── plugin (Kotlin) ──stdio JSON──▶ node sidecar.js 
   policy, vm core, entry generator, CA store, adb reverse) exactly like the VS Code host does, with the vscode-only
   pieces replaced by `SidecarRequest`s to the plugin. A test asserts the bundle never requires `vscode`.
 - **UI server** (sidecar): binds 127.0.0.1 on a random port; one random token per sidecar run (32 bytes, base64url);
-  `GET /?t=<token>` returns the webview HTML (same CSP as §4 with `connect-src ws://127.0.0.1:<port>`), the bundle
+  `GET /?t=<token>` returns the webview HTML (same CSP as §4 with `connect-src ws://127.0.0.1:<port>`; `/pdf.js` and `/pdf.worker.js` are read and served on demand, §26.8), the bundle
   and an IDE theme stylesheet (`--vscode-*` variables for light / dark / high contrast); `GET /ws?t=` upgrades to a
   WebSocket carrying `HostMsg` / `ViewMsg` JSON. Requests without the token, with a foreign `Host`, or with an `Origin`
   other than the UI origin are refused (403). Several JCEF clients may attach (one per project window).
@@ -3813,3 +3823,247 @@ export const ISSUE_DEFAULTS = { duplicateMin: 3, duplicateWindowMs: 2000, nPlusO
 - Files from traffic are hostile: opening is limited to sniffed images and PDF, names never carry a path (REVIEW-17).
 - Issue detection can be wrong (polling, deliberate fan-out): it never blocks or changes traffic, and can be hidden.
 - The redesign moves controls people know: the inventory test, and before / after pictures in the changelog.
+
+## 26. v0.18.0 — Which response broke the app; live WebSockets; open a file; break it on purpose (2026-12-25)
+
+Owner request (2026-12-25): link an app error to the response that caused it, a divider at every hot restart and the screen
+name on every request, sending / pausing / editing WebSocket messages, opening a HAR file or a recording in the panel, PDF
+pages, an automatic check of how the app takes bad answers, less memory, a lighter start. Spike: docs/spikes/app-errors.md.
+Not in 0.18.0: publishing the CLI on npm (owner), `mutate` rules for WebSocket messages, the resilience check in the CLI or for
+agents, sending WebSocket messages for agents.
+
+Rules that hold everywhere: no code in the app; evidence, never a guess ("likely" / "possible", and nothing without
+evidence); everything from the app or a file is untrusted text; both hosts (VS Code and the sidecar) get the same.
+
+### 26.1 App errors: types (`extension/src/errors/types.ts`; the panel's view in both `protocol.ts`)
+```ts
+export interface AppError {
+  id: string;                         // `err-<n>`, unique per host run
+  at: number;                         // host epoch ms of the first occurrence
+  lastAt: number; count: number;      // the same error again (same source, message and top app frame) in the same run
+  sessionId: string;
+  source: 'flutter' | 'unhandled';    // reported by the framework | uncaught async
+  message: string;                    // ≤ 2 000 chars, control characters removed
+  library?: string;                   // 'widgets library'
+  widget?: string;                    // "FutureBuilder<User>", ≤ 200 chars
+  frames: StackFrame[];               // ≤ 60, parseDartStack
+  appFrame?: number;
+  links: ErrorLink[];                 // ≤ 3, best first; [] = no evidence
+}
+export interface ErrorLink { exchangeId: string; confidence: 'likely' | 'possible'; evidence: ErrorEvidence[] }
+export type ErrorEvidence =
+  | { kind: 'value'; path: string; expected?: string; actual: string }   // names and Dart types only, never the value
+  | { kind: 'quote' }                                                    // the error quotes this response's body
+  | { kind: 'http'; detail: 'status' | 'url' | 'timeout'; status?: number }
+  | { kind: 'call'; fn: string } | { kind: 'class'; name: string };
+```
+
+### 26.2 Capture (`extension/src/errors/{console,structured,service}.ts`, no vscode)
+- `ConsoleErrors` (per session): `feed(text, stream?)`, any chunking. Finds `Unhandled Exception:` blocks and the framework's text
+  blocks (`══╡ EXCEPTION CAUGHT BY … ╞══`, `Another exception was thrown:`); the service drops the latter once a structured
+  event has come, and holds them 1 s while the stream is read. Strips the
+  Android prefix and never mixes two pids. Linear; a line over 4 KB is cut; a block ends at the first line that doesn't
+  belong to it, after 200 lines, or 300 ms after its last line. ANSI colours are removed.
+- `structured.ts`: `fromFlutterError(data: unknown)` reads `Flutter.Error` extension data (bounded walk, ≤ 5 000 nodes).
+- Sources: VS Code: `debug.registerDebugAdapterTrackerFactory('dart', …)`, `output` events of intercepted sessions only.
+  Plugin: the run process's stdout + stderr → new request `sessionOutput { sessionId, text }`, batched (100 ms, ≤ 64 KB; more is
+  dropped with one log line). Both: the VM service `Extension` stream on our own loopback WebSocket.
+- `createAppErrorService(deps): AppErrorService`:
+  ```ts
+  export interface AppErrorService {
+    sessionStarted(id: string): void; sessionEnded(id: string): void;
+    structured(id: string, on: boolean): void;                 // framework errors come from the VM service
+    console(id: string, text: string, stream?: 'stdout' | 'stderr'): void;
+    flutterError(id: string, data: unknown): void;
+    errors(): AppError[];                                      // oldest first, ≤ 100
+    clear(): void; dispose(): void;
+    onDidChange(l: () => void): { dispose(): void };           // at most every 250 ms
+  }
+  export interface AppErrorDeps {
+    exchanges(): readonly Exchange[];
+    sourceLine(uri: string, line: number): string | undefined; // the project's own files only (checkSourcePath), ≤ 1 000 chars
+    appPackages(): readonly string[];
+    log?(m: string): void; now?(): number; setTimeout?; clearTimeout?;
+  }
+  ```
+- Hosts call `sessionStarted` before `console` (unknown sessions are ignored) and cache the files behind `sourceLine` (asked up to
+  about 60 times per error).
+- Nothing is written to disk, nothing leaves the machine. Setting `flutterIntercept.appErrors` (default true; plugin: the same).
+
+### 26.3 Linking (`extension/src/errors/link.ts`, pure)
+`linkError(error, exchanges, deps): ErrorLink[]`. Candidates: requests of the app that started before the error and were answered at
+most 2 min before it (a timeout: still open). Never `initiator`, `browserInternal`, `tunnel`. Evidence and weights as in the
+spike (§2): value 4 (a list's items 2–4), quote 5, http 5–6, call 3 / 2, class 1, key present and fitting −4. `likely`: value, quote
+or http, and ≥ 4 in total; `possible`: ≥ 2. Ties within one endpoint (method, route
+  template, GraphQL operation): the one answered last. Equal facts on different endpoints: all `possible` (≤ 3), unless the best was
+  answered ≤ 300 ms before the error, the others ≥ 1 s before, and a function, http or quote fact speaks for it. Time alone
+  never links. A status counts within 3 s; a timeout under 200 ms is at most `possible` on its own.
+- With several sessions at once, an error can be linked to a request of another app: the traffic is one list, and only times and facts are compared.
+- Error ids go on counting when the setting is turned off and on: an id never names another error in one run of the host.
+- The key: `['name']`, `["name"]`, or a field before `!` / `.` nearest to the error's column on that source line;
+  `CheckedFromJsonException` names it itself. A missing key counts as null only in an object that has the other keys the code
+  reads, or in a list whose other items have it; otherwise it is weak and needs a shared function. Generic field names (`data`,
+  `error`, `value` …) are never strong evidence.
+- JSON bodies up to 1 MB, ≤ 20 000 values visited per body, ≤ 200 candidates, newest first; ≤ 20 ms per error.
+- Linked 300 ms after the error (the last answer and its source may still be on the way), and once more after 2 s if nothing is `likely`.
+
+### 26.4 App errors in the panel
+- Next to Issues: "App errors" with a count (hidden while there are none and none were hidden). Each: first line of the
+  message, how often, the app's own line (opens it), the request(s) with the reason in words: *"`name` is null in this response, the
+  app expects String"*, "same function `Api.user`", "the app gave up after 300 ms". "Show request", "Hide".
+- The request: a badge in the list (`caused an error` / for possible: `error nearby`), and a line at the top of its detail with the
+  same reason, "Open line" and "Mock this".
+- Cleared with "Clear traffic". A link whose request was evicted stays as text ("the request is no longer kept").
+
+### 26.5 Screen and restart
+- `Exchange.screen?: string` (≤ 200 chars) and `Exchange.run?: string` (the trace id's prefix; new for every start of the main
+  isolate), both set when the trace meets the request. Trace POST: `{ traces: [{ id, stack, screen? }], main?: true }`; `run` only
+  with `main`, and absent when the id has no `-`. The proxy checks both like any app input.
+- Entry (template v7): a second generated file beside the entry, imported with `if (dart.library.ui)`, so plain Dart programs keep
+  the dart:io-only stub. It only reads, public API only (spike §3). Not in background isolates, not in release builds.
+  Screen = `settings.name` of the top route of the deepest navigator on screen; unnamed dialogs and sheets keep the page's
+  name; an unnamed page is named by its widget's class. **Arguments are never read.** At most one tree walk per 50 ms, ≤ 20 000
+  elements, never throws into the app; `FLUTTER_INTERCEPT_TRACE=0` turns it off with the sources.
+- A route name is cut at the first `?` or `#` (arguments and tokens), in the entry and again in the proxy; what is in its path stays. The page under an unnamed dialog is found with `ModalRoute.of` on the
+  framework's own `Offstage` elements.
+- Panel: a divider line before the first request of a new run ("App restarted 21:55:03"), only in time order; "Since last
+  restart" in the filter row; filter key `screen:`; the screen in the detail's facts line.
+- What a restart is (`proxy/src/runs.ts`, for the panel and for agents): a new run while an earlier one has gone quiet (no later request,
+  nothing open), unless their packages or their way in (LAN) differ. Else the line says "App started" and nothing is over. When it isn't
+  clear which of several quiet runs ended, none is left out. Requests that are open always stay. "Since last restart" is offered only
+  when it leaves something out. Known limit: the same app on a second device, started while the first is quiet, looks like a
+  restart until the first is heard again; telling them apart needs an id per device and app in the trace (`Exchange.app`, later).
+
+### 26.6 WebSocket messages: send, pause, edit
+- `InterceptProxy.sendWsMessage(id, { to: 'app' | 'server'; text?: string; base64?: string })`: one message on an open, passed-through
+  or replayed connection, ≤ 1 MB, recorded with `Frame.injected: true`. Throws a readable error when it is closed or not ours.
+- A `breakpoint` rule whose URL pattern starts with `ws://` or `wss://` pauses messages: phase `request` = what the app sends,
+  `response` = what the server sends. **A breakpoint with any other pattern keeps leaving WebSockets alone.** `Matcher.message?:
+  string` (≤ 200 chars): only text messages that contain it.
+- While held: `state` `paused-request` / `paused-response`, `Exchange.wsPause { dir, index, kind: 'text' | 'binary', text?, base64?,
+  size }`; `resume(id, WsEdit)` with `{ text? | base64? | drop?: true }`. Later messages of that direction wait in order (≤ 8 MB
+  together with the held one; then everything goes on, with a note). Pings, pongs and the other direction are never held.
+  A close from either side first lets the held messages go. `breakpointTimeoutMs` as everywhere. Frames get `edited` / `dropped`.
+- Works with a throttle rule (the pause comes first). Not for agents: their lists and counts of paused exchanges leave WebSockets out.
+- Order: the first matching rule wins; a block, fault or mapRemote above a breakpoint hides it. `times` counts paused messages. Rule
+  changes apply to open connections; a message that is held stays held until it is decided. Phase `both`: one pause at a time.
+- `text` makes a text message, `base64` a binary one; an edit equal to the original isn't marked. Sent messages go out at once, past
+  held ones. Each waiting message counts its payload + 300 bytes. Also ≤ 64 MB over all connections. A single message over 8 MB is never held.
+- Held messages that can't be delivered any more are recorded with `dropped`; those waiting behind the held one are not in the
+  exchange until they go on. Replayed connections: a matching breakpoint sends the connection to the real server, as for HTTP.
+- `WsEdit.at?: { dir, index }` names the held message the decision is for (copied from `wsPause`); when another one is held by then,
+  nothing happens. The panel always sends it. Limits count a message's payload + 300 bytes.
+- Checks for hosts: `wsEditProblem`, `wsOutgoingProblem`, `MAX_MATCH_MESSAGE_CHARS` from `@flutter-intercept/proxy/rules`.
+
+### 26.7 Opening a file (`extension/src/opened/**`, no vscode)
+```ts
+export interface OpenedFile { id: string; name: string; kind: 'har' | 'recording'; count: number; skipped: number; problems: string[] }
+export interface OpenedTraffic extends OpenedFile { exchanges: Exchange[] }      // ids `open-<fileId>-<n>`
+export function parseHar(text: string, name: string, id: string): OpenedTraffic; // HAR 1.1 / 1.2; throws a readable error
+export function openRecording(rec: Recording, id: string): OpenedTraffic;
+export function createOpenedStore(limits?): OpenedStore;   // add / close / list / get(exchangeId)
+```
+- ≤ 100 MB per file, ≤ 20 000 requests, ≤ 5 files; bodies ≤ 5 MB each (then `truncated`), base64 and `_webSocketMessages` (Chrome)
+  read. Bad entries are skipped and counted. Prototype keys are ignored. Our own HAR export opens again without loss of what HAR holds.
+- Panel: command and button "Open file…", and "Open" on a recording. The list then shows that file instead of live traffic, with a bar
+  that says so and "Back to live". Live traffic goes on meanwhile. What works on one: read, filter, copy, compare (also with a
+  live request), save / open bodies, generate model and test data, "Mock this", edit and send. What doesn't: resume, abort.
+- Never mixed: opened traffic isn't in exports, recordings, issues, app errors, notifications, or anything agents see.
+
+### 26.8 PDF pages (webview)
+- "Show pages" on a PDF card. `pdfjs-dist` (exact version) as its own files `dist/webview/pdf.js` + `pdf.worker.js`, loaded on that click;
+  not part of the `extension.js` budget, own budget 2 MB unpacked, with `pdf.LICENSE.txt` beside them. The CSP gains only
+  `worker-src blob:`, never `unsafe-eval` or `unsafe-inline`: the worker starts from a blob whose source a script with the nonce brought,
+  and inherits the page's policy, so it has no network. A second worker (`src/pdfRenderer.ts`, the second source in `pdf.worker.js`)
+  paints; pages are never painted on the panel's thread. No scripts, forms, links or annotations.
+- One page at a time plus the next, ≤ 200 pages, ≤ 16 megapixels per page, 10 s per page, ≤ 500 000 drawing steps per page, 128 MB per
+  unpacked stream, 40 megapixels per picture and 100 per page; per page also ≤ 5 s of estimated painting (≤ 1 s in one call), 60
+  megapixels of canvases alive at once, 64 megapixels of pattern tiles and pixels read back (`src/pdfMeter.ts`, decided before each
+  call); then both workers are ended and the card says why (the other pages stay reachable). `pdfBuild.mjs` patches the limits for
+  streams and pictures, the comments and the ban on painting in the panel into the library and fails when it no longer matches.
+- The card says what isn't shown (some Asian fonts, JPEG 2000 / JBIG2 / fax pictures, form fields, comments, pages after the 200th).
+  Text whose font isn't in the file is drawn with a system font. "Open" and "Save…" stay.
+
+### 26.9 Resilience check (`extension/src/faults/**`, no vscode)
+- What: the app gets each chosen endpoint's bad answers one after the other, and the panel says how it took them.
+  ```ts
+  export type FaultCase = 'error-500' | 'unauthorized' | 'timeout' | 'offline' | 'empty' | 'null-fields';
+  export type FaultState = 'waiting' | 'testing' | 'ok' | 'error' | 'not-applicable' | 'not-called';
+  export interface FaultEndpoint { key: string; method: string; host: string; route: string; cases: Partial<Record<FaultCase, { state: FaultState; exchangeId?: string; errorId?: string }>> }
+  export interface FaultRun { state: 'running' | 'done' | 'stopped'; restart: boolean; startedAt: number; endpoints: FaultEndpoint[]; problem?: string }
+  ```
+- Endpoints come from this session's live traffic: GET with a 2xx JSON answer, by `routeTemplate`; ≤ 30, the user picks. **Nothing
+  but GET, never a request that reaches the real server changed**: 500, 401, timeout and offline are answered here; `empty` and
+  `null-fields` (one run with every top-level or item field null) change the real answer.
+- One case at a time: a host-only rule before all others, `InterceptProxy.setCheckRule(rule | undefined)` through `ProxyHost.setCheckRule`: not
+  in `getRules()`, never saved, no `rule-hit` / `rule-spent`, only for the app's own traffic (not `send()`, not LAN peers other than the
+  device); a changed answer leaves with `cache-control: no-store` and without `ETag` / `Last-Modified`. Only `mock`, `mutate` and
+  `fault` rules; it throws on anything else and while the proxy isn't running; not for CORS preflights; it goes before a replayed
+  recording, and starting or stopping a replay stops the check. Used once per endpoint
+  (`offline`: also for a request within 0.5 s, because browsers resend a GET themselves). Where a rule of the user made the answer,
+  `empty` and `null-fields` change the recorded answer and ask no server. The proxy decides that per
+  request: a `mutate` check rule gives way to any enabled rule of the user that matches (except throttle). The check can't tell two apps
+  apart: the first one that calls the endpoint gets the bad answer. After its answer the app is watched for 3 s: an app error linked to
+  that exchange, or without a link but in that window → `error`; else `ok`.
+- With "restart the app between tests" (VS Code only, off by default) each case starts with a hot restart, for what the app loads at start;
+  otherwise the next time the app calls the endpoint. After 20 s without a call: `not-called` with restart, else it keeps waiting.
+- `timeout` is a 504 after 35 s (app limits are mostly 5–30 s, so they run out first); an app that leaves early has given up. Stop ends
+  that wait too (`abort(id)` ends a delayed mock). `unauthorized` runs last. `FaultRun.problem?`: why it stopped by itself.
+- While it runs a bar says "Resilience check: the app is getting bad answers on purpose" with Stop. It ends with the session, a
+  stopped proxy, "Clear traffic" or turning interception off; the rule is gone in every case.
+- Panel: a table endpoint × case, told by icon **and** word; a cell opens its request or error; "Copy report" (Markdown, no values).
+
+### 26.10 Memory: bodies on demand
+- Exchanges sent to the panel leave out a body over 2 KB: `Body { text: '', encoding, truncated?, omitted: true, bytes, head }` (`head`: first
+  64 characters, for the type). Paused exchanges keep theirs. The panel asks `getBodies { id }` → `bodies { id, request?, response? }` for
+  what it shows, and keeps the last 3. Nothing may read an omitted body as empty: `bodyText()` in the webview is the only reader.
+- `body:` in the filter asks the host: `searchBodies { seq, text }` → `bodyMatches { seq, ids }` (≤ 50 ms per slice of work, debounced; new
+  requests are searched as they arrive).
+- Proxy: measured first (PERF-8). Change the store only if it gives ≥ 20 % on the PERF-1 load.
+- Targets on 1 000 requests × 100 KB: panel heap −70 %, bytes sent to the panel −90 %, opening a request ≤ 50 ms.
+
+### 26.11 Lighter start
+- The MCP server (SDK, ajv, hono) goes to its own bundle `dist/mcp.js`, loaded after activation. Target: activation load −10 %.
+  The `extension.js` budget is lowered to what is measured + 20 KB.
+- `dist/mcp.js` also holds the tools' schemas and Zod; `agent/api.ts` loads them with the first call. The sidecar keeps one file and
+  imports both lazily, never statically.
+
+### 26.12 Agents
+- New read-only tool `list_app_errors { sinceMs?, limit? }`: message, how often, app line, links with evidence. `get_request` gains `appErrors[]`
+  and `screen`; `list_requests` gains `screen` and `sinceRestart`; `get_status` gains `appErrors` (count).
+- Messages go through the same redaction as bodies; what a `FormatException` quotes is replaced by `[response text]`. Links to a request the
+  agent made or a rule answered carry no `value` evidence while redaction is on (REVIEW-17 #1: no way to confirm a guess).
+- Error text comes from the app: marked as untrusted content, like bodies. Not offered: opened files, sending WebSocket messages, the check.
+- With redaction on, once a rule or a replay has handled a request (until the host restarts, also after "Clear traffic"), links are made
+  again without the error's free text, with redacted addresses and without the bodies of handled requests, and only the Dart SDK's own
+  sentences are shown. A message with `quote` evidence is always hidden whole.
+- From then on errors for agents are counted by what is shown of them (source, type, message, app line), in a list of their own with ids
+  `error-<n>`, never by their full text. The same after `resend_request` with an `edit`, or of anything but GET / HEAD. Until an error's
+  answers have been looked at (≤ about 2 s), only the Dart SDK's own words of it are shown. A connection that holds a message has no
+  `pauseDeadline`, and its HAR `_state` is `pending`.
+- `list_requests { sinceRestart }` returns `restartedAt`, or a `note` when no run is known. Held WebSockets show as `pending`;
+  `add_breakpoint` refuses `ws://` / `wss://`; `resume_request` and `abort_request` refuse WebSockets.
+
+### 26.13 Messages (amends §4; both `protocol.ts`)
+```ts
+// webview → host
+| { type: 'openErrorSource'; id: string; frame?: number }
+| { type: 'sendWsMessage'; id: string; to: 'app' | 'server'; text?: string; base64?: string }
+| { type: 'openTrafficFile' } | { type: 'openRecording'; id: string } | { type: 'closeTrafficFile'; id: string }
+| { type: 'getBodies'; id: string } | { type: 'searchBodies'; seq: number; text: string }
+| { type: 'getFaultEndpoints' } | { type: 'startFaultRun'; endpoints: string[]; cases: FaultCase[]; restart: boolean } | { type: 'stopFaultRun' }
+// host → webview
+| { type: 'appErrors'; errors: AppError[] }
+| { type: 'openedTraffic'; file: OpenedFile; exchanges: Exchange[] } | { type: 'trafficFileClosed'; id: string }
+| { type: 'bodies'; id: string; request?: Body; response?: Body; gone?: true } | { type: 'bodyMatches'; seq: number; ids: string[] }
+| { type: 'faultEndpoints'; endpoints: { key: string; method: string; host: string; route: string; count: number }[]; canRestart: boolean }
+| { type: 'faultRun'; run?: FaultRun }
+```
+`resume` also takes a `WsEdit`. `openedTraffic` is sent in parts of ≤ 500 requests (`more: true` on all but the last).
+
+### 26.14 Risks
+- Console text and HAR files are hostile input: bounded, linear parsers; no path from either is opened without `checkSourcePath`.
+- A wrong link sends someone to the wrong request: measured on the 16 cases of the spike plus unrelated errors, in the unit tests.
+- The generated screen file runs in the app: a failure there must cost the name, never the request. Checked on `flutter-tester`.
+- Omitted bodies can turn into silent data loss (an "empty" mock): every action that needs a body runs in the host, on the whole one.
+- The check breaks the app on purpose: visible while it runs, GET only, and it can't outlive the session.

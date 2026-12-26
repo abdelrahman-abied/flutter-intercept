@@ -7,7 +7,7 @@ import { mapRemoteSelfProblem } from '../../proxyHost';
 import { corsPolicyShort, urlGlobHasHost } from '../corsPolicy';
 import { isSensitiveHeader, REDACTED } from '../redact';
 import { grpcMethodFromGlob } from '../../grpc/service';
-import { ToolInput } from '../schema';
+import type { ToolInput } from '../schema';
 import { AgentToolError, ToolResult } from '../types';
 import { AGENT_RULE_PREFIX, throttleFields, LOOPBACK_HOSTS, AGENT_REWRITE_FORBIDDEN, ACTIVE_CONTENT, SCRIPTISH, agentMockRefusal, opLabel } from '../shared';
 import type { AgentViews } from '../views';
@@ -53,6 +53,8 @@ export function addBlock(ag: AgentViews, i: ToolInput<'add_block'>): ToolResult 
 
 
 export function addBreakpoint(ag: AgentViews, i: ToolInput<'add_breakpoint'>): ToolResult {
+  // CONTRACTS §26.6: it would hold messages that no agent tool can let go
+  if (/^\s*wss?:\/\//i.test(i.url)) throw new AgentToolError('add_breakpoint refused: a ws:// or wss:// breakpoint holds WebSocket messages, which only the user can decide; the user can add one in the Flutter Intercept panel', 'invalid');
   return ag.insertRule({
     id: ag.newId(),
     enabled: true,

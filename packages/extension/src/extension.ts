@@ -3,7 +3,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
-import type { Exchange, InterceptProxy, Rule } from '@flutter-intercept/proxy';
+import type { Exchange, InterceptProxy, Rule, StackFrame } from '@flutter-intercept/proxy';
 import { ReverseTracker } from './adb';
 import { createAgentApi } from './agent/api';
 import { registerInstructionsCommand } from './agent/instructions';
@@ -12,7 +12,6 @@ import { registerLmTools } from './agent/lmTools';
 import { registerMcp, type McpRegistration } from './agent/mcp';
 import { TOKEN_KEY as MCP_TOKEN_KEY } from './agent/mcp/register';
 import { mcpTestAccess, type McpTestAccess } from './agent/testExposure';
-import { languageModelToolsContribution, toolDescriptions, toolSchemas } from './agent/schema';
 import type { AgentAccess } from './agent/types';
 import { CaStore } from './ca';
 import { InterceptDebugConfigurationProvider, InterceptEvent, prepareLaunch, PrepareDeps, readSettings } from './debug/provider';
@@ -50,10 +49,12 @@ import { createMockCollectionsService } from './mocks/service';
 import { collectionParsers } from './mocks/parsers';
 import { toOpenApi, toPostman } from './export';
 import { registerNotifications } from './notify';
+import { createAppErrors, printedText } from './ui/appErrors';
 import { saveBytesAs } from './ui/bodyFiles';
 import { clientCertHosts, loadClientCertificates, PASSPHRASE_SECRET_PREFIX, passphraseSecretKey } from './ui/clientCerts';
 import { createVscodeClientCertUi, registerAddClientCertificateCommand } from './ui/clientCertVscode';
 import { createPathDecision } from './rules/createPolicy';
+import { showLaunchErrors } from './ui/launchProblem';
 import { TrafficPanel } from './ui/panel';
 import { TrafficViewProvider, VIEW_ID } from './ui/view';
 
@@ -97,7 +98,8 @@ export function activate(context: vscode.ExtensionContext): FlutterInterceptApi 
     output.appendLine(`${new Date().toISOString()} ${msg}`);
     testLogs?.push(msg);
   };
-  const events: InterceptEvent[] = [];
+  const launches = showLaunchErrors<InterceptEvent>([], (message) => void vscode.window.showWarningMessage(message));
+  const { events } = launches;
   const reverses = new ReverseTracker({ log });
   const intercepted = new Set<string>(); // ids of live debug sessions running our entry
   const debugSessions = new Map<string, vscode.DebugSession>(); // intercepted sessions by id (web screenshots need their config)
@@ -526,6 +528,34 @@ export function activate(context: vscode.ExtensionContext): FlutterInterceptApi 
       }
     },
   };
+  // CONTRACTS §26.2: the app's uncaught errors, from the debug console and from the VM service.
+  let appPackages: string[] = []; // see refreshAppPackages
+  const appErrors = createAppErrors({
+    exchanges: () => proxyHost.getExchanges(),
+    projectRoots: () => flutterProjectRoots(),
+    appPackages: () => appPackages,
+    enabled: () => vscode.workspace.getConfiguration('flutterIntercept').get<boolean>('appErrors', true) !== false,
+    log,
+  });
+  context.subscriptions.push(
+    { dispose: () => appErrors.dispose() },
+    vscode.debug.registerDebugAdapterTrackerFactory('dart', {
+      // Asked before the session has printed anything, and before onDidStartDebugSession attaches the VM watcher.
+      createDebugAdapterTracker(session) {
+        if (!(session.configuration as DebugConfig)[ORIGINAL_PROGRAM_KEY]) return undefined; // not intercepted: not our business
+        appErrors.sessionStarted(session.id);
+        return {
+          onDidSendMessage(message: unknown) {
+            const printed = printedText(message);
+            if (printed) appErrors.console(session.id, printed.text, printed.stream);
+          },
+        };
+      },
+    }),
+    vscode.workspace.onDidChangeConfiguration((e) => {
+      if (e.affectsConfiguration('flutterIntercept.appErrors')) appErrors.settingChanged();
+    }),
+  );
   // CONTRACTS §11.4: background-isolate warnings and read-only native-client traffic from the app's HTTP profile.
   const vm = createVmWatcher({
     ...proxyHost.vmHostDeps(log),
@@ -537,6 +567,10 @@ export function activate(context: vscode.ExtensionContext): FlutterInterceptApi 
     backgroundIsolates: () => (vscode.workspace.getConfiguration('flutterIntercept').get<string>('backgroundIsolates', 'intercept') === 'warn' ? 'warn' : 'intercept'),
     // dart:io entries whose proxyDetails name this proxy already are in the list.
     isOurProxy: (_host, port) => port === proxyHost.port || port === proxyHost.lan?.port,
+    // CONTRACTS §26.2
+    onFlutterError: (id, data) => appErrors.flutterError(id, data),
+    onStructuredErrors: (id, on) => appErrors.structured(id, on),
+    appErrors: () => appErrors.enabled,
   });
   context.subscriptions.push(vm);
   const contractCheckEnabled = () => vscode.workspace.getConfiguration('flutterIntercept').get<boolean>('contractCheck', true);
@@ -581,6 +615,13 @@ export function activate(context: vscode.ExtensionContext): FlutterInterceptApi 
     await vscode.window.showTextDocument(vscode.Uri.file(real), { preview: false });
     return created;
   }
+  /** Opens a stack frame. REVIEW-3 #3: frames come from the app; only workspace and package files are opened. */
+  async function openStackFrame(frame: StackFrame): Promise<void> {
+    const roots = flutterProjectRoots();
+    const [resolved] = resolveFrames([frame], roots);
+    const workspace = (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath);
+    await openFrame(resolved, { allowedRoots: [...workspace, ...packageRootsFor(roots)] });
+  }
   const exporters = { openapi: toOpenApi, postman: toPostman };
   const showSaveDialog = async (defaultPath: string) => (await vscode.window.showSaveDialog({ defaultUri: vscode.Uri.file(defaultPath) }))?.fsPath;
   const confirmWarning = async (message: string, button: string) => (await vscode.window.showWarningMessage(message, { modal: true }, button)) === button;
@@ -601,11 +642,7 @@ export function activate(context: vscode.ExtensionContext): FlutterInterceptApi 
     openSource: async (ex, frameIndex) => {
       const frame = ex.source?.frames[frameIndex];
       if (!frame) throw new Error('No source location was recorded for this request.');
-      const roots = flutterProjectRoots();
-      const [resolved] = resolveFrames([frame], roots);
-      // REVIEW-3 #3: trace frames are app-controlled; open only workspace and package files.
-      const workspace = (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath);
-      await openFrame(resolved, { allowedRoots: [...workspace, ...packageRootsFor(roots)] });
+      await openStackFrame(frame);
     },
     copyToClipboard: (text) => Promise.resolve(vscode.env.clipboard.writeText(text)),
     contract,
@@ -657,6 +694,19 @@ export function activate(context: vscode.ExtensionContext): FlutterInterceptApi 
     analyzeAuth: (ex) => analyzeAuth(ex),
     analyzeTraffic: (ex) => analyzeTraffic(ex), // CONTRACTS §25.4
     collections,
+    // CONTRACTS §26
+    appErrors,
+    openStackFrame,
+    chooseTrafficFile: async () => {
+      const picked = await vscode.window.showOpenDialog({ canSelectMany: false, openLabel: 'Open', title: 'Open a HAR file', filters: { 'HAR file': ['har', 'json'], 'All files': ['*'] } });
+      return picked?.[0]?.fsPath;
+    },
+    withProgress: (title, task) => Promise.resolve(vscode.window.withProgress({ location: vscode.ProgressLocation.Window, title: `Flutter Intercept: ${title}` }, task)),
+    canRestartApp: () => launcher.sessions().some((s) => s.mode === 'debug'),
+    restartApp: async () => {
+      const r = await launcher.hotRestart();
+      if (r.errors?.length) throw new Error(r.errors.join('; '));
+    },
   });
   void shared.ready.then(async () => {
     await shared.setPersonalRules(controller.personalRules()); // REVIEW-7 #1: personal script files need approval too
@@ -740,6 +790,7 @@ export function activate(context: vscode.ExtensionContext): FlutterInterceptApi 
     recordings,
     recordingsChanged: () => void controller.refreshRecordings(),
     collections, // CONTRACTS §21.10
+    ...appErrors.forAgents, // CONTRACTS §26.12
     analyzeAuth: (ex) => analyzeAuth(ex),
     contract,
     contractResult: (id) => controller.contractResult(id),
@@ -760,7 +811,10 @@ export function activate(context: vscode.ExtensionContext): FlutterInterceptApi 
         : takeScreenshot(target, { callService: (sessionId, method, params) => vm.callService(sessionId, method, params), exec: execTool, log }),
   });
   // CONTRACTS §9.2: the app's own packages decide which stack frame is the call site.
-  const refreshAppPackages = () => proxyHost.setAppPackages(appPackageNames(flutterProjectRoots()));
+  const refreshAppPackages = () => {
+    appPackages = appPackageNames(flutterProjectRoots());
+    proxyHost.setAppPackages(appPackages);
+  };
   refreshAppPackages();
   context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(refreshAppPackages));
   let lastAgentCall: { tool: string; at: number } | undefined;
@@ -773,9 +827,9 @@ export function activate(context: vscode.ExtensionContext): FlutterInterceptApi 
       controller.broadcastStatus();
     }),
   );
-  registerLmTools(context, { tools: agentApi, contribution: languageModelToolsContribution(), log });
+  registerLmTools(context, { tools: agentApi, contribution: context.extension?.packageJSON?.contributes?.languageModelTools, log });
   let mcp: McpRegistration | undefined;
-  void registerMcp(context, { tools: agentApi, schemas: toolSchemas, descriptions: toolDescriptions(), log, version })
+  void registerMcp(context, { tools: agentApi, log, version })
     .then((registration) => {
       mcp = registration;
       context.subscriptions.push(registration.onDidChange(() => controller.broadcastStatus()));
@@ -896,6 +950,14 @@ export function activate(context: vscode.ExtensionContext): FlutterInterceptApi 
         void vscode.window.showErrorMessage(`Flutter Intercept: ${(e as Error).message}`);
       }
     }),
+    // CONTRACTS §26.7: the panel shows the file; one that wasn't open yet gets it when it is ready
+    vscode.commands.registerCommand('flutterIntercept.openHarFile', async () => {
+      try {
+        if ((await controller.openTrafficFile()) && !editorPanel.visible) await view.reveal(false);
+      } catch (e) {
+        void vscode.window.showErrorMessage(`Flutter Intercept: ${(e as Error).message}`);
+      }
+    }),
     vscode.commands.registerCommand('flutterIntercept.clear', () => controller.clear()),
     vscode.commands.registerCommand('flutterIntercept.debugWithIntercept', () => debugWithIntercept(deps)),
   );
@@ -906,6 +968,7 @@ export function activate(context: vscode.ExtensionContext): FlutterInterceptApi 
   context.subscriptions.push(
     vscode.debug.onDidStartDebugSession((session) => {
       const conf = session.configuration as DebugConfig;
+      if (session.type === 'dart') launches.started();
       if (session.type !== 'dart' || !conf[ORIGINAL_PROGRAM_KEY]) return;
       intercepted.add(session.id);
       debugSessions.set(session.id, session);
@@ -986,6 +1049,7 @@ export function activate(context: vscode.ExtensionContext): FlutterInterceptApi 
       lanLife.ended(session.id); // also on crash / app killed: closes the LAN listener after the last iPhone session
       if (webSessions.delete(session.id) && webSessions.size === 0) proxyHost.setWebSessionActive(false);
       vm.detach(session.id);
+      appErrors.sessionEnded(session.id);
       proxyHost.setWarnings(session.id, []);
       if (!intercepted.delete(session.id)) return;
       controller.setSessions(intercepted.size);

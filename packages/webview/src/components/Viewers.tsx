@@ -11,7 +11,7 @@ import { childPath, everyItemPath, parsePath } from '../jsonpath';
 import { bearerToken } from '../jwt';
 import { previewOf } from '../preview';
 import { MenuList, type MenuItem } from './bits';
-import { BodyPreview, FileActions, PreviewSwitch, type BodyFile } from './BodyPreview';
+import { BODY_GONE, BodyPreview, BodyWait, FileActions, PreviewSwitch, useBody, type BodyFile } from './BodyPreview';
 import { DecodeButton, JwtPanel, useJwt } from './Jwt';
 import { Icon } from './Icon';
 
@@ -76,25 +76,61 @@ export interface TreeFieldActions {
   marks?: Map<string, { severity: 'error' | 'warning'; message: string }>;
 }
 
-/** `file` = whose body it is: adds "Open" / "Save…" and token decoding (CONTRACTS §25.2 / §25.3). */
-export function BodyView({ body, headers, fields, file }: {
-  body: Body | undefined; headers: Headers | undefined; fields?: TreeFieldActions; file?: BodyFile;
-}) {
+interface BodyProps { body: Body | undefined; headers: Headers | undefined; fields?: TreeFieldActions; file?: BodyFile }
+
+/**
+ * `file` = whose body it is: adds "Open" / "Save…" and token decoding (CONTRACTS §25.2 / §25.3), and a body the host left out
+ * is asked for (§26.10). While that one is on its way, the body shown before stays in place unseen: the scroll position, the
+ * tree's open fields and "Raw" are the same afterwards, as when every body was here already.
+ */
+export function BodyView(props: BodyProps) {
+  const { body, headers, file } = props;
+  const read = useBody(file, body);
+  const before = useRef<BodyProps>();
+  if (read.kind === 'whole') before.current = { ...props, body: read.body };
+  if (read.kind === 'gone') return <div class="muted pad">{BODY_GONE}</div>;
+  const waiting = read.kind === 'omitted';
+  return (
+    <>
+      {waiting && (
+        // Takes no room above the unseen body; stays in view when the pane is scrolled.
+        <div style={before.current ? { position: 'sticky', top: 0, height: 0, zIndex: 1 } : undefined}>
+          <BodyWait body={read.body}>
+            <BodyMeta body={read.body} headers={headers} />
+            <span class="spacer" />
+            {file && <FileActions file={file} truncated={read.body.truncated} what={`${file.side} body`} />}
+          </BodyWait>
+        </div>
+      )}
+      {before.current && <WholeBody {...before.current} unseen={waiting} />}
+    </>
+  );
+}
+
+function BodyMeta({ body, headers }: { body: Body; headers: Headers | undefined }) {
   const ct = headerValue(headers, 'content-type');
   const ce = headerValue(headers, 'content-encoding');
-  const preview = useMemo(() => previewOf(body, ct), [file?.id, body?.text, body?.encoding, body?.truncated, ct]);
-  const [source, setSource] = useState(false);
-  if (!body || (body.encoding === 'utf8' && body.text === '')) return <div class="muted pad">No body</div>;
-
-  const size = bodyByteLength(body)!;
-  const meta = (
+  return (
     <>
       {ct && <span class="meta-item">{ct}</span>}
-      <span class="meta-item">{formatBytes(size)}</span>
+      <span class="meta-item">{formatBytes(bodyByteLength(body))}</span>
       {ce && ce !== 'identity' && <span class="meta-item" title="The proxy shows the decoded body">decoded from {ce}</span>}
       {body.truncated && <span class="badge warn" title="The proxy keeps at most 5 MB of each body">truncated</span>}
     </>
   );
+}
+
+const UNSEEN = { visibility: 'hidden' } as const;
+
+function WholeBody({ body, headers, fields, file, unseen }: BodyProps & { unseen: boolean }) {
+  const ct = headerValue(headers, 'content-type');
+  const preview = useMemo(() => previewOf(body, ct), [file?.id, body?.text, body?.encoding, body?.truncated, ct]);
+  const [source, setSource] = useState(false);
+  const style = unseen ? UNSEEN : undefined;
+  if (!body || (body.encoding === 'utf8' && body.text === '')) return <div class="muted pad" style={style}>No body</div>;
+
+  const size = bodyByteLength(body)!;
+  const meta = <BodyMeta body={body} headers={headers} />;
 
   const text = body.encoding === 'utf8';
   const shown = preview && !preview.blocked && !(text && source) ? preview : undefined;
@@ -107,11 +143,11 @@ export function BodyView({ body, headers, fields, file }: {
   if (text && !shown) {
     return (
       <TextBody text={body.text} declaredJson={isJsonContentType(ct)} meta={meta} fields={fields} at={file?.at}
-        views={views} files={files} note={preview?.blocked && view} />
+        views={views} files={files} note={preview?.blocked && view} style={style} />
     );
   }
   return (
-    <div class="body-view">
+    <div class="body-view" style={style}>
       <div class="body-meta">
         {meta}
         <span class="spacer" />
@@ -133,8 +169,8 @@ function CopyBody({ text }: { text: string }) {
   );
 }
 
-function TextBody({ text, declaredJson, meta, fields, at, views, files, note }: {
-  text: string; declaredJson: boolean; meta: ComponentChildren; fields?: TreeFieldActions; at?: number;
+function TextBody({ text, declaredJson, meta, fields, at, views, files, note, style }: {
+  text: string; declaredJson: boolean; meta: ComponentChildren; fields?: TreeFieldActions; at?: number; style?: typeof UNSEEN;
   /** The Preview / Source switch, "Open" / "Save…", and why there is no preview. */
   views?: ComponentChildren; files?: ComponentChildren; note?: ComponentChildren;
 }) {
@@ -147,7 +183,7 @@ function TextBody({ text, declaredJson, meta, fields, at, views, files, note }: 
   const showTree = !!tree && mode === 'tree';
 
   return (
-    <div class="body-view">
+    <div class="body-view" style={style}>
       <div class="body-meta">
         {meta}
         <span class="spacer" />

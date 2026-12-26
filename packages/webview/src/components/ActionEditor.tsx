@@ -160,6 +160,10 @@ export function ActionEditor({ kind, f, v, set, uid, compact, bodyFile, scriptFi
             On gRPC calls each message pauses on its own: request = every message the app sends; response = every message
             the server sends, and the end of the call (status and trailers).
           </div>
+          <div class="hint">
+            With a <code>ws://</code> or <code>wss://</code> URL the messages of WebSocket connections pause, one by one: request =
+            sent by the app; response = sent by the server. With any other URL a breakpoint leaves WebSockets alone.
+          </div>
         </>
       );
 

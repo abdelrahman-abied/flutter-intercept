@@ -319,6 +319,41 @@ describe('toReplay (CONTRACTS §14.5)', () => {
   });
 });
 
+describe('CONTRACTS §26: the screen and the marks of WebSocket messages', () => {
+  const marked = () => ws({
+    screen: '/chat',
+    frames: [
+      frame({ dir: 'send', kind: 'text', text: 'a', edited: true }), frame({ dir: 'send', kind: 'text', text: 'b', injected: true }),
+      frame({ dir: 'receive', kind: 'text', text: 'c', dropped: true }),
+    ],
+  });
+  const load = (e: unknown) => validateRecording({ version: 2, name: 'x', createdAt: T, redacted: false, entries: [e] }, 'x', 'x.json');
+
+  it('are saved, and loaded again', () => {
+    const e = recordedExchange(marked(), false);
+    expect(e.screen).toBe('/chat');
+    expect(e.frames!.map((f) => [f.edited, f.injected, f.dropped])).toEqual([[true, undefined, undefined], [undefined, true, undefined], [undefined, undefined, true]]);
+    const back = load(JSON.parse(JSON.stringify(e))).entries[0];
+    expect(back.screen).toBe('/chat');
+    expect(back.frames).toEqual(e.frames);
+  });
+
+  it('a redacted recording has no secret in the screen name', () => {
+    expect(recordedExchange(ws({ screen: `/reset/${JWT}` }), true).screen).not.toContain(JWT);
+    for (const screen of ['/reset/tQ7xK2mPz9LwR4vNb8YcH3jD6sF1gA5e', '/pay;token=hunter2secret']) {
+      expect(recordedExchange(ws({ screen }), true).screen).not.toMatch(/tQ7xK2mP|hunter2/);
+    }
+  });
+
+  it('are checked in a loaded file', () => {
+    const e = recordedExchange(marked(), false);
+    for (const screen of [1, 'a\nb', 'x'.repeat(201)]) expect(() => load({ ...e, screen })).toThrow(/screen/);
+    const withFrame = (f: object) => load({ ...e, frames: [f] });
+    expect(() => withFrame({ dir: 'send', at: T, kind: 'ping', size: 0, injected: true })).toThrow(/injected/);
+    expect(() => withFrame({ dir: 'send', at: T, kind: 'text', size: 0, text: '', dropped: 'yes' })).toThrow(/dropped/);
+  });
+});
+
 describe('diff with WebSocket / SSE routes', () => {
   it('labels stream routes apart from HTTP and reports frame counts, message types and close codes', () => {
     const a = rec('A', [ws(), sse(), { ...ws(), kind: undefined, status: 200, url: 'https://api.example.com/socket', frames: undefined }]);

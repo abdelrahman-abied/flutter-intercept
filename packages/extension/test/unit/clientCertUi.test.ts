@@ -9,7 +9,7 @@ import * as path from 'path';
 import * as tls from 'tls';
 import { execFileSync } from 'child_process';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { MAX_CLIENT_CERT_FILE_BYTES, MAX_CLIENT_CERTS, type ClientCertEntry } from '../../src/ui/clientCerts';
+import { MAX_CLIENT_CERT_FILE_BYTES, MAX_CLIENT_CERTS, reasonOf, type ClientCertEntry } from '../../src/ui/clientCerts';
 import { CERT_CHOOSER_OPEN, CERT_TOKEN_EXPIRED, CERT_TOKEN_RE, CERT_TOKEN_TTL_MS, createClientCertUi, MAX_CERT_TOKENS, type ClientCertFileRole, type ClientCertPlatform } from '../../src/ui/clientCertUi';
 
 let dir: string;
@@ -207,6 +207,28 @@ describe('add', () => {
     expect(all).not.toContain(PASS);
     expect(all).not.toContain(WRONG);
     expect(JSON.stringify([none, wrong])).not.toContain(dir);
+  });
+
+  it('a wrong passphrase that happens to decrypt to well-padded garbage is still called a wrong passphrase', async () => {
+    // Encrypts until OpenSSL answers "unsupported" instead of "bad decrypt" (about 1 in 220), so the real message is checked.
+    const { privateKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
+    let found: { key: string; err: unknown } | undefined;
+    for (let i = 0; i < 6000 && !found; i++) {
+      const key = privateKey.export({ type: 'pkcs8', format: 'pem', cipher: 'aes-256-cbc', passphrase: PASS }) as string;
+      try {
+        tls.createSecureContext({ key, passphrase: WRONG });
+      } catch (err) {
+        if (!/bad decrypt/i.test((err as Error).message)) found = { key, err };
+      }
+    }
+    expect(found, 'no such key in 6 000 tries').toBeDefined();
+    expect(reasonOf(found!.err, true, 'panel', { key: found!.key })).toBe('the passphrase is wrong');
+    expect(reasonOf(found!.err, false, 'panel', { key: found!.key })).toMatch(/needs a passphrase/);
+    expect(reasonOf(found!.err, true, 'setting', { key: found!.key })).toMatch(/the stored passphrase is wrong/);
+    // a damaged certificate beside an encrypted key is about the file, whatever the passphrase
+    expect(reasonOf(new Error('error:0680007B:asn1 encoding routines::header too long'), true, 'panel', { key: found!.key })).toMatch(/isn't a valid certificate/);
+    // the same error for a key that isn't encrypted is about the file
+    expect(reasonOf(found!.err, false, 'panel', { key: pair.key })).toMatch(/isn't a valid certificate/);
   });
 
   it('a key that does not belong to the certificate', async () => {

@@ -3,10 +3,10 @@
  * Each handler validates its message, acts through the controller and answers on `reply`; a throw becomes an `error`
  * message (InterceptController.handle). Host obligations per message are documented on InterceptController.
  */
-import type { Rule, SendRequest } from '@flutter-intercept/proxy';
+import type { Exchange, Rule, SendRequest, WsEdit } from '@flutter-intercept/proxy';
 // REVIEW-14 #5: the proxy's own key format (`[v6]:port`); the subpath doesn't load the proxy (PERF-1 #1).
 import { learnedKeyOf } from '@flutter-intercept/proxy/learned-meta';
-import { ruleFromExchange } from '@flutter-intercept/proxy/rules';
+import { ruleFromExchange, wsEditProblem } from '@flutter-intercept/proxy/rules';
 import { SNIPPET_FORMATS } from '../codegen/snippets';
 import { scriptFileOf, scriptTemplate } from '../rules/scriptFile';
 import type { InterceptController, Sink } from './controller';
@@ -24,8 +24,9 @@ import { GRPC_WEB_RESEND, grpcMockRuleFromExchange, grpcResendMessages, resolveG
 import type { ViewMsg } from './protocol';
 import { LINK_ID, SNAPSHOT_NAME, STORE_LIMITS } from '../mocks/types';
 import { SnapshotCancelled } from '../mocks/core';
-import { checkBodyFile, checkId, checkRuleId, checkScriptFile, fail, isInt, isObj, MAX_BODY_FILE_BYTES, MAX_SCRIPT_BYTES, onlyKeys, sanitizeGrpcSendHeaders, validateBodyTarget, validateComparePair, validateEdit, validateRule, validateSendDraft } from './validate';
-import { contractSummary, needsOwnCertificate, readOnlyReason, recordingSummary, RULE_KINDS, ruleFromExchangeErrorMessage, snippetFor, tunnelBlockRule } from './views';
+import { isOpenedId } from '../opened';
+import { checkBodyFile, checkId, checkRuleId, checkScriptFile, fail, isInt, isObj, MAX_BODY_FILE_BYTES, MAX_SCRIPT_BYTES, onlyKeys, sanitizeGrpcSendHeaders, validateBodyIds, validateBodyTarget, validateBodySearch, validateComparePair, validateEdit, validateErrorSource, validateFaultRun, validateRule, validateSendDraft, validateWsOutgoing } from './validate';
+import { contractSummary, heldMessage, needsOwnCertificate, readOnlyReason, recordingSummary, RULE_KINDS, ruleFromExchangeErrorMessage, snippetFor, tunnelBlockRule, uiExchange, wsMessageKey } from './views';
 
 /** A host name (or IP literal) as the proxy keys learned passthrough entries (`host:port`). */
 const LEARNED_HOST = /^[a-z0-9._\-:[\]]{1,260}$/i;
@@ -49,8 +50,10 @@ export function createViewHandlers(c: InterceptController): ViewHandlers {
     ready: async (msg, reply) => {
       c.readyCount++;
       c.resetCollectionViews(reply); // CONTRACTS §21.8: the panel asks again for what it opens
+      c.forgetSearch(reply);
       c.flush();
       c.send(reply, c.snapshot());
+      c.sendAppErrors(reply); // CONTRACTS §26.4
       const current = c.deps.host.getExchanges();
       const results = current.flatMap((e) => {
         const r = c.contractResults.get(e.id);
@@ -60,6 +63,8 @@ export function createViewHandlers(c: InterceptController): ViewHandlers {
       for (const e of current) c.maybeCheck(e);
       c.sendAuthFlows(reply);
       c.sendTrafficIssues(reply); // CONTRACTS §25.4
+      c.sendFaultRun(reply); // CONTRACTS §26.9
+      c.sendOpenedTraffic(reply); // CONTRACTS §26.7: up to 500 requests now, the rest in parts
       if (c.deps.recordings) {
         try {
           c.send(reply, { type: 'recordings', recordings: (await c.deps.recordings.list()).map(recordingSummary) });
@@ -71,10 +76,18 @@ export function createViewHandlers(c: InterceptController): ViewHandlers {
     },
     resume: async (msg, reply) => {
       // CONTRACTS §17.2: a paused gRPC call takes a GrpcEdit
-      const id = checkId(msg.id, 'resume');
+      const id = liveId(checkId(msg.id, 'resume'), "can't be resumed");
       const ex = c.exchange(id);
       if (ex?.kind === 'grpc' && ex.grpcPause) {
         c.deps.host.resume(id, resolveGrpcEdit(ex, msg.edit, c.deps.grpc));
+        return;
+      }
+      // CONTRACTS §26.6: a held WebSocket message; `at` names it, so a decision that comes too late never hits the next one
+      if (ex?.kind === 'websocket') {
+        const edit = wsEdit(msg.edit);
+        c.deps.host.resume(id, edit);
+        // too late: this panel waits for an answer, and the change it missed may have reached it before its click
+        if (edit?.at && heldMessage(ex) !== wsMessageKey(edit.at)) c.send(reply, { type: 'exchange', exchange: uiExchange(c.exchange(id) ?? ex) });
         return;
       }
       const phase = ex?.state === 'paused-request' ? 'request' : ex?.state === 'paused-response' ? 'response' : undefined;
@@ -82,7 +95,7 @@ export function createViewHandlers(c: InterceptController): ViewHandlers {
       return;
     },
     abort: async (msg, reply) => {
-      c.deps.host.abort(checkId(msg.id, 'abort'));
+      c.deps.host.abort(liveId(checkId(msg.id, 'abort'), "can't be aborted"));
       return;
     },
     setRules: async (msg, reply) => {
@@ -105,8 +118,9 @@ export function createViewHandlers(c: InterceptController): ViewHandlers {
       const ex = c.exchangeOrThrow(id);
       const ro = readOnlyReason(ex);
       if (ro) throw new Error(`Can't create a rule from this request: ${ro}.`);
-      if (ex.kind === 'websocket' && msg.action !== 'block') {
-        throw new Error(`Can't create ${msg.action === 'mock' ? 'a mock' : 'a breakpoint'} rule from a WebSocket: WebSocket connections can only be blocked (or failed with a fault rule).`);
+      // CONTRACTS §26.6: a breakpoint made from a WebSocket (its URL is ws:// or wss://) pauses its messages
+      if (ex.kind === 'websocket' && msg.action !== 'block' && msg.action !== 'breakpoint') {
+        throw new Error("Can't create a mock rule from a WebSocket: WebSocket connections can only be blocked, paused at their messages (or failed with a fault rule).");
       }
       if (ex.kind === 'tunnel' && msg.action !== 'block') {
         const what = msg.action === 'mock' ? 'a mock' : msg.action === 'grpcMock' ? 'a gRPC mock' : 'a breakpoint';
@@ -144,7 +158,7 @@ export function createViewHandlers(c: InterceptController): ViewHandlers {
         const fromId = checkId(msg.resentFrom, 'send');
         const from = c.exchange(fromId);
         // REVIEW-12 #4: without its record the LAN check can't be made: refuse
-        if (!from) throw new Error("Can't resend this request: its recorded exchange is no longer available (cleared or evicted).");
+        if (!from) throw new Error(isOpenedId(fromId) ? "Can't resend this request: its file is no longer open." : "Can't resend this request: its recorded exchange is no longer available (cleared or evicted).");
         const ro = from && readOnlyReason(from);
         if (ro) throw new Error(`Can't resend this request: ${ro}.`);
         if (from?.kind === 'tunnel') throw new Error("Can't resend a passed-through TLS connection: its request was never decrypted.");
@@ -163,7 +177,9 @@ export function createViewHandlers(c: InterceptController): ViewHandlers {
         request = { ...request, grpc: resolveSendGrpc(request.url, request.grpc, c.deps.grpc) };
       }
       if (!c.deps.host.send) throw new Error('This proxy build cannot send requests.');
-      const { id } = await c.deps.host.send({ ...(request as SendRequest), initiator: 'editor', ...(msg.resentFrom ? { resentFrom: msg.resentFrom } : {}) });
+      // CONTRACTS §26.7: live traffic never refers to a request of an opened file; the proxy doesn't know it either
+      const live = msg.resentFrom && !isOpenedId(msg.resentFrom) ? { resentFrom: msg.resentFrom } : {};
+      const { id } = await c.deps.host.send({ ...(request as SendRequest), initiator: 'editor', ...live });
       c.send(reply, { type: 'sent', id });
       return;
     },
@@ -197,11 +213,12 @@ export function createViewHandlers(c: InterceptController): ViewHandlers {
       return;
     },
     pickModel: async (msg, reply) => {
-      await c.pickModel(c.exchangeOrThrow(checkId(msg.id, 'pickModel')));
+      // The choice is for the app's route and its next answers; opened traffic isn't checked.
+      await c.pickModel(c.exchangeOrThrow(liveId(checkId(msg.id, 'pickModel'), "isn't checked against a model")));
       return;
     },
     openViolation: async (msg, reply) => {
-      const id = checkId(msg.id, 'openViolation');
+      const id = liveId(checkId(msg.id, 'openViolation'), "isn't checked against a model");
       const r = c.contractResults.get(id);
       if (!r) throw new Error('This request has no contract check result (yet).');
       if (!isInt(msg.index, 0, Math.max(0, r.violations.length - 1)) || !r.violations.length) fail('openViolation', 'index is out of range');
@@ -517,7 +534,69 @@ export function createViewHandlers(c: InterceptController): ViewHandlers {
       const { a, b } = validateComparePair(msg);
       await c.compareExchanges(a, b);
     },
+    // ---- CONTRACTS §26.13
+    openErrorSource: async (msg) => {
+      const { id, frame } = validateErrorSource(msg);
+      await c.openErrorSource(id, frame);
+    },
+    sendWsMessage: (msg) => {
+      const { id, message } = validateWsOutgoing(msg);
+      const ex: Exchange = c.exchangeOrThrow(liveId(id, "can't get another message"));
+      if (ex.kind !== 'websocket') throw new Error('Messages can only be sent on a WebSocket connection.');
+      if (!c.deps.host.sendWsMessage) throw new Error('This proxy build cannot send WebSocket messages.');
+      c.deps.host.sendWsMessage(id, message);
+    },
+    openTrafficFile: async (msg) => {
+      onlyKeys(msg as unknown as Record<string, unknown>, ['type'], 'openTrafficFile');
+      await c.openTrafficFile();
+    },
+    openRecording: async (msg) => {
+      onlyKeys(msg as unknown as Record<string, unknown>, ['type', 'id'], 'openRecording');
+      const id = checkId(msg.id, 'openRecording');
+      if (id.length > MAX_RECORDING_ID) fail('openRecording', 'id must be a recording id');
+      await c.openRecordingFile(id);
+    },
+    closeTrafficFile: (msg) => {
+      onlyKeys(msg as unknown as Record<string, unknown>, ['type', 'id'], 'closeTrafficFile');
+      if (typeof msg.id !== 'string' || !OPENED_FILE_ID.test(msg.id)) fail('closeTrafficFile', 'id must be the id of an opened file');
+      c.closeTrafficFile(msg.id);
+    },
+    getBodies: (msg, reply) => c.sendBodies(validateBodyIds(msg), reply),
+    searchBodies: (msg, reply) => {
+      const { seq, text } = validateBodySearch(msg);
+      c.searchBodies(seq, text, reply);
+    },
+    getFaultEndpoints: (msg, reply) => {
+      onlyKeys(msg as unknown as Record<string, unknown>, ['type'], 'getFaultEndpoints');
+      c.send(reply, { type: 'faultEndpoints', ...c.faultCheckOrThrow().endpoints() });
+    },
+    startFaultRun: (msg) => c.faultCheckOrThrow().start(validateFaultRun(msg)),
+    stopFaultRun: (msg) => {
+      onlyKeys(msg as unknown as Record<string, unknown>, ['type'], 'stopFaultRun');
+      c.faultCheckOrThrow().stop();
+    },
   };
+}
+
+/** What opened/store.ts gives out. */
+const OPENED_FILE_ID = /^f\d{1,15}$/;
+
+/** CONTRACTS §26.7: what only works on a request the app is making. */
+function liveId(id: string, what: string): string {
+  if (isOpenedId(id)) throw new Error(`This request is from an opened file: it ${what}.`);
+  return id;
+}
+
+/** CONTRACTS §26.6: rebuilt from the checked fields. */
+function wsEdit(edit: unknown): WsEdit | undefined {
+  const problem = wsEditProblem(edit);
+  if (problem) throw new Error(problem);
+  if (edit === undefined || edit === null) return undefined;
+  const { text, base64, drop } = edit as WsEdit;
+  const given = (edit as WsEdit).at;
+  const at = given ? { at: { dir: given.dir, index: given.index } } : {};
+  if (drop) return { drop, ...at };
+  return { ...at, ...(text !== undefined ? { text } : {}), ...(base64 !== undefined ? { base64 } : {}) };
 }
 
 const MAX_ENDPOINT_KEY = 8 * 1024 + 32;

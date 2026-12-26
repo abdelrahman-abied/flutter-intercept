@@ -101,13 +101,21 @@ export function defaultValidate(cert: ClientCertificate): void {
   });
 }
 
+/** The key is a PEM file encrypted with a passphrase (PKCS#8, or the older `Proc-Type` header). */
+function keyIsEncrypted(cert: Pick<ClientCertificate, 'key'>): boolean {
+  return cert.key !== undefined && /-----BEGIN ENCRYPTED PRIVATE KEY-----|^Proc-Type: *4,ENCRYPTED/m.test(String(cert.key));
+}
+
 /**
  * Turns an OpenSSL / Node error into a short reason without echoing anything the error might quote. `panel`
  * (CONTRACTS §20.3): the passphrase was typed in the panel's popup, so it doesn't point to the command.
+ * With an encrypted key, about 1 wrong (or missing) passphrase in 220 decrypts to bytes whose padding happens to be right:
+ * OpenSSL then says "unsupported" instead of "bad decrypt". It is still the passphrase.
  */
-export function reasonOf(e: unknown, hasPassphrase: boolean, where: 'setting' | 'panel' = 'setting'): string {
+export function reasonOf(e: unknown, hasPassphrase: boolean, where: 'setting' | 'panel' = 'setting', cert: Pick<ClientCertificate, 'key'> = {}): string {
   const msg = e instanceof Error ? e.message : String(e);
-  if (/mac verify|bad decrypt|bad password|wrong password|passphrase|interrupted or cancelled|unable to decrypt|maybe wrong password/i.test(msg)) {
+  const garbled = /decoder routines.*unsupported/i.test(msg) && keyIsEncrypted(cert);
+  if (garbled || /mac verify|bad decrypt|bad password|wrong password|passphrase|interrupted or cancelled|unable to decrypt|maybe wrong password/i.test(msg)) {
     if (where === 'panel') return hasPassphrase ? 'the passphrase is wrong' : 'it needs a passphrase (enter it in the Passphrase field)';
     return hasPassphrase
       ? 'the stored passphrase is wrong (run "Flutter Intercept: Set Client Certificate Passphrase…")'
@@ -246,7 +254,7 @@ export async function loadClientCertificates(setting: unknown, deps: ClientCertL
       try {
         validate(cert);
       } catch (err) {
-        throw new CertProblem(reasonOf(err, passphrase !== undefined));
+        throw new CertProblem(reasonOf(err, passphrase !== undefined, 'setting', cert));
       }
       certs.push(cert);
       add(host);

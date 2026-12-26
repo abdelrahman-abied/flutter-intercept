@@ -14,7 +14,7 @@
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
-import { ENTRY_DIR_SEGMENTS, isWithin, planEntry, writeEntry, type EntryPlan } from '../../extension/src/entry/generator';
+import { isWithin, planEntry, writeEntry, type EntryPlan } from '../../extension/src/entry/generator';
 import { ensureDirInside } from '../../extension/src/agent/har';
 
 export const WRAPPER_DIR = path.join('integration_test', '.flutter_intercept');
@@ -120,15 +120,6 @@ export function combinedSha(plans: Pick<EntryPlan, 'sha'>[]): string {
   return crypto.createHash('sha1').update(plans.map((p) => p.sha).join('\n')).digest('hex').slice(0, 12);
 }
 
-/** Removes `p` when it is a symbolic link (the link, not its target). */
-function unlinkIfLink(p: string): void {
-  try {
-    if (fs.lstatSync(p).isSymbolicLink()) fs.unlinkSync(p);
-  } catch {
-    // missing
-  }
-}
-
 /** Replaces `p` with a new regular file: whatever is there (a file or a planted link) is removed, then `wx`. */
 export function writeFresh(p: string, text: string): void {
   fs.rmSync(p, { force: true });
@@ -150,10 +141,7 @@ export async function prepareEntries(opts: { programs: string[]; projectRoot: st
     const plan = planEntry({ program, proxyPort: opts.proxyPort, caCertPem: opts.caCertPem, fallbackRoot: opts.projectRoot });
     if (!plan) throw new Error(`no pubspec.yaml found for ${program}`);
     if (path.resolve(plan.projectRoot) !== path.resolve(opts.projectRoot)) throw new Error(`${program} belongs to another Flutter project (${plan.projectRoot})`);
-    // REVIEW-7 #13: a real folder inside the project (no symlinked component), and never write through a link
-    await ensureDirInside(opts.projectRoot, ENTRY_DIR_SEGMENTS.join('/'));
-    unlinkIfLink(plan.entryPath);
-    await writeEntry(plan);
+    await writeEntry(plan); // refuses a linked folder, never writes through a link (REVIEW-7 #13)
     plans.push(plan);
   }
   const wrapperDir = path.join(opts.projectRoot, WRAPPER_DIR);

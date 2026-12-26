@@ -1,0 +1,17 @@
+/* CONTRACTS §26.8: the pages of a PDF, under its card. */
+.file-card.pdf { flex-wrap: wrap; max-width: 560px; }
+.file-card.pdf .file-main { flex: 1 1 150px; }
+.pdf-pages { margin-top: 8px; max-width: 820px; }
+.pdf-nav { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; min-height: 24px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.pdf-actions { display: inline-flex; gap: 4px; flex: none; }
+.pdf-actions > .btn, .pdf-nav .btn { height: 20px; padding: 0 7px; font-size: 11px; line-height: 18px; }
+.pdf-nav label { display: inline-flex; align-items: center; gap: 5px; }
+.pdf-nav input { width: 56px; height: 20px; padding: 0 4px; font-size: 12px; }
+.pdf-page { margin-top: 6px; }
+/* Paper is white in every theme; the line keeps its edge visible on a light one. */
+.pdf-page canvas { display: block; max-width: 100%; height: auto; background: #fff; outline: 1px solid var(--fi-border); }
+.pdf-page.waiting canvas { opacity: .55; }
+body.vscode-high-contrast .pdf-page canvas { outline-color: var(--fi-hc-border); }
+/* Most pages are here before anyone could read that they are on their way. */
+.pdf-late { animation: pdf-late 0s linear .2s both; }
+@keyframes pdf-late { from { visibility: hidden; } to { visibility: visible; } }

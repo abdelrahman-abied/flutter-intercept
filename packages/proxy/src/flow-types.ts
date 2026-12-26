@@ -11,6 +11,8 @@ import { GrpcWebRecorder, type GrpcWebVariant } from './grpc-web';
 import { type CorsOptions } from './cors';
 import { SseRecorder } from './sse';
 import type { LearnVerdict } from './learn-flow';
+import type { CheckRule } from './check-rule';
+import type { WsConnection } from './ws-messages';
 import { type NetworkProfile } from './network';
 import type {
   Exchange,
@@ -105,6 +107,10 @@ export interface Flow {
    * (h1, or h2 when a candidate rule needs the response hook) and the rule is chosen in beforeRequest.
    */
   deferred?: boolean;
+  /** CONTRACTS §26.9, deferred only: the check's rule, tried again with the body (if it is still the one in place). */
+  mayCheck?: CheckRule;
+  /** CONTRACTS §26.9: the rule is the check's: what it answers must not be cached by the app. */
+  check?: boolean;
   /** A CORS preflight answered locally because a mock / block / cors rule matches the request it asks about. */
   preflight?: boolean;
   /** A cors rule: add CORS headers to the real response (CONTRACTS §11.3). */
@@ -158,6 +164,8 @@ export interface StreamState {
   serverClose?: { code: number; reason: Buffer };
   /** A message over WS_MAX_MESSAGE_BYTES (REVIEW-5 #1): from the server (receive) or the app (send). */
   tooBig?: Frame['dir'];
+  /** CONTRACTS §26.6: the open connection (messages sent from the panel, message breakpoints). */
+  ws?: WsConnection;
 }
 
 export interface MatchOptions {
@@ -169,7 +177,10 @@ export interface MatchOptions {
   body?: () => string | undefined;
   /** Treat GraphQL-scoped rules as matching on method + URL alone (preflights). */
   ignoreGraphql?: boolean;
-  /** A WebSocket upgrade: only block / fault / throttle / mapRemote rules apply, GraphQL-scoped rules never do. */
+  /**
+   * A WebSocket upgrade: only block / fault / throttle / mapRemote rules and ws:// breakpoints (§26.6) apply,
+   * GraphQL-scoped rules never do.
+   */
   ws?: boolean;
   /** A TLS passthrough CONNECT (CONTRACTS §14.2): only block and fault rules apply. */
   tunnel?: boolean;
@@ -177,6 +188,8 @@ export interface MatchOptions {
   grpc?: boolean;
   /** A gRPC-Web call (CONTRACTS §19.1): an HTTP request for which grpcMock rules apply too. */
   grpcWeb?: boolean;
+  /** CONTRACTS §26.9: a request of the app itself while the check runs: this rule is tried before all others. */
+  check?: CheckRule;
 }
 
 export interface MatchResult {
@@ -191,6 +204,8 @@ export interface MatchResult {
   needsResponseHook?: boolean;
   /** Why a matching rule was skipped (shown in Exchange.error on a non-error state). */
   note?: string;
+  /** CONTRACTS §26.9: `rule` is the check's. */
+  check?: boolean;
 }
 
 export interface ReqMeta {
@@ -311,6 +326,7 @@ export interface PacedWs {
   ping(data?: unknown, mask?: unknown, cb?: unknown): void;
   pong(data?: unknown, mask?: unknown, cb?: unknown): void;
   close(code?: number, reason?: unknown): void;
+  terminate?(): void;
   pause?(): void;
   resume?(): void;
   once(event: 'close', l: () => void): unknown;

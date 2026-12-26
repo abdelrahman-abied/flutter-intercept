@@ -163,9 +163,8 @@ export class GrpcLocal {
     const { ex, info, stream } = call;
     const open = () => call.isLive() && !stream.closed && !stream.destroyed;
     if (a.delayMs && a.delayMs > 0) {
-      const from = performance.now();
-      await sleep(a.delayMs);
-      if (call.isLive()) this.px.book.addPhase(ex, 'delayMs', performance.now() - from);
+      const how = await this.px.delay(ex, a.delayMs);
+      if (how === 'abort') return this.px.grpc.grpcAbort(call, 'Aborted before the mock answered.');
       if (!open()) return;
     }
     const code = a.code;

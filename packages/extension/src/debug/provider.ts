@@ -6,7 +6,7 @@ import { usesGrpc } from '../source/resolve';
 import { LanDeps, newLanDefinesPath, prepareLan, writeLanDefines } from './lanPrepare';
 import { LaunchTimer } from './launchTimer';
 import { PacServer, WebPacSource } from './pacServer';
-import { DebugConfig, GRPC_UNUSED_LOG, isWebDevice, MARKER_KEY, ORIGINAL_PROGRAM_KEY, rewriteDebugConfig, RewriteResult } from './rewrite';
+import { DebugConfig, GRPC_UNUSED_LOG, isWebDevice, MARKER_KEY, ORIGINAL_PROGRAM_KEY, rewriteDebugConfig, RewriteResult, withoutInterception } from './rewrite';
 
 export interface InterceptEvent {
   time: number;
@@ -253,6 +253,12 @@ export async function prepareLaunch(
   } catch (e) {
     deps.events.push({ time: Date.now(), hook, result: 'error', reason: String(e), program: config.program, dartCodeRanFirst });
     deps.log(`[${hook}] error, launching unmodified: ${(e as Error)?.stack ?? e}`);
+    // The other pass of this launch may have made it ours already: without its preparation it must not start with our entry.
+    if (typeof config[ORIGINAL_PROGRAM_KEY] === 'string' || config[MARKER_KEY] !== undefined) {
+      const plain = withoutInterception(config);
+      for (const k of Object.keys(config)) if (!(k in plain)) delete config[k];
+      Object.assign(config, plain);
+    }
     return config;
   }
 }

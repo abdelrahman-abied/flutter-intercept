@@ -615,3 +615,39 @@ On the packaged VSIX, VS Code 1.151.1 with Dart-Code 3.150.0:
 
 Open: real Claude Code.
 Not verified: a physical iPhone, Cursor and other editors, IntelliJ IDEA.
+
+## v0.18.0 — Which response broke the app? (planned 2026-12-25)
+
+Owner request: all remaining items of the ranking, starting with the spike for app errors (done: docs/spikes/app-errors.md, 15 of 16
+cases right). Contract: docs/CONTRACTS.md §26. The spike changed the design twice: the screen's name comes from the generated entry
+(Flutter's own navigation event misses `go_router` and is wrong on a pop), and widget errors come from the VM service (the
+console leaves out the stack from the second error on).
+
+| WP | Owner area (disjoint files) | Contract | Depends on |
+|---|---|---|---|
+| WP0 (lead) | spike, CONTRACTS §26, shared types, messages in both `protocol.ts`, stubs in `ui/handlers.ts` | §26 | — |
+| E — app errors | `extension/src/errors/**` and tests | §26.1–§26.3 | WP0 |
+| P — proxy | `packages/proxy/**`: WebSocket messages, `screen` / `run` in traces | §26.5, §26.6 | WP0 |
+| R — entry | `extension/src/entry/**`, `extension/src/vm/**` (Flutter.Error), tests, a run on `flutter-tester` | §26.2 VM part, §26.5 | WP0 |
+| O — files and check | `extension/src/opened/**`, `extension/src/faults/**` and tests | §26.7, §26.9 | WP0 |
+| H — hosts | `extension/src/ui/{controller,handlers,validate,views}.ts`, `extension.ts`, `proxyHost.ts`, `packages/sidecar/**`, `packages/intellij/**` | §26.2, §26.7, §26.9, §26.10 | E, P, R, O |
+| W1 — panel | `packages/webview/**` except W2's: errors, check, files, WebSocket editor, dividers | §26.4–§26.9 | WP0 |
+| W2 — panel bodies | `webview/src/{filter,preview}.ts`, `state/{hostMsg,filtering}.ts`, `components/{BodyPreview,Viewers}.tsx`, `pdf*`, build | §26.8, §26.10 | WP0 |
+| A — agents and start | `extension/src/agent/**`, `extension/build.mjs`, smoke test, integration `suite/agent.ts` | §26.11, §26.12 | E, H |
+| Lead | REVIEW-18 (independent), PERF-8, devices, README, changelogs, versions, CLI package check | §26.14 | all |
+
+Decisions: one new dependency (`pdfjs-dist`, loaded on request only); one new setting (`flutterIntercept.appErrors`); one new agent tool
+(`list_app_errors`). Phase 1: E, P, R, O. Phase 2: H, W1, W2, then A. No commit, push or publish without the owner.
+
+### v0.18.0 verification so far (2026-12-26, not released)
+- Unit tests of all packages, independent review in three parts (docs/REVIEW-18.md), findings fixed.
+- **A real Android 10 phone**, twice, with the built host started as the Android Studio plugin starts it, `flutter run --machine` and
+  the panel in headless Chrome (light and dark): the screen of each request; an app error with its request, reason and line; a changed
+  answer, also after a hot restart; a WebSocket message held, changed and sent on, one sent to the app and one to the server; the
+  resilience check on two real endpoints (a careful screen: all ok; a careless one: an app error for each bad answer); the host
+  ending when the IDE goes away, with its `adb reverse` removed and the app going on without it.
+- `scripts/e2e/run_device.sh` with entry template v7 on that phone: 30 of 30. jsonplaceholder.typicode.com reset connections from this
+  network again, so a local stand-in answered for it. Without the proxy the app was only checked against other servers.
+  The phone was left as it was (app removed, packages and settings compared).
+- Found there and fixed: with two badges the path of a request was squeezed out of the list at medium widths; in VS Code's dark themes
+  an empty round button looked like the chosen one (VS Code doesn't set `color-scheme` for its panels).

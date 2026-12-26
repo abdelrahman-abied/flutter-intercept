@@ -16,6 +16,7 @@ import {
 } from './body';
 import { corsResponseHeaders, hasAllowOrigin, isCorsRequest, preflightResponseHeaders } from './cors';
 import { lanGateOf, lanTargetDenial, SSRF_MARKER } from './lan';
+import { neverCached } from './check-rule';
 import { mutateBody } from './mutate';
 import { TRACE_HEADER } from './trace';
 import {
@@ -298,6 +299,16 @@ export class HttpEdits {
     return this.px.book.live.has(ex.id);
   }
 
+  /** A mock's `delayMs`. undefined: answer now; else how the app's connection ends (abort(id), or it is gone already). */
+  async mockDelay(ex: Exchange, ms: number | undefined): Promise<CallbackRequestResult | undefined> {
+    if (!ms || !(ms > 0)) return undefined;
+    const how = await this.px.delay(ex, ms);
+    if (how === 'over') return undefined;
+    if (how === 'gone') return { response: 'close' };
+    if (this.px.book.live.get(ex.id)?.ex === ex) this.px.book.finish(ex, 'aborted');
+    return { response: 'reset' };
+  }
+
   /**
    * reset / drop: RST after the tunnel is up; dns: close without a response (FIN); timeout: hold until
    * the app gives up (or breakpointTimeoutMs, then RST). Never at the CONNECT/TLS level, where dart:io
@@ -330,9 +341,10 @@ export class HttpEdits {
 
   /**
    * The mutate rule (CONTRACTS §10.2): JSON ops on the complete upstream body, re-encoded and re-framed
-   * like a body edit. Anything that can't be mutated is forwarded unchanged with a note in `error`.
+   * like a body edit. Anything that can't be mutated is forwarded unchanged with a note in `error`. `check`: for the
+   * resilience check, so the changed answer isn't cacheable (CONTRACTS §26.9).
    */
-  async applyMutation(res: PassThroughResponse, ex: Exchange, ops: MutateOp[]): Promise<CallbackResponseMessageResult | undefined> {
+  async applyMutation(res: PassThroughResponse, ex: Exchange, ops: MutateOp[], check = false): Promise<CallbackResponseMessageResult | undefined> {
     const outcome = await mutateBody(res.body.buffer, getHeader(res.headers, 'content-encoding'), ops);
     if (outcome.kind === 'skipped') {
       this.px.book.addNote(ex, outcome.note);
@@ -341,6 +353,7 @@ export class HttpEdits {
     const headers: HeaderBag = { ...res.headers };
     // Integrity headers would no longer describe the body.
     for (const h of ['content-md5', 'digest', 'content-digest', 'repr-digest']) deleteHeader(headers, h);
+    if (check) neverCached(headers);
     const rawBody = await frameBodyAsync(outcome.decoded, headers); // off the event loop (REVIEW-4 #4)
     ex.responseHeaders = cleanHeaders(headers);
     ex.responseBody = await decodeForDisplay(outcome.decoded, undefined, true);

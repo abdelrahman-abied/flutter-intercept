@@ -1,12 +1,15 @@
 import type { JSX } from 'preact';
-import { useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { useApp } from '../context';
 import type { Exchange } from '../protocol';
-import { clientGaveUp, findExchange, initiatorLabel, isAgentRule, ruleDisplayName } from '../state';
+import { clientGaveUp, exchangeById, initiatorLabel, isAgentRule, ruleDisplayName, shownExchanges } from '../state';
 import type { ContractSummary, Rule } from '../protocol';
 import { contractBadgeTitle, contractStatus } from '../contract';
-import { bodyByteLength, formatBytes, formatDuration, isPaused, shortFrameLocation, splitUrl } from '../util';
+import type { Blame } from '../appErrors';
+import { type Divider, DIVIDER_TEXT, runDividers } from '../runs';
+import { bodyByteLength, formatBytes, formatDuration, formatTime, isPaused, shortFrameLocation, splitUrl } from '../util';
 import { useExchangeActions } from './actions';
+import { ErrorBadge, useBlame } from './AppErrors';
 import { AgentBadge, CoverageBadges, MenuList, PauseTimer, StateBadge, StatusText } from './bits';
 import { frameTotal, hasFrames, kindTitle } from '../frames';
 import { isTunnel, tunnelBytesShort, tunnelBytesText, tunnelTitle } from '../connection';
@@ -18,9 +21,19 @@ const OVERSCAN = 8;
 /** Used before the first layout (and in DOM-less tests) where clientHeight is 0. */
 const FALLBACK_VIEWPORT = 600;
 
+const clock = (at: number) => formatTime(at).slice(0, 8);
+
+/** How many dividers are above row `row`. `dividers[k]` is at row `index + k`. */
+function dividersBefore(dividers: readonly Divider[], row: number): number {
+  let n = 0;
+  while (n < dividers.length && dividers[n].index + n < row) n++;
+  return n;
+}
+
 /**
  * Virtualised list: only the rows in (or near) the viewport are in the DOM, so 1000
- * exchanges cost the same as 40. Fixed row height keeps the math trivial.
+ * exchanges cost the same as 40. Fixed row height keeps the math trivial: the lines between
+ * two runs of the app (CONTRACTS §26.5) are rows of that height too.
  */
 export function TrafficList({ list, onOpen }: { list: Exchange[]; onOpen: () => void }) {
   const { state, dispatch } = useApp();
@@ -29,6 +42,18 @@ export function TrafficList({ list, onOpen }: { list: Exchange[]; onOpen: () => 
   const [height, setHeight] = useState(0);
   const followTail = useRef(true);
   const [menu, setMenu] = useState<{ id: string; x: number; y: number } | undefined>();
+  const all = shownExchanges(state);
+  const dividers = useMemo(() => runDividers(list, all), [list, all]);
+  const rowCount = list.length + dividers.length;
+  /** The row of `list[i]`. */
+  const rowOf = (i: number) => {
+    let n = 0;
+    while (n < dividers.length && dividers[n].index <= i) n++;
+    return i + n;
+  };
+  /** The first exchange at or below a row. */
+  const indexAt = (row: number) => Math.min(list.length, row - dividersBefore(dividers, row));
+  const blame = useBlame();
 
   useLayoutEffect(() => {
     const el = ref.current!;
@@ -44,15 +69,16 @@ export function TrafficList({ list, onOpen }: { list: Exchange[]; onOpen: () => 
   useLayoutEffect(() => {
     const el = ref.current!;
     if (followTail.current && el.scrollHeight > el.clientHeight) el.scrollTop = el.scrollHeight;
-  }, [list.length]);
+  }, [rowCount]);
 
   // Keyboard selection (and the host's `select`, via revealSeq) scrolls the row into view.
   useLayoutEffect(() => {
     const el = ref.current!;
     const i = state.selectedId ? list.findIndex((e) => e.id === state.selectedId) : -1;
     if (i < 0 || !el.clientHeight) return;
-    const top = i * ROW_HEIGHT;
-    if (top < el.scrollTop) el.scrollTop = top;
+    const top = rowOf(i) * ROW_HEIGHT;
+    // Upwards, the line above the first request of a run comes along.
+    if (top < el.scrollTop) el.scrollTop = dividers.some((d) => d.index === i) ? top - ROW_HEIGHT : top;
     else if (top + ROW_HEIGHT > el.scrollTop + el.clientHeight) el.scrollTop = top + ROW_HEIGHT - el.clientHeight;
   }, [state.selectedId, state.revealSeq]);
 
@@ -95,13 +121,13 @@ export function TrafficList({ list, onOpen }: { list: Exchange[]; onOpen: () => 
     const i = state.selectedId ? list.findIndex((x) => x.id === state.selectedId) : -1;
     if (i < 0) return;
     const r = el.getBoundingClientRect();
-    setMenu({ id: list[i].id, x: r.left + 24, y: r.top + (i + 1) * ROW_HEIGHT - el.scrollTop });
+    setMenu({ id: list[i].id, x: r.left + 24, y: r.top + (rowOf(i) + 1) * ROW_HEIGHT - el.scrollTop });
   };
-  const menuEx = menu ? findExchange(state, menu.id) : undefined;
+  const menuEx = exchangeById(state, menu?.id);
 
   const vh = height || FALLBACK_VIEWPORT;
   const start = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - OVERSCAN);
-  const end = Math.min(list.length, Math.ceil((scrollTop + vh) / ROW_HEIGHT) + OVERSCAN);
+  const end = Math.min(rowCount, Math.ceil((scrollTop + vh) / ROW_HEIGHT) + OVERSCAN);
   // Matched-rule chips: only agent rules are marked in the row (the detail pane names every rule).
   const agentRules = new Map<string, Rule>();
   for (const r of state.rules) if (isAgentRule(r)) agentRules.set(r.id, r);
@@ -109,13 +135,24 @@ export function TrafficList({ list, onOpen }: { list: Exchange[]; onOpen: () => 
   const wf = state.showWaterfall;
   const now = Date.now();
   const range = wf
-    ? timeRange(list.slice(Math.floor(scrollTop / ROW_HEIGHT), Math.min(list.length, Math.ceil((scrollTop + vh) / ROW_HEIGHT))), now)
+    ? timeRange(list.slice(indexAt(Math.floor(scrollTop / ROW_HEIGHT)), indexAt(Math.ceil((scrollTop + vh) / ROW_HEIGHT))), now)
     : undefined;
   const rows: JSX.Element[] = [];
-  for (let i = start; i < end; i++) {
+  let next = dividersBefore(dividers, start);
+  for (let row = start; row < end; row++) {
+    const d = dividers[next];
+    if (d && d.index + next === row) {
+      rows.push(<div key={`run-${next}`} class="row run-divider" aria-hidden="true"><span class="run-label">{DIVIDER_TEXT(d)} <span class="run-at">{clock(d.at)}</span></span></div>);
+      next++;
+      continue;
+    }
+    const i = row - next;
     const ex = list[i];
+    // The line itself is no option of the list box: a screen reader hears it with the run's first request.
+    const run = next > 0 && dividers[next - 1].index === i ? dividers[next - 1] : undefined;
     rows.push(<Row key={ex.id} ex={ex} selected={ex.id === state.selectedId} gaveUp={clientGaveUp(state, ex)} range={range} now={now}
       agentRule={ex.matchedRuleId ? agentRules.get(ex.matchedRuleId) : undefined} contract={state.contracts[ex.id]}
+      blame={blame.get(ex.id)} run={run}
       onSelect={() => dispatch({ type: 'select', id: ex.id })} onOpen={onOpen}
       onMenu={(x, y) => { dispatch({ type: 'select', id: ex.id }); setMenu({ id: ex.id, x, y }); }} />);
   }
@@ -142,7 +179,7 @@ export function TrafficList({ list, onOpen }: { list: Exchange[]; onOpen: () => 
         onKeyDown={onKeyDown}
         aria-keyshortcuts="Shift+F10"
       >
-        <div class="list-spacer" style={{ height: `${list.length * ROW_HEIGHT}px` }}>
+        <div class="list-spacer" style={{ height: `${rowCount * ROW_HEIGHT}px` }}>
           <div class="list-window" style={{ transform: `translateY(${start * ROW_HEIGHT}px)` }}>
             {rows}
           </div>
@@ -172,11 +209,12 @@ export function WaterfallBar({ ex, range, now }: { ex: Exchange; range: TimeRang
   );
 }
 
-function Row({ ex, selected, gaveUp, agentRule, contract, range, now, onSelect, onOpen, onMenu }: {
-  ex: Exchange; selected: boolean; gaveUp: boolean; agentRule?: Rule; contract?: ContractSummary; range?: TimeRange; now: number;
+function Row({ ex, selected, gaveUp, agentRule, contract, blame, run, range, now, onSelect, onOpen, onMenu }: {
+  ex: Exchange; selected: boolean; gaveUp: boolean; agentRule?: Rule; contract?: ContractSummary; blame?: Blame[]; run?: Divider; range?: TimeRange; now: number;
   onSelect: () => void; onOpen: () => void; onMenu: (x: number, y: number) => void;
 }) {
   const sentBy = initiatorLabel(ex);
+  const screen = ex.screen ? `\nScreen: ${ex.screen}` : '';
   const app = ex.source?.appFrame !== undefined ? ex.source.frames[ex.source.appFrame] : undefined;
   const { host, path: urlPath } = splitUrl(ex.url);
   const grpc = isGrpc(ex);
@@ -194,13 +232,14 @@ function Row({ ex, selected, gaveUp, agentRule, contract, range, now, onSelect, 
       onDblClick={onOpen}
       onContextMenu={(e) => { e.preventDefault(); onMenu(e.clientX, e.clientY); }}
     >
-      <span class="c-method">{ex.method}</span>
+      <span class="c-method">{run && <span class="sr-only">{DIVIDER_TEXT(run)} {clock(run.at)}. </span>}{ex.method}</span>
       <span class="c-status"><StatusText ex={ex} /></span>
       <span class="c-main">
-        <span class="c-path" title={isTunnel(ex) ? (ex.grpcTunnel ? kindTitle(ex) : tunnelTitle(ex)) : app ? `${ex.url}\nCalled from ${app.fn} (${shortFrameLocation(app)})` : ex.url}>
+        <span class="c-path" title={isTunnel(ex) ? (ex.grpcTunnel ? kindTitle(ex) : tunnelTitle(ex)) : (app ? `${ex.url}\nCalled from ${app.fn} (${shortFrameLocation(app)})` : ex.url) + screen}>
           <CoverageBadges ex={ex} mini />{query < 0 ? path : <>{path.slice(0, query)}<span class="p-query">{path.slice(query)}</span></>}
         </span>
         <span class="c-state">
+          {blame && <ErrorBadge blame={blame} durationMs={ex.durationMs} />}
           <StateBadge ex={ex} gaveUp={gaveUp} />
           {agentRule && <AgentBadge title={`Matched agent rule “${ruleDisplayName(agentRule)}”`} />}
           {sentBy && <span class="badge mini sent-badge" title={sentBy}>{ex.resentFrom ? 'resent' : 'sent'}</span>}

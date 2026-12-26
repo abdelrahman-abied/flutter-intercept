@@ -39,7 +39,7 @@
  */
 import * as crypto from 'crypto';
 import { EventEmitter } from 'events';
-import type { ClientCertificate, Exchange, GrpcBreakerEvent, LearnedPassthrough, GrpcEdit, RequestEdit, ResponseEdit, GrpcProxyCodec, InterceptProxy, InterceptProxyOptions, ReplayEntry, ReplayOptions, RequestHandler, Rule, RuleAction, SendRequest } from '@flutter-intercept/proxy';
+import type { ClientCertificate, Exchange, GrpcBreakerEvent, LearnedPassthrough, GrpcEdit, RequestEdit, ResponseEdit, GrpcProxyCodec, InterceptProxy, InterceptProxyOptions, ReplayEntry, ReplayOptions, RequestHandler, Rule, RuleAction, SendRequest, WsEdit, WsOutgoing } from '@flutter-intercept/proxy';
 // PERF-1 #1: the dependency-free subpath, so activation never evaluates the proxy (and mockttp).
 import { parseHostPattern } from '@flutter-intercept/proxy/hosts';
 import { targetsProxy } from '@flutter-intercept/proxy/grpc-meta';
@@ -70,6 +70,7 @@ export type ProxyLike = Pick<
   | 'setTlsPassthrough' | 'tlsPassthrough' | 'setClientCertificates'
   | 'setGrpcDecryptHosts' | 'grpcSupport' | 'setGrpcDecryptAll' | 'setGrpcCodec' | 'setHttpPinLearning' | 'setHandler'
   | 'learnedPassthrough' | 'forgetLearnedPassthrough' | 'setAutoPassthrough' | 'autoPassthrough'
+  | 'sendWsMessage' | 'setCheckRule'
 >;
 
 /** CONTRACTS §20.2: one learned passthrough host as Status / agents show it (`until` absent = until the proxy stops). */
@@ -1419,7 +1420,7 @@ export class InterceptProxyHost extends EventEmitter implements ProxyHost {
     this.proxy?.clear();
   }
 
-  resume(id: string, edit?: RequestEdit | ResponseEdit | GrpcEdit): void {
+  resume(id: string, edit?: RequestEdit | ResponseEdit | GrpcEdit | WsEdit): void {
     this.proxy?.resume(id, edit);
   }
 
@@ -1456,6 +1457,21 @@ export class InterceptProxyHost extends EventEmitter implements ProxyHost {
 
   abort(id: string): void {
     this.proxy?.abort(id);
+  }
+
+  /** CONTRACTS §26.6: one message on an open WebSocket connection. Throws a readable error when it can't be sent. */
+  sendWsMessage(id: string, message: WsOutgoing): void {
+    if (!this.proxy) throw new Error('The proxy is not running; the message was not sent.');
+    this.proxy.sendWsMessage(id, message);
+  }
+
+  /**
+   * CONTRACTS §26.9: the resilience check's rule, before all others. Only passed on, never kept: it is not in `getRules()`,
+   * and a proxy that starts later doesn't have it.
+   */
+  setCheckRule(rule: Rule | undefined): void {
+    if (this.proxy) this.proxy.setCheckRule(rule);
+    else if (rule) throw new Error('The proxy is not running.');
   }
 
   /**

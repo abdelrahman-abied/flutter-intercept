@@ -2,15 +2,16 @@
  * Agent tools: traffic (QUALITY-1 Q5: split out of api.ts). Each handler gets the shared AgentViews and its parsed input.
  */
 import type { Exchange } from '@flutter-intercept/proxy';
+import { appRuns, beforeRestart } from '@flutter-intercept/proxy/runs';
 import { buildHar, writeHar } from '../har';
 import { decodeGrpcMessages } from '../../grpc/service';
 import { exchangeDiffTexts } from '../../recordings/exchangeDiff';
 import { unifiedDiff } from '../lineDiff';
 import { FINAL_STATES } from '../samples';
-import { ToolInput } from '../schema';
+import type { ToolInput } from '../schema';
 import { bodyShape } from '../shape';
 import { AgentToolError, ToolResult } from '../types';
-import { MAX_COMPARE_BYTES, MAX_FRAME_RESULT_CHARS, bodyBytes } from '../shared';
+import { MAX_COMPARE_BYTES, MAX_FRAME_RESULT_CHARS, agentState, bodyBytes, isAgentPaused } from '../shared';
 import type { StatusFilter, ExchangeFilter } from '../shared';
 import type { AgentViews } from '../views';
 import type { ToolHandlers } from './types';
@@ -19,15 +20,18 @@ export function getStatus(ag: AgentViews): ToolResult {
   const all = ag.deps.host.getExchanges();
   const s = ag.deps.getSettings();
   const issues = ag.trafficIssues(all);
+  const errors = ag.appErrors.list();
   return {
     proxyRunning: ag.deps.host.running,
     ...(ag.deps.host.port !== undefined ? { port: ag.deps.host.port } : {}),
     interceptEnabled: s.interceptEnabled,
     sessions: ag.deps.launcher.sessions(),
-    pausedCount: all.filter((e) => e.state === 'paused-request' || e.state === 'paused-response').length,
+    pausedCount: all.filter(isAgentPaused).length,
     exchangeCount: all.length,
     // CONTRACTS §25.8
     trafficIssues: { duplicates: issues.filter((x) => x.kind === 'duplicate').length, nPlusOne: issues.filter((x) => x.kind === 'n+1').length },
+    // CONTRACTS §26.12: read them with list_app_errors
+    ...(errors ? { appErrors: errors.length } : {}),
     agentAccess: s.access,
     networkProfile: ag.profileView(ag.deps.host.networkProfile ?? { kind: 'none' }),
     // REVIEW-5 #6: what list / wait / assert hide by default.
@@ -53,23 +57,44 @@ export function getStatus(ag: AgentViews): ToolResult {
 export async function listRequests(ag: AgentViews, i: ToolInput<'list_requests'>): Promise<ToolResult> {
   const keep = ag.filter(i as ExchangeFilter);
   const all = ag.deps.host.getExchanges();
+  // CONTRACTS §26.5: as "Since last restart" in the panel: never a run that may still go on, or a request that is open
+  const runs = i.sinceRestart ? appRuns(all) : undefined;
+  const restart = runs && [...runs.starts.values()].filter((x) => x.restarted).pop();
+  const before = runs && new Set(all.filter((e, n) => beforeRestart(runs, e, n)));
   // CONTRACTS §25.8: found in all of the traffic, then the other filters apply
   const issues = i.issue === undefined ? undefined : ag.trafficIssues(all).filter((x) => i.issue === 'any' || x.kind === i.issue);
   const members = issues && new Set(issues.flatMap((x) => x.ids));
   const matched = all
-    .filter((e) => (!members || members.has(e.id)) && keep(e) && (i.state === undefined || e.state === i.state) && (i.slowerThanMs === undefined || (e.durationMs !== undefined && e.durationMs > i.slowerThanMs)))
+    .filter((e) => (!members || members.has(e.id)) && !before?.has(e) && keep(e) && (i.state === undefined || agentState(e) === i.state) && (i.slowerThanMs === undefined || (e.durationMs !== undefined && e.durationMs > i.slowerThanMs)))
     .sort((a, b) => b.startedAt - a.startedAt);
-  return { items: matched.slice(0, i.limit).map((e) => ag.summary(e)), total: matched.length, ...(issues ? await ag.issueViews(issues, matched, all) : {}) };
+  return { items: matched.slice(0, i.limit).map((e) => ag.summary(e)), total: matched.length,
+    ...(i.sinceRestart ? (restart ? { restartedAt: restart.at }
+      : { note: all.some((e) => e.run) ? 'the app was not restarted since the first recorded request: these are all requests'
+        : 'no recorded request says which start of the app it is from (setting flutterIntercept.captureSource off, or none yet): sinceRestart was ignored' }) : {}),
+    ...(issues ? await ag.issueViews(issues, matched, all) : {}),
+  };
 }
 
 
-export function getRequest(ag: AgentViews, i: ToolInput<'get_request'>): ToolResult {
+export async function getRequest(ag: AgentViews, i: ToolInput<'get_request'>): Promise<ToolResult> {
   const e = ag.find(i.id);
   const other = i.compareWith === undefined ? undefined : ag.find(i.compareWith);
   const view = ag.detail(e, i.includeBodies, i.maxBodyChars);
   if (i.snippet) view.snippet = ag.redactedSnippet(e, i.snippet, i.maxBodyChars);
   if (other) view.diff = compareRequests(e, other, ag.redact);
+  const errors = await errorsOf(ag, e);
+  if (errors.length) view.appErrors = errors;
   return view;
+}
+
+/** CONTRACTS §26.12: the app errors this request explains, newest first. */
+async function errorsOf(ag: AgentViews, e: Exchange): Promise<Record<string, unknown>[]> {
+  const late = (ag.appErrors.list() ?? []).filter((x) => x.lastAt >= e.startedAt);
+  const views = (late.length ? await ag.appErrors.view(late) : []).filter((v) => v.links.some((l) => l.exchangeId === e.id)).sort((a, b) => b.error.lastAt - a.error.lastAt);
+  return (await ag.appErrors.describe(views)).map((item, n) => {
+    const link = views[n].links.find((l) => l.exchangeId === e.id)!;
+    return { ...item, confidence: link.confidence, evidence: ag.appErrors.evidence(link) };
+  });
 }
 
 /** A binary body or frame in the §12.5 normal form. Agents don't get the hash: it could be that of a secret. */
@@ -107,7 +132,7 @@ function compareRequests(a: Exchange, b: Exchange, redact: boolean): string {
 export function listPaused(ag: AgentViews): ToolResult {
   const items = ag.deps.host
     .getExchanges()
-    .filter((e) => e.state === 'paused-request' || e.state === 'paused-response')
+    .filter(isAgentPaused)
     .map((e) => ({
       ...ag.summary(e),
       phase: e.state === 'paused-request' ? 'request' : 'response',
@@ -255,14 +280,14 @@ export function getFrames(ag: AgentViews, i: ToolInput<'get_frames'>): ToolResul
   return {
     id: e.id,
     kind: e.kind,
-    state: e.state,
+    state: agentState(e),
     frames: out,
     next,
     total,
     ...(dropped ? { dropped } : {}),
     ...(i.since !== undefined && i.since < dropped ? { skipped: dropped - i.since, note: `frames ${i.since}-${dropped - 1} were dropped (only the newest are kept)` } : {}),
     more: next < total,
-    ...(e.state === 'pending' ? { open: true } : {}),
+    ...(agentState(e) === 'pending' ? { open: true } : {}),
   };
 }
 

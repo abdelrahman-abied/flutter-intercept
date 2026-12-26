@@ -2,19 +2,25 @@
 import { hideIssue, issueLabel } from '../issues';
 import { togglePick } from '../scenarios';
 import { isPaused } from '../util';
-import { blankComposer, composerFromExchange } from './composer';
+import { NO_WS_DRAFT } from '../ws';
+import { blankComposer, composerFromExchange, composerLate } from './composer';
 import { type Action, DETAIL_TABS, type Draft, EMPTY_FILTERS, NEW_RULE, type State, VIEWS } from './core';
 import { currentDraft } from './drafts';
 import { filterExchanges, findExchange } from './filtering';
+import { applyBesideFile, exchangeById, isOpenedId, showFile, shownExchanges } from './insight';
 import { applyHostMsg } from './hostMsg';
 import { hideComposer, notice, omit, tabFor, tabForSelect } from './internal';
+import { framesSeen, heldKey, tooLateText } from './wsDecision';
 
 // ---------------------------------------------------------------- reducer
+
+/** The list under the filter row goes with the Traffic view: it must not come back, with the focus, on the way there. */
+const closePanel = (insight: State['insight']): State['insight'] => (insight.panel ? { ...insight, panel: undefined } : insight);
 
 export function reducer(state: State, action: Action): State {
   switch (action.type) {
     case 'host':
-      return action.msgs.reduce(applyHostMsg, state);
+      return action.msgs.reduce((s, m) => applyBesideFile(s, m, applyHostMsg), state);
 
     case 'restore': {
       const p = action.persisted;
@@ -35,12 +41,14 @@ export function reducer(state: State, action: Action): State {
     }
 
     case 'select': {
-      const ex = action.id ? findExchange(state, action.id) : undefined;
-      return { ...state, selectedId: ex?.id, detailTab: tabForSelect(ex, state.detailTab), composer: hideComposer(state.composer) };
+      const ex = exchangeById(state, action.id);
+      // A live request (from the Auth tab, say) while an opened file is on screen: back to live traffic.
+      const s = ex && !isOpenedId(ex.id) ? showFile(state, undefined) : state;
+      return { ...s, selectedId: ex?.id, detailTab: tabForSelect(ex, s.detailTab), composer: hideComposer(s.composer) };
     }
 
     case 'move': {
-      const list = filterExchanges(state.exchanges, state.filters, state.contracts);
+      const list = filterExchanges(shownExchanges(state), state.filters, state.contracts, state.bodies.found);
       if (!list.length) return state;
       const cur = state.selectedId ? list.findIndex((e) => e.id === state.selectedId) : -1;
       let idx: number;
@@ -71,21 +79,22 @@ export function reducer(state: State, action: Action): State {
       // Jump to the next paused exchange after the current selection (wrapping).
       const paused = state.exchanges.filter(isPaused);
       if (!paused.length) return state;
-      const cur = paused.findIndex((e) => e.id === state.selectedId);
+      const s = showFile(state, undefined);
+      const cur = paused.findIndex((e) => e.id === s.selectedId);
       const ex = paused[(cur + 1) % paused.length];
-      const visible = filterExchanges(state.exchanges, state.filters, state.contracts).some((e) => e.id === ex.id);
+      const visible = filterExchanges(s.exchanges, s.filters, s.contracts, s.bodies.found).some((e) => e.id === ex.id);
       return {
-        ...state,
+        ...s,
         view: 'traffic',
         selectedId: ex.id,
-        detailTab: tabFor(ex, state.detailTab),
-        filters: visible ? state.filters : { ...EMPTY_FILTERS, pausedOnly: true, showBrowser: state.filters.showBrowser || !!ex.browserInternal },
+        detailTab: tabFor(ex, s.detailTab),
+        filters: visible ? s.filters : { ...EMPTY_FILTERS, pausedOnly: true, showBrowser: s.filters.showBrowser || !!ex.browserInternal },
       };
     }
 
     case 'setView':
       // Moving on also stops waiting for a fake backend (the IDE's questions may have been cancelled).
-      return { ...state, view: action.view, awaitingFakeBackend: undefined };
+      return { ...state, view: action.view, awaitingFakeBackend: undefined, insight: closePanel(state.insight) };
 
     case 'setDetailTab':
       return { ...state, detailTab: action.tab };
@@ -104,10 +113,18 @@ export function reducer(state: State, action: Action): State {
     case 'discardDraft':
       return { ...state, drafts: omit(state.drafts, action.id) };
 
-    case 'resolving':
+    case 'resolving': {
+      let flag: State['resolving'][string] = true;
+      if (action.ws) {
+        // §26.6: the next message got here before the click did. Nobody waits for an answer; the next one is free to decide.
+        const ex = exchangeById(state, action.id);
+        if (!ex || heldKey(ex) !== action.ws.key) return { ...state, notice: notice(tooLateText(action.ws.act)) };
+        flag = { ...action.ws, seen: framesSeen(ex) };
+      }
       // The draft is kept: if the host rejects the edit (an 'error' message), the user can fix it.
       // It is dropped once the exchange leaves this paused phase.
-      return { ...state, resolving: { ...state.resolving, [action.id]: true } };
+      return { ...state, resolving: { ...state.resolving, [action.id]: flag } };
+    }
 
     case 'setRules': {
       const next = { ...state, rules: action.rules };
@@ -135,7 +152,7 @@ export function reducer(state: State, action: Action): State {
       return { ...state, awaitingFakeBackend: { knownIds: (state.status.collections ?? []).map((c) => c.id) } };
 
     case 'notice':
-      return { ...state, notice: action.text ? notice(action.text, undefined, action.short) : undefined };
+      return { ...state, notice: action.text ? { ...notice(action.text, undefined, action.short), title: action.title } : undefined };
 
     case 'dismissErrors':
       return { ...state, hostErrors: [] };
@@ -149,7 +166,7 @@ export function reducer(state: State, action: Action): State {
       if (cur && cur.resentFrom === action.id && !cur.sending) {
         return { ...state, view: 'traffic', composer: { ...cur, open: true } };
       }
-      const ex = action.id ? findExchange(state, action.id) : undefined;
+      const ex = exchangeById(state, action.id);
       if (action.id && !ex) return state;
       return { ...state, view: 'traffic', composer: ex ? composerFromExchange(ex, state.grpcDecoded[ex.id]) : blankComposer() };
     }
@@ -163,6 +180,9 @@ export function reducer(state: State, action: Action): State {
 
     case 'composerSending':
       return state.composer ? { ...state, composer: { ...state.composer, sending: true } } : state;
+
+    case 'composerBody':
+      return { ...state, composer: composerLate(state.composer, action.late) };
 
     case 'dismissWarning':
       if (state.dismissedWarnings.includes(action.id)) return state;
@@ -184,18 +204,40 @@ export function reducer(state: State, action: Action): State {
       const listed = new Set(state.exchanges.map((e) => e.id));
       const want = issue.ids.filter((id) => listed.has(id)).length;
       if (!want) return { ...state, notice: notice('Those requests are no longer listed (cleared, or dropped from the history).') };
+      const s = showFile(state, undefined); // issues are about live traffic
       const filter = { id: issue.id, label: issueLabel(issue), ids: issue.ids };
       // Other filters stay unless they hide one of the requests.
-      const filters = { ...state.filters, issue: filter };
-      const all = filterExchanges(state.exchanges, filters, state.contracts).length === want;
-      return { ...state, view: 'traffic', filters: all ? filters : { ...EMPTY_FILTERS, showBrowser: state.filters.showBrowser, issue: filter } };
+      const filters = { ...s.filters, issue: filter };
+      const all = filterExchanges(s.exchanges, filters, s.contracts, s.bodies.found).length === want;
+      return { ...s, view: 'traffic', filters: all ? filters : { ...EMPTY_FILTERS, showBrowser: s.filters.showBrowser, issue: filter } };
     }
 
     case 'hideIssue':
       return { ...state, hiddenIssues: hideIssue(state.hiddenIssues, action.id, action.hidden) };
 
     case 'selectForCompare':
-      return { ...state, compareId: action.id && findExchange(state, action.id) ? action.id : undefined };
+      return { ...state, compareId: exchangeById(state, action.id)?.id };
+
+    case 'showFile':
+      return showFile(state, action.id);
+
+    case 'openPanel': {
+      // Both are about live traffic and hang from the Traffic view's filter row.
+      const s = action.panel ? { ...showFile(state, undefined), view: 'traffic' as const } : state;
+      return { ...s, insight: { ...s.insight, panel: action.panel } };
+    }
+
+    case 'hideError': {
+      const rest = state.insight.hiddenErrors.filter((k) => k !== action.key);
+      return { ...state, insight: { ...state.insight, hiddenErrors: action.hidden ? [...rest, action.key] : rest } };
+    }
+
+    case 'patchWsDraft':
+      return { ...state, insight: { ...state.insight, wsDraft: { ...NO_WS_DRAFT, ...state.insight.wsDraft, ...action.patch } } };
+
+    case 'showExchange':
+      // The same way as a notification's "Show": filters that hide it are cleared, a request that is gone gets a note.
+      return applyBesideFile({ ...state, insight: { ...state.insight, panel: undefined } }, { type: 'select', id: action.id }, applyHostMsg);
 
     case 'openCertDialog':
       return { ...state, certDialog: { id: (state.certDialog?.id ?? 0) + 1, host: action.host, files: {} } };

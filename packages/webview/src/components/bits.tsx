@@ -27,6 +27,19 @@ const STATE_TITLE: Partial<Record<ExchangeState, string>> = {
   'aborted': 'Aborted from the breakpoint editor',
 };
 
+/**
+ * First in the `onKeyDown` of an editor for what a breakpoint holds: true for a key that is held down on a button or as
+ * Ctrl/Cmd+Enter. It decided about the message before; the next one is on screen by now, and nobody has read it yet. A
+ * new press counts, and typing isn't touched.
+ */
+export function isHeldKey(e: KeyboardEvent): boolean {
+  if (!e.repeat || (e.key !== 'Enter' && e.key !== ' ')) return false;
+  const onButton = e.target instanceof Element && !!e.target.closest('button');
+  if (!onButton && !(e.key === 'Enter' && (e.metaKey || e.ctrlKey))) return false;
+  e.preventDefault();
+  return true;
+}
+
 export function StateBadge({ ex, gaveUp }: { ex: Pick<Exchange, 'state' | 'error'>; gaveUp?: boolean }) {
   if (gaveUp) {
     return (

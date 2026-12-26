@@ -270,7 +270,7 @@ export class ExchangeStore {
     if (this.px.grpcWeb.grpcWebCalls.has(ex.id)) queueMicrotask(() => this.px.grpcWeb.syncGrpcWeb(ex.id));
     if (flow.traceId && !ex.source) {
       const info = this.px.traceJoin.exchange(flow.traceId, ex.id, this.px.appPackages);
-      if (info) ex.source = info;
+      if (info) Object.assign(ex, info);
     }
     this.emitChange(ex);
     if (flow.send && !flow.send.done) flow.send.recorded(ex.id);
@@ -351,6 +351,7 @@ export class ExchangeStore {
   finish(ex: Exchange, state: Exchange['state']): void {
     const live = this.live.get(ex.id);
     if (live?.ex === ex) this.setRequestMs(ex, live.flow.te);
+    if (live?.ex === ex) this.px.waits.get(ex.id)?.('gone'); // the app left or the proxy stops: a mock's delay ends too
     if (ex.kind === 'grpc') {
       // REVIEW-11 #5: a pause ends with its call (its timer cleared, its held bytes freed by the pauser).
       delete ex.grpcPause;
@@ -363,6 +364,7 @@ export class ExchangeStore {
     if (typeof ex.error === 'string') ex.error = flattenLine(ex.error); // REVIEW-16 #15b: one line, no bidi controls
     ex.state = state;
     ex.durationMs = Date.now() - ex.startedAt;
+    if (live?.ex === ex) live.stream?.ws?.ended(); // CONTRACTS §26.6: a pause ends with its connection
     delete ex.pausedAt;
     delete ex.pauseDeadline;
     this.live.delete(ex.id);

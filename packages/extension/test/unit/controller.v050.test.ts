@@ -97,10 +97,11 @@ describe('validateRule: cors action (CONTRACTS §11.3)', () => {
 });
 
 describe('validateRule: WebSocket URLs (CONTRACTS §11.1)', () => {
-  it('ws(s):// patterns can only be blocked or failed', () => {
+  it('ws(s):// patterns can only be blocked, failed or (CONTRACTS §26.6) paused at their messages', () => {
     expect(() => validateRule(rule({ match: { url: 'wss://rt.example.com/socket*' } }))).not.toThrow();
     expect(() => validateRule(rule({ match: { url: 'ws://rt.example.com/*' }, action: { kind: 'fault', fault: 'reset' } }))).not.toThrow();
-    for (const action of [{ kind: 'mock', status: 200, body: '' }, { kind: 'mutate', ops: [{ path: '$.a', op: 'null' }] }, { kind: 'cors' }, { kind: 'breakpoint', phase: 'request' }]) {
+    expect(() => validateRule(rule({ match: { url: 'ws://rt.example.com/*' }, action: { kind: 'breakpoint', phase: 'both' } }))).not.toThrow();
+    for (const action of [{ kind: 'mock', status: 200, body: '' }, { kind: 'mutate', ops: [{ path: '$.a', op: 'null' }] }, { kind: 'cors' }]) {
       expect(() => validateRule(rule({ match: { url: 'wss://rt.example.com/socket' }, action })), action.kind).toThrow(/do not apply to WebSocket/);
     }
   });
@@ -128,19 +129,21 @@ describe('read-only and streaming exchanges', () => {
     expect(host.sent).toHaveLength(1);
   });
 
-  it('a WebSocket exchange only gets block rules; no field mutations on WS / SSE', async () => {
+  it('a WebSocket exchange only gets block and breakpoint rules; no field mutations on WS / SSE', async () => {
     const { host, c, replies, reply } = setup();
     host.push(ex('w1', { kind: 'websocket', url: 'wss://rt.example.com/socket', status: 101, responseBody: undefined, frames: [] }));
     host.push(ex('s1', { kind: 'sse', url: 'https://api.example.com/events' }));
     await c.handle({ type: 'createRuleFromExchange', id: 'w1', action: 'mock' }, reply);
-    await c.handle({ type: 'createRuleFromExchange', id: 'w1', action: 'breakpoint' }, reply);
     await c.handle({ type: 'mutateField', id: 'w1', path: '$.a', op: 'null' }, reply);
     await c.handle({ type: 'mutateField', id: 's1', path: '$.a', op: 'null' }, reply);
-    expect(errors(replies)).toHaveLength(4);
+    expect(errors(replies)).toHaveLength(3);
     expect(errors(replies)[0]).toMatch(/WebSocket connections can only be blocked/);
-    expect(errors(replies)[3]).toMatch(/server-sent event stream/);
+    expect(errors(replies)[2]).toMatch(/server-sent event stream/);
     await c.handle({ type: 'createRuleFromExchange', id: 'w1', action: 'block' }, reply);
     expect(host.rules.map((r) => [r.match.url, r.action.kind])).toEqual([['wss://rt.example.com/socket*', 'block']]);
+    host.rules = [];
+    await c.handle({ type: 'createRuleFromExchange', id: 'w1', action: 'breakpoint' }, reply); // CONTRACTS §26.6
+    expect(host.rules.map((r) => [r.match.url, r.action.kind])).toEqual([['wss://rt.example.com/socket*', 'breakpoint']]);
   });
 });
 

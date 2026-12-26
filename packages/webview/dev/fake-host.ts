@@ -71,6 +71,12 @@
  * and a duplicate and an N+1 issue. Their ids are fixed (v17_svg, v17_upload, v17_pdf, v17_cut, v17_login, v17_me,
  * v17_resent, v17_paused), so a screen opens with ?ui={"selectedId":"v17_svg","detailTab":"response"}. `saveBody` answers
  * `bodySaved`, `openBody` and `compareExchanges` only log. ?v17=0 turns it off.
+ *
+ * v0.18.0 (CONTRACTS §26, dev/fake-v18.ts): three app errors (null field, timeout, a layout error that is only "nearby"),
+ * a restart (all earlier traffic is the run before), screens, a chat WebSocket to send on (?wsPaused=1: two of its messages
+ * are held), "Open file…" and "Open" on a recording, the resilience check (?faultMs=900 per test, ?faultStop=7: it stops by
+ * itself after so many), and bodies over 2 KB left out until asked for (?bodies=whole sends them all, ?bodyMs=10 is how long
+ * an answer takes). Fixed ids: v18_me, v18_feed, v18_orders, v18_long, v18_chat. ?v18=0 turns the samples off.
  */
 import type {
   GrpcEdit, AuthFlowSummary, Body, ContractSummary, CorsInfo, Frame, GraphqlInfo, Exchange, HostMsg, NetworkProfile, RequestEdit, ResponseEdit,
@@ -82,6 +88,7 @@ import { parsePath, formatPath } from '../src/jsonpath';
 import { describeMutateOps } from '../src/state';
 import { SCRIPT_TEMPLATE } from '../src/scripts';
 import { bodySecretHint, isRecordable, needsApproval, recordingCounts, SHARED_FILE, type RecordingRowSummary, type StepAction } from '../src/scenarios';
+import { createV18, forPanel } from './fake-v18';
 import { matches, ruleFromExchange } from '@flutter-intercept/proxy/rules';
 import { describeProfile, presetProfile, type NetworkPresetId } from '@flutter-intercept/proxy/network';
 
@@ -269,20 +276,26 @@ const paused = new Map<string, PausedEntry>();
 
 // ---------------------------------------------------------------- transport
 
-const send = (m: HostMsg) => window.postMessage(m, '*');
+const wholeBodies = params.get('bodies') === 'whole';
+const send = (m: HostMsg) => window.postMessage(wholeBodies ? m
+  : m.type === 'exchange' ? { ...m, exchange: forPanel(m.exchange) }
+  : m.type === 'snapshot' || m.type === 'openedTraffic' ? { ...m, exchanges: m.exchanges.map(forPanel) } : m, '*');
 const lastEl = () => document.getElementById('dev-last');
 
 function onViewMsg(msg: ViewMsg) {
   const el = lastEl();
   if (el) el.textContent = JSON.stringify(msg).slice(0, 160);
   console.info('[fake-host] ←', msg);
+  if (v18.handle(msg)) return;
   switch (msg.type) {
     case 'ready':
+      exchanges = [...exchanges].sort((a, b) => a.startedAt - b.startedAt); // samples are added in any order, a proxy lists them by time
       send({ type: 'snapshot', exchanges, rules, status });
       sendContracts(exchanges);
       send({ type: 'recordings', recordings });
       send({ type: 'authFlows', flows: authFlows });
       send({ type: 'trafficIssues', issues: trafficIssues });
+      setTimeout(v18.ready, 20); // after the samples of the versions before
       break;
     case 'resume': {
       const g = grpcPaused.get(msg.id);
@@ -343,7 +356,7 @@ function onViewMsg(msg: ViewMsg) {
       break;
     }
     case 'createRuleFromExchange': {
-      const ex = find(msg.id);
+      const ex = find(msg.id) ?? v18.opened(msg.id);
       if (!ex) break;
       if (msg.action === 'grpcMock') {
         const d = fakeDecode(ex);
@@ -1749,16 +1762,16 @@ const LOGO_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 -14 120 84"
 </svg>
 `;
 
-/** A one-page PDF with a line of text (plain ASCII; viewers rebuild the missing table). */
-const samplePdf = (text: string) => `%PDF-1.4
+/** A PDF with a line of text on each page (plain ASCII; viewers rebuild the missing table). */
+const samplePdf = (...pages: string[]) => `%PDF-1.4
 1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj
-2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj
-3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 120]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>endobj
-4 0 obj<</Length ${text.length + 32}>>stream
+2 0 obj<</Type/Pages/Kids[${pages.map((_, i) => `${4 + 2 * i} 0 R`).join(' ')}]/Count ${pages.length}>>endobj
+3 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj
+${pages.map((text, i) => `${4 + 2 * i} 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 120]/Contents ${5 + 2 * i} 0 R/Resources<</Font<</F1 3 0 R>>>>>>endobj
+${5 + 2 * i} 0 obj<</Length ${text.length + 32}>>stream
 BT /F1 18 Tf 24 60 Td (${text}) Tj ET
 endstream endobj
-5 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj
-trailer<</Root 1 0 R>>
+`).join('')}trailer<</Root 1 0 R>>
 %%EOF
 `;
 
@@ -1796,7 +1809,7 @@ function startV17() {
   add('v17_pdf', 8800, {
     url: `${API}/invoices/2026-1042`, requestHeaders: { ...UA, ...AUTH },
     responseHeaders: { 'content-type': 'application/pdf', 'content-disposition': 'attachment; filename="Invoice 2026-1042.pdf"' },
-    responseBody: { text: btoa(samplePdf('Invoice 2026-1042')), encoding: 'base64' },
+    responseBody: { text: btoa(samplePdf('Invoice 2026-1042', 'Page 2: items', 'Page 3: terms')), encoding: 'base64' },
   });
   add('v17_cut', 8600, {
     url: 'https://cdn.shop.example.com/img/hero.png', responseHeaders: { 'content-type': 'image/png' },
@@ -1857,3 +1870,10 @@ function startV17() {
   }
 }
 setTimeout(startV17, 0);
+
+// ---------------------------------------------------------------- v0.18.0 (CONTRACTS §26)
+
+const v18 = createV18({
+  params, send, all: () => exchanges, find, update, canRestart: params.get('canRestart') !== '0',
+  add: (ex) => record(ex, true),
+});

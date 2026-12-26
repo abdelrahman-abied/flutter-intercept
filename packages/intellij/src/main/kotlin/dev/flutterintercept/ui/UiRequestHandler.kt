@@ -17,6 +17,7 @@ import com.intellij.notification.NotificationType
 import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.application.ModalityState
 import com.intellij.openapi.fileChooser.FileChooser
+import com.intellij.openapi.fileChooser.FileChooserDescriptor
 import com.intellij.openapi.fileChooser.FileChooserFactory
 import com.intellij.openapi.fileChooser.FileSaverDescriptor
 import com.intellij.openapi.fileEditor.OpenFileDescriptor
@@ -84,6 +85,8 @@ object UiRequestHandler {
             "ui.confirmCopyCollection" -> confirmCopyCollection(p)
             "ui.askCollectionVariable" -> askCollectionVariable(p)
             "ui.confirmRemoveCollection" -> confirmRemoveCollection(p)
+            // CONTRACTS §26.7: "Open file…" in the panel, "Open HAR File…" in the menu.
+            "ui.chooseTrafficFile" -> chooseTrafficFile(p)
             // The sidecar's own secrets (e.g. `flutterIntercept.mcpToken`) in the IDE's password safe; values never logged.
             "secrets.get" -> CompletableFuture.supplyAsync({ secretGet(p.requireString("key")) }, AppExecutorUtil.getAppExecutorService())
             "secrets.set" -> CompletableFuture.supplyAsync({
@@ -326,8 +329,16 @@ object UiRequestHandler {
     private val choosingCollection = AtomicBoolean(false)
 
     /** The IDE's file chooser for a Postman collection or OpenAPI 3 document → absolute path, or null when cancelled. */
-    private fun chooseCollectionFile(p: JsonObject): CompletableFuture<Any?> {
-        if (!choosingCollection.compareAndSet(false, true)) {
+    private fun chooseCollectionFile(p: JsonObject) = chooseFile(p, choosingCollection, Collections.chooserDescriptor())
+
+    private val choosingTraffic = AtomicBoolean(false)
+
+    /** The IDE's file chooser for a HAR file → absolute path, or null when cancelled. */
+    private fun chooseTrafficFile(p: JsonObject) = chooseFile(p, choosingTraffic, TrafficFiles.chooserDescriptor())
+
+    /** One chooser of a kind at a time, starting in `defaultDir`; only files of this computer. */
+    private fun chooseFile(p: JsonObject, busy: AtomicBoolean, descriptor: FileChooserDescriptor): CompletableFuture<Any?> {
+        if (!busy.compareAndSet(false, true)) {
             return CompletableFuture.failedFuture(RpcException("A file chooser is already open in the IDE.", "busy"))
         }
         val dirPath = Collections.defaultDir(p)
@@ -335,12 +346,12 @@ object UiRequestHandler {
             val project = focusActiveProject()
             val startPath = dirPath ?: project?.basePath
             val toSelect = startPath?.let { LocalFileSystem.getInstance().findFileByPath(it) }
-            val file = FileChooser.chooseFile(Collections.chooserDescriptor(), project, toSelect) ?: return@onEdt null
+            val file = FileChooser.chooseFile(descriptor, project, toSelect) ?: return@onEdt null
             if (!file.isInLocalFileSystem) throw RpcException("Choose a file on this computer.", "invalid")
             val chosen = file.toNioPath().toAbsolutePath().toString()
             Collections.pathProblem(chosen)?.let { throw RpcException(it, "invalid") }
             chosen
-        }.whenComplete { _, _ -> choosingCollection.set(false) }
+        }.whenComplete { _, _ -> busy.set(false) }
     }
 
     /** Native modal for copying an outside collection into `.vscode/flutter-intercept/collections/` (plain text). */

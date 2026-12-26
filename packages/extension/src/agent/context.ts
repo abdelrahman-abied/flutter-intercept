@@ -11,8 +11,7 @@ import { GRPC_WEB_RESEND, readOnlyReason, validateRule } from '../ui/controller'
 import { redactText, redactUrl } from './redact';
 import { scrubAbsolutePaths, type GrpcDeps } from '../grpc/service';
 import type { GrpcSchema } from '../grpc/types';
-import { TRIGGER_WINDOW_MS } from './schema';
-import { AgentToolError, ToolResult } from './types';
+import { AgentToolError, ToolResult, TRIGGER_WINDOW_MS } from './types';
 import { AGENT_RULE_PREFIX, sensitiveQueryProbe, compileFilter, hasScript } from './shared';
 import type { AgentApiDeps, ExchangeFilter } from './shared';
 
@@ -58,10 +57,15 @@ export class AgentContext {
     return this.redact ? redactText(t) : t;
   }
 
+  /** The name of a screen (CONTRACTS §26.5): often a path, which may end in a token. */
+  screen(s: string): string {
+    return this.redact ? redactText(redactUrl(s)) : s;
+  }
+
   /** An exchange filter for this call (compiled once; matches the agent's view of the URL). */
   filter(f: ExchangeFilter): (e: Exchange) => boolean {
     const view = this.redact ? redactUrl : (u: string) => u;
-    return compileFilter(f, view);
+    return compileFilter(f, view, (s) => this.screen(s));
   }
 
   /** The schema service's current schema, if gRPC support is on and a schema was found. */
@@ -130,6 +134,7 @@ export class AgentContext {
 
   pausedOrThrow(id: string): Exchange {
     const e = this.find(id);
+    if (e.kind === 'websocket') throw new AgentToolError(`exchange "${id}" is a WebSocket connection; the messages it holds are for the user to decide in the Flutter Intercept panel`, 'invalid');
     if (e.state !== 'paused-request' && e.state !== 'paused-response') {
       throw new AgentToolError(`exchange "${id}" is not paused (state: ${e.state})`, 'state');
     }

@@ -288,6 +288,19 @@ instead of waiting 10 minutes per case.
 | **Panel design** | One attention bar, one row of actions, room for the path; every control kept (inventory test). |
 | **Speed** | Fewer panel messages with a full store, O(1) lookups, gRPC hook only when the app uses gRPC, F5 time measured (PERF-7). |
 
+### 0.18.0 — Which response broke the app? (built 2026-12-26, CONTRACTS §26, docs/spikes/app-errors.md, docs/REVIEW-18.md)
+
+| Item | Notes |
+|---|---|
+| **App error → response** ⭐ | Uncaught errors and widget errors linked to the request that caused them, with the reason ("`name` is null, the app expects String"). Evidence only, never by time. |
+| **Resilience check** | 500, 401, timeout, offline, empty and null answers for each GET endpoint, one at a time; a table of what broke the app. |
+| **WebSocket messages** | Send, pause, edit, drop. |
+| **Open a file** | A HAR file or a recording in the panel, apart from live traffic. |
+| **Screen and restart** | The screen's name on every request; a divider at every hot restart. |
+| **PDF pages** | In the panel, on request. |
+| **Memory and start** | Bodies on demand in the panel; the MCP server loaded after activation. |
+| **CLI on npm** | Package checked and ready; publishing is the owner's step. |
+
 ## 5. Spikes and decisions before building
 - Dio's async stack depth for request → source (0.3).
 - `http_profile` over the VM service vs OS proxy for native clients (0.5).

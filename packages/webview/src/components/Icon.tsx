@@ -21,6 +21,12 @@ const PATHS = {
   lock: 'M4 7.5h8v6H4zM5.5 7.5V5.5a2.5 2.5 0 0 1 5 0v2',
   file: 'M4 2.5h5L12.5 6v7.5H4zM9 2.5V6h3.5',
   repeat: 'M3 6.5h9L9.5 4M13 9.5H4L6.5 12',
+  check: 'M3.5 8.5 6.5 11.5 12.5 4.5',
+  dash: 'M5 8h6',
+  clock: 'M8 2.5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11zM8 5v3l2 1.5',
+  folder: 'M2.5 4h4l1.5 1.5h5.5v7h-11z',
+  shield: 'M8 2.5 13 4v4c0 3-2.2 4.8-5 5.5C5.2 12.8 3 11 3 8V4z',
+  send: 'M2.5 8 13.5 3 10 13.5 7.5 9zM7.5 9l6-6',
 } as const;
 
 export type IconName = keyof typeof PATHS;

@@ -49,6 +49,10 @@
     "./multipart": {
       "types": "./dist/multipart.d.ts",
       "default": "./dist/multipart.js"
+    },
+    "./runs": {
+      "types": "./dist/runs.d.ts",
+      "default": "./dist/runs.js"
     }
   },
   "typesVersions": {
@@ -82,6 +86,9 @@
       ],
       "multipart": [
         "dist/multipart.d.ts"
+      ],
+      "runs": [
+        "dist/runs.d.ts"
       ]
     }
   },

@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.18.0 (preview)
+
+- **App errors**: the errors your app didn't catch, each with the request that caused it and why, the line of code, and
+  **Mock this**. Turn it off in the settings.
+- **Resilience check** gives the app bad answers on purpose for the endpoints you pick (500, 401, no answer, offline, empty, null
+  fields) and shows which ones end in an app error.
+- **Screens and restarts**: the screen that was open for each request, and a line where the app was restarted.
+- **WebSocket messages**: send one to the server or the app; pause, change or drop messages with a breakpoint on a `wss://` address.
+- **Open file…** shows a HAR file or a saved recording in the traffic view. **Show pages** shows PDF files.
+- **Lighter**: long bodies stay out of the view until you look at them.
+- **Agents (MCP)**: `list_app_errors`, and `screen` / `sinceRestart` for `list_requests`.
+- **Fixed**
+  - A generated entry is never written through a link in the project, which could have led outside of it.
+  - When a launch can't be prepared, the app starts without interception and a message says why.
+  - A wrong passphrase of a client certificate was sometimes reported as an unknown decoder problem.
+  - Colours of status codes, badges and error texts are easier to read in light themes.
+
 ## 0.17.0 (preview)
 
 - **A calmer traffic view**, the same as in the VS Code extension 0.17.0: more room for the requests, warnings in one line

@@ -1018,6 +1018,23 @@ export async function runAgentSuite(): Promise<RunOutcome[]> {
         if (typeof counted?.duplicates !== 'number' || typeof counted?.nPlusOne !== 'number') f.push(`get_status trafficIssues: ${JSON.stringify(counted)}`);
         notes.push(`issues ${JSON.stringify(counted)}`);
 
+        // CONTRACTS §26.12: whatever errors the demo has (it catches its own), both doors give the same ones, project-relative, with recorded links.
+        const errs = await mcpCall('list_app_errors', { limit: 100 });
+        const items = (errs.result?.items ?? []) as any[];
+        if (errs.isError || !Array.isArray(errs.result?.items) || typeof errs.result.total !== 'number' || /flutterIntercept\.appErrors is off/.test(errs.text)) f.push(`list_app_errors: ${errs.text.slice(0, 300)}`);
+        const recorded = new Set(api.getExchanges().map((e: Exchange) => e.id));
+        if (!items.every((i) => typeof i.message === 'string' && i.count >= 1 && (i.links ?? []).every((l: any) => recorded.has(l.requestId) && ['likely', 'possible'].includes(l.confidence)))) f.push(`list_app_errors items: ${JSON.stringify(items).slice(0, 300)}`);
+        if (items.some((i) => JSON.stringify(i.appLine ?? {}).includes(process.env.HOME ?? '/Users/'))) f.push('list_app_errors leaks an absolute path');
+        const errorCount = (await mcpCall('get_status')).result.appErrors;
+        if (typeof errorCount !== 'number' || errorCount < errs.result?.total) f.push(`get_status appErrors: ${JSON.stringify(errorCount)}, listed ${errs.result?.total}`);
+        if (viaLm) {
+          const lmErrs = (await tool('list_app_errors', { limit: 100 })).result;
+          if (!Array.isArray(lmErrs.items) || lmErrs.total < errs.result?.total) f.push(`LM list_app_errors: ${JSON.stringify(lmErrs).slice(0, 300)}`);
+        }
+        const run = await mcpCall('list_requests', { sinceRestart: true, limit: 200 });
+        if (run.isError || (typeof run.result.restartedAt !== 'number' && typeof run.result.note !== 'string') || !(run.result.total > 0)) f.push(`list_requests sinceRestart: ${run.text.slice(0, 300)}`);
+        notes.push(`app errors ${errorCount}, since restart ${run.result.total}`);
+
         // Exports (§13.8): files under .dart_tool/flutter_intercept/exports, redacted.
         for (const [toolName, suffix, check] of [
           ['export_openapi', '.openapi.json', (doc: any) => typeof doc.openapi === 'string' && doc.openapi.startsWith('3.1') && !!doc.paths],

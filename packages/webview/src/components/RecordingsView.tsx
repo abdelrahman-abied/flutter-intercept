@@ -6,7 +6,7 @@ import {
   defaultRecordingName, diffPair, FALLBACK_LABEL, formatDate, isRecordable, isReplaying, MAX_RECORDING_NAME, recordingCountText,
   recordingCounts, recordingNameError, streamCountText, type RecordingRowSummary,
 } from '../scenarios';
-import { filterExchanges, hasActiveFilters } from '../state';
+import { filterExchanges, hasActiveFilters, liveFilters } from '../state';
 import { Button } from './bits';
 import { Icon } from './Icon';
 
@@ -78,12 +78,13 @@ function SaveForm({ onDone }: { onDone: () => void }) {
   const { state, dispatch, post } = useApp();
   const [name, setName] = useState(() => defaultRecordingName(Date.now()));
   const [redact, setRedact] = useState(false);
-  const filtered = hasActiveFilters(state.filters);
+  const filters = liveFilters(state); // what is saved is live traffic, also while a file is shown (CONTRACTS §26.7)
+  const filtered = hasActiveFilters(filters);
   const [onlyShown, setOnlyShown] = useState(true);
   const all = useMemo(() => state.exchanges.filter(isRecordable), [state.exchanges]);
   const shown = useMemo(
-    () => (filtered ? filterExchanges(state.exchanges, state.filters, state.contracts).filter(isRecordable) : all),
-    [filtered, state.exchanges, state.filters, state.contracts, all],
+    () => (filtered ? filterExchanges(state.exchanges, filters, state.contracts, state.bodies.found).filter(isRecordable) : all),
+    [filtered, state.exchanges, filters, state.contracts, state.bodies.found, all],
   );
   const useShown = filtered && onlyShown;
   const picked = useShown ? shown : all;
@@ -171,6 +172,11 @@ function RecordingRow({ rec, picked, replaying, otherReplay }: {
               <Icon name="play" /> Replay…
             </Button>
           )}
+          <button type="button" class="btn btn-secondary rec-open" disabled={!rec.exchanges} aria-label={`Open “${clipName(rec.name)}”`}
+            title={rec.exchanges ? 'Show its requests in Traffic, to read, filter and compare them; the app isn\'t answered from it' : 'This recording has no finished requests'}
+            onClick={() => post({ type: 'openRecording', id: rec.id })}>
+            Open
+          </button>
           {/* CONTRACTS §23.2: the IDE asks for the name and which servers; the panel never names a path. */}
           <button type="button" class="btn btn-secondary rec-fake" disabled={!rec.exchanges}
             aria-label={`${FAKE_BACKEND_RECORDING} “${clipName(rec.name)}”`}

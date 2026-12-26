@@ -2,6 +2,7 @@
 package dev.flutterintercept.api
 
 import com.intellij.openapi.project.Project
+import java.util.concurrent.CompletableFuture
 
 /** Mirrors packages/sidecar/src/types.ts `DeviceKind`. */
 enum class DeviceKind(val wire: String) {
@@ -32,6 +33,8 @@ interface InterceptSidecar {
     fun prepareLaunch(request: LaunchRequest): LaunchPlan
     /** `webLaunchUrl`: Flutter Web app URL when known (screenshots of the right tab). */
     fun sessionStarted(launchId: String, sessionId: String, deviceId: String?, vmServiceUri: String?, webLaunchUrl: String? = null)
+    /** CONTRACTS §26.2: what the session's app printed, whole lines, at most 64 KB. Completes when the sidecar has it; never fails. */
+    fun sessionOutput(sessionId: String, text: String): CompletableFuture<*>
     fun sessionEnded(sessionId: String)
 
     companion object {

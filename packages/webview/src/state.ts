@@ -8,6 +8,7 @@ export * from './state/core';
 export * from './state/reducer';
 export * from './state/hostMsg';
 export * from './state/filtering';
+export * from './state/insight';
 export * from './state/drafts';
 export * from './state/composer';
 export * from './state/profile';

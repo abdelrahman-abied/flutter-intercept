@@ -16,17 +16,18 @@
  * notifications: the traffic changes constantly and `resources/subscribe` is being replaced (MCP 2026-07-28);
  * clients re-read. No Sampling, Roots or Logging.
  */
-import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'crypto';
+import { createHash, randomUUID, timingSafeEqual } from 'crypto';
 import * as http from 'http';
 import type { AddressInfo } from 'net';
 import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { ErrorCode, McpError, type CallToolResult, type GetPromptResult, type ReadResourceResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
-import { AgentToolError, CONFIRMED_READ_TOOLS, READ_TOOLS, toolImages, WRITE_TOOLS, type AgentTools, type ToolName } from '../types';
+import { CONFIRMED_READ_TOOLS, isAgentToolError, READ_TOOLS, toolImages, WRITE_TOOLS, type AgentTools, type ToolName } from '../types';
+import { MCP_PATH } from './meta';
 
-export const MCP_PATH = '/mcp';
-export const DEFAULT_MCP_PORT = 47823;
+export { DEFAULT_MCP_PORT, generateToken, MCP_PATH } from './meta';
+
 const PORT_TRIES = 100;
 const MAX_BODY_BYTES = 1024 * 1024;
 const MAX_CONNECTIONS = 64;
@@ -88,10 +89,6 @@ export interface RunningMcpServer {
 /** Test seams. Never set outside tests. */
 export const mcpTesting: { bindHostOverride?: string } = {};
 
-export function generateToken(): string {
-  return randomBytes(32).toString('base64url');
-}
-
 const digest = (s: string) => createHash('sha256').update(s, 'utf8').digest();
 
 /** Constant-time equality of two secrets (digests, so length doesn't leak either). */
@@ -121,7 +118,7 @@ export function toolAnnotations(tool: ToolName) {
 }
 
 function errorText(e: unknown): string {
-  if (e instanceof AgentToolError) return e.message;
+  if (isAgentToolError(e)) return e.message;
   if (e instanceof Error && e.name === 'AbortError') return 'Cancelled.';
   return `Internal error: ${e instanceof Error ? e.message : String(e)}`;
 }
@@ -193,7 +190,7 @@ async function readVia(tools: AgentTools, uri: URL, tool: ToolName, input: Recor
     const result = await tools.call(tool, input);
     return { contents: [{ uri: uri.href, mimeType: JSON_MIME, text: JSON.stringify(result, null, 2) }] };
   } catch (e) {
-    const code = e instanceof AgentToolError && (e.code === 'not_found' || e.code === 'invalid') ? ErrorCode.InvalidParams : ErrorCode.InternalError;
+    const code = isAgentToolError(e) && (e.code === 'not_found' || e.code === 'invalid') ? ErrorCode.InvalidParams : ErrorCode.InternalError;
     throw new McpError(code, errorText(e));
   }
 }

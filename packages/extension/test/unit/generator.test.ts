@@ -28,6 +28,7 @@ import {
   TRACE_URL,
   writeEntry,
 } from '../../src/entry/generator';
+import { SCREEN_FLUTTER, SCREEN_FLUTTER_FILE, SCREEN_NONE, SCREEN_NONE_FILE } from '../../src/entry/screen';
 
 const sleepMs = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -110,26 +111,52 @@ describe('paths and imports', () => {
     // Never accept-any: no callback returning true is installed by the entry.
     expect(plan.content).not.toMatch(/=>\s*true/);
     expect(plan.sha).toMatch(/^[0-9a-f]{12}$/);
-    expect(plan.sha).toBe(entrySha(plan.content));
+    expect(plan.sha).toBe(entrySha(plan.content, ...plan.beside.map((b) => b.content)));
   });
 
   const repo = path.join(__dirname, '..', '..', '..', '..');
   const contractsV1 = /## 1\.[\s\S]*?```dart\n([\s\S]*?)```/.exec(fs.readFileSync(path.join(repo, 'docs', 'CONTRACTS.md'), 'utf8'))![1];
 
-  const v5 = fs.readFileSync(path.join(repo, 'scripts', 'e2e', 'templates', 'entry_v5.dart.tmpl'), 'utf8');
+  const template = (v: number) => fs.readFileSync(path.join(repo, 'scripts', 'e2e', 'templates', `entry_v${v}.dart.tmpl`), 'utf8');
+  const v5 = template(5);
+  const v6 = template(6);
 
-  it('ENTRY_TEMPLATE is template v6 verbatim (scripts/e2e/templates/entry_v6.dart.tmpl)', () => {
-    expect(ENTRY_TEMPLATE_VERSION).toBe(6);
-    expect(ENTRY_TEMPLATE).toBe(fs.readFileSync(path.join(repo, 'scripts', 'e2e', 'templates', 'entry_v6.dart.tmpl'), 'utf8'));
+  /** CONTRACTS §26.5: everything v7 adds to v6, as [v7, v6]. */
+  const V7: [string, string][] = [
+    ["import 'screen_none.dart' if (dart.library.ui) 'screen_flutter.dart' as screen; // generated beside this file\n", ''],
+    [
+      '// The name of the screen a request was opened on goes with its stack (CONTRACTS §26.5), from the main isolate only:\n' +
+        '// the others have no widgets. `main` below sets the flag; background isolates never run it.\n' +
+        "const _screens = _traceEnabled && !bool.fromEnvironment('dart.vm.product');\nbool _mainIsolate = false;\n",
+      '',
+    ],
+    ['_PendingTrace(this.id, this.stack, this.chain, this.seen);', '_PendingTrace(this.id, this.stack, this.chain);'],
+    ['  final Object? seen;\n', ''],
+    ['_PendingTrace(id, stack, _currentChain, _screens && _mainIsolate ? screen.screenNow() : null)', '_PendingTrace(id, stack, _currentChain)'],
+    ['  if (_screens && _mainIsolate) screen.screenForget();\n', ''],
+    ['      final name = screen.screenName(t.seen);\n', ''],
+    ["'stack': t.format(), if (name != null) 'screen': name}", "'stack': t.format()}"],
+    ["{'traces': traces, if (_mainIsolate) 'main': true}", "{'traces': traces}"],
+    ['  _mainIsolate = true;\n', ''],
+  ];
+
+  it('template v7 is template v6 plus the screen with each trace, nothing else (docs/spikes/template-v7.md)', () => {
+    expect(ENTRY_TEMPLATE_VERSION).toBe(7);
+    let back = ENTRY_TEMPLATE;
+    for (const [now, before] of V7) {
+      expect(back.split(now), now).toHaveLength(2);
+      back = back.replace(now, () => before);
+    }
+    expect(back).toBe(v6);
   });
 
   // CONTRACTS §16.1: v6 = v5 + the gRPC block (before the install function) + `_installIO();` in `_install()`, nothing else.
   it('template v6 is template v5 plus the gRPC Socket.connect hook (docs/spikes/template-v6.md)', () => {
-    const block = /\n\/\/ gRPC \(CONTRACTS §16\.1\)\.[\s\S]*?\n(?=\/\/ Statics, and so HttpOverrides\.global, are per isolate\.)/.exec(ENTRY_TEMPLATE);
+    const block = /\n\/\/ gRPC \(CONTRACTS §16\.1\)\.[\s\S]*?\n(?=\/\/ Statics, and so HttpOverrides\.global, are per isolate\.)/.exec(v6);
     expect(block).not.toBeNull();
     const install = '  HttpOverrides.global = overrides;\n  _installIO();\n  return _installed = overrides;\n';
-    expect(ENTRY_TEMPLATE).toContain(install);
-    expect(ENTRY_TEMPLATE.replace(block![0], '\n').replace(install, '  HttpOverrides.global = overrides;\n  return _installed = overrides;\n')).toBe(v5);
+    expect(v6).toContain(install);
+    expect(v6.replace(block![0], '\n').replace(install, '  HttpOverrides.global = overrides;\n  return _installed = overrides;\n')).toBe(v5);
   });
 
   // CONTRACTS §13.3: v5 = v4 (docs/spikes/template-v4.md contract text) + the install function, nothing else.
@@ -147,8 +174,15 @@ describe('paths and imports', () => {
     expect(ENTRY_TEMPLATE).toContain('  HttpOverrides.global = overrides;\n  _installIO();\n  return _installed = overrides;\n');
   });
 
-  it('ENTRY_TEMPLATE is the CONTRACTS.md §1 template verbatim', () => {
+  it('CONTRACTS.md §1 has the template verbatim', () => {
     expect(ENTRY_TEMPLATE).toBe(contractsV1);
+  });
+
+  it('the device scripts use the same files (scripts/e2e/templates)', () => {
+    const file = (name: string) => fs.readFileSync(path.join(repo, 'scripts', 'e2e', 'templates', name), 'utf8');
+    expect(template(7)).toBe(ENTRY_TEMPLATE);
+    expect(file(SCREEN_NONE_FILE)).toBe(SCREEN_NONE);
+    expect(file(SCREEN_FLUTTER_FILE)).toBe(SCREEN_FLUTTER);
   });
 
   it('template v4: every request-opening member is traced; the side channel never goes DIRECT (CONTRACTS §9.1)', () => {
@@ -160,7 +194,7 @@ describe('paths and imports', () => {
     expect(ENTRY_TEMPLATE.match(/_traced\(_client\./g)).toHaveLength(members.length);
     // Same three dart: libraries as v3, plus dart:math (Random.secure for the id prefix).
     const imports = [...ENTRY_TEMPLATE.matchAll(/^import '([^']+)'/gm)].map((m) => m[1]);
-    expect(imports).toEqual(['dart:async', 'dart:convert', 'dart:io', 'dart:math', '{{TARGET_IMPORT}}']);
+    expect(imports).toEqual(['dart:async', 'dart:convert', 'dart:io', 'dart:math', '{{TARGET_IMPORT}}', 'screen_none.dart']);
     expect(ENTRY_TEMPLATE).toContain(`const _traceHeader = '${TRACE_HEADER}';`);
     expect(ENTRY_TEMPLATE).toContain(`Uri.parse('${TRACE_URL}')`);
     expect(ENTRY_TEMPLATE).toContain("String.fromEnvironment('FLUTTER_INTERCEPT_TRACE') != '0'");
@@ -363,7 +397,7 @@ describe.skipIf(!hasDart)('request → source traces (real dart, template v4)', 
   let proxy: Mockttp;
   let proxyPort: number;
   const seen: { path: string; fi?: string }[] = [];
-  const posts: { contentType?: string; traces: { id: string; stack: string }[] }[] = [];
+  const posts: { contentType?: string; main?: boolean; traces: { id: string; stack: string; screen?: string }[] }[] = [];
 
   const runEntry = (defines: string[] = []) =>
     new Promise<{ out: string; ms: number }>((resolve) => {
@@ -451,6 +485,8 @@ describe.skipIf(!hasDart)('request → source traces (real dart, template v4)', 
     expect(posts.length).toBeGreaterThan(0);
     for (const p of posts) {
       expect(p.contentType).toMatch(/application\/json/);
+      expect(p.main).toBe(true); // CONTRACTS §26.5; a plain Dart program has no screen
+      for (const t of p.traces) expect(Object.keys(t).sort()).toEqual(['id', 'stack']);
       expect(p.traces.length).toBeLessThanOrEqual(50);
     }
     const byId = new Map(traces().map((t) => [t.id, t.stack]));
@@ -462,6 +498,49 @@ describe.skipIf(!hasDart)('request → source traces (real dart, template v4)', 
     expect(gap).toContain('===== asynchronous gap ===');
     expect(gap).toMatch(/afterAsyncGap \(package:trace_app\/fetch\.dart:13:/);
     for (const s of byId.values()) expect(s.length).toBeLessThanOrEqual(16_000);
+  }, 60_000);
+
+  it('CONTRACTS §26.5: only the main isolate says `main`', async () => {
+    reset();
+    write(
+      path.join(app, 'bin', 'iso.dart'),
+      [
+        "import 'dart:io';",
+        "import 'dart:isolate';",
+        "import '../.dart_tool/flutter_intercept/entry_bin__iso.dart' as entry;",
+        'Future<void> ask(String url) async {',
+        '  final c = HttpClient();',
+        '  await (await (await c.getUrl(Uri.parse(url))).close()).drain<void>();',
+        '  c.close();',
+        '  await Future<void>.delayed(const Duration(milliseconds: 400));',
+        '}',
+        'Future<void> main(List<String> args) async {',
+        '  final base = args.first;',
+        "  await ask('$base/main');",
+        '  // What Flutter Intercept invokes in a background isolate (CONTRACTS §13.3).',
+        "  await Isolate.run(() { entry.flutterInterceptInstall(); return ask('$base/isolate'); });",
+        "  print('DONE');",
+        '}',
+        '',
+      ].join('\n'),
+    );
+    const plan = planEntry({ program: path.join(app, 'bin', 'iso.dart'), proxyPort, caCertPem: ca.cert })!;
+    await writeEntry(plan);
+    const saved = entryFile;
+    entryFile = plan.entryPath;
+    try {
+      const { out } = await runEntry();
+      expect(out).toContain('DONE');
+    } finally {
+      entryFile = saved;
+    }
+    const mainOf = (p: string) => {
+      const id = seen.find((s) => s.path === p)!.fi;
+      return posts.find((post) => post.traces.some((t) => t.id === id));
+    };
+    expect(mainOf('/main')).toMatchObject({ main: true });
+    expect(mainOf('/isolate')).toBeDefined();
+    expect(mainOf('/isolate')).not.toHaveProperty('main');
   }, 60_000);
 
   it('ids stay unique across runs (hot restart re-runs main in a fresh isolate state)', async () => {
@@ -805,8 +884,8 @@ describe.skipIf(!hasDart)('template v6: gRPC connects (real dart)', () => {
   }, 60_000);
 });
 
-// The entry inherits the app's language version (§1): v6 must parse and compile in a 2.12 package.
-describe.skipIf(!hasDart)('template v6 under old language versions (real dart)', () => {
+// The entry inherits the app's language version (§1): v7 must parse and compile in a 2.12 package.
+describe.skipIf(!hasDart)('template v7 under old language versions (real dart)', () => {
   it('dart analyze: no errors with language version 2.12', async () => {
     const app = tmpDir('fi-lang-');
     try {

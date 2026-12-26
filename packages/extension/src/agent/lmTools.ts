@@ -6,13 +6,12 @@
  * (`vscode.lm.registerTool`) and typed with the minimal shim below.
  */
 import { corsPolicyText } from './corsPolicy';
-import { ALL_TOOLS, LM_TOOL_PREFIX } from './schema';
-import { AgentToolError, AgentTools, isWriteTool, needsConfirmation, toolImages, ToolName, ToolResult } from './types';
+import { AgentToolError, ALL_TOOLS, LM_TOOL_PREFIX, AgentTools, isWriteTool, needsConfirmation, toolImages, ToolName, ToolResult } from './types';
 import { GRPC_CODE_NAMES } from '../grpc/service';
 import { slugId } from '../mocks/core';
 
-// QUALITY-1 Q5: one definition (schema.ts), re-exported for importers of this module.
-export { ALL_TOOLS, LM_TOOL_PREFIX } from './schema';
+// QUALITY-1 Q5: one definition (types.ts), re-exported for importers of this module.
+export { ALL_TOOLS, LM_TOOL_PREFIX } from './types';
 export const lmToolName = (tool: ToolName) => `${LM_TOOL_PREFIX}${tool}`;
 
 // ---- minimal typed shim of the LM tools API (VS Code ≥ 1.95) ----
@@ -47,7 +46,7 @@ export interface LmToolContribution {
 
 export interface LmToolsDeps {
   tools: AgentTools;
-  /** The package.json `languageModelTools` entries (B's `languageModelToolsContribution()`); VS Code only accepts declared tools. */
+  /** The package.json `languageModelTools` entries (unit-tested equal to `languageModelToolsContribution()`); VS Code only accepts declared tools. */
   contribution?: readonly LmToolContribution[];
   vscode?: LmVscode;
   log?: (msg: string) => void;
@@ -91,6 +90,8 @@ export function invocationMessage(tool: ToolName, input: unknown): string {
     case 'list_requests':
       if (i.issue) return `Looking for ${i.issue === 'duplicate' ? 'duplicate requests' : i.issue === 'n+1' ? 'N+1 requests' : 'duplicate and N+1 requests'}${i.url || i.method ? ` matching ${m}${plain(i.url)}` : ''}`;
       return i.url || i.method || i.status ? `Listing captured requests matching ${m}${plain(i.url)}${i.status ? ` (${i.status})` : ''}` : 'Listing captured requests';
+    case 'list_app_errors':
+      return "Reading the app's errors";
     case 'get_request':
       return i.compareWith ? `Comparing request ${plain(i.id)} with ${plain(i.compareWith)}` : `Reading request ${plain(i.id)}`;
     case 'wait_for_request': {

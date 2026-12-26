@@ -1,9 +1,13 @@
 /** Core state types, the initial state, persistence and the Action union. Split out of ../state.ts (QUALITY-1 Q6). */
+import { NO_BODIES, type BodiesState } from './bodies';
+import { type InsightState, liveView, NO_INSIGHT } from './insight';
 import type { CollectionExampleView } from '../collections';
 import type { GrpcDecodeEntry } from '../grpc';
 import type { StoreItemsView } from '../store';
+import type { WsDraft } from '../ws';
 import type { AuthFlowSummary, TrafficIssue, ClientCertFileRole, CollectionEndpointView, CollectionPatch, ContractSummary, Exchange, HostMsg, RecordingSummary, Rule, RuleAction, Status } from '../protocol';
 import type { StatusClass } from '../util';
+import type { WsDecision } from './wsDecision';
 
 export const MAX_HOST_ERRORS = 5;
 
@@ -26,6 +30,8 @@ export interface Filters {
   showBrowser: boolean;
   /** CONTRACTS §25.4 "Show requests": only the exchanges of this issue. */
   issue?: IssueFilter;
+  /** CONTRACTS §26.5 "Since last restart": only the requests of the app's latest run. */
+  sinceRestart?: boolean;
 }
 
 export interface IssueFilter { id: string; label: string; ids: string[] }
@@ -36,7 +42,8 @@ export interface RequestDraft { kind: 'request'; method: string; url: string; he
 export interface ResponseDraft { kind: 'response'; status: string; headers: HeaderRow[]; body: string }
 export type Draft = RequestDraft | ResponseDraft;
 
-export interface Notice { id: number; text: string; undoRules?: Rule[]; short?: boolean }
+/** `title`: what `text` had to leave out, e.g. a whole address. */
+export interface Notice { id: number; text: string; title?: string; undoRules?: Rule[]; short?: boolean }
 
 /** "Edit and resend" composer (CONTRACTS §9.3 `send`). Hidden (open=false) keeps the draft for reopening. */
 export interface Composer {
@@ -92,7 +99,8 @@ export interface State {
   view: View;
   detailTab: DetailTab;
   drafts: Record<string, Draft>;        // only for paused exchanges the user has touched
-  resolving: Record<string, true>;      // resume/abort sent, waiting for the host's update
+  /** resume/abort sent, waiting for the host's update; for a held WebSocket message: the decision (§26.6). */
+  resolving: Record<string, true | WsDecision>;
   gaveUp: Record<string, true>;         // seen paused, then turned 'error': the client hung up
   hostErrors: HostError[];              // non-blocking banner
   editingRuleId?: string;               // rule id, or NEW_RULE
@@ -119,6 +127,10 @@ export interface State {
   authFlows: AuthFlowSummary[];
   /** CONTRACTS §25.4: duplicate requests and N+1, newest first. */
   trafficIssues: TrafficIssue[];
+  /** CONTRACTS §26: app errors, opened files, resilience check (state/insight.ts). */
+  insight: InsightState;
+  /** CONTRACTS §26.10: bodies on demand (state/bodies.ts). */
+  bodies: BodiesState;
   /** Issue ids the user hid (remembered: an id stays the same across runs). */
   hiddenIssues: string[];
   /** CONTRACTS §25.5: the exchange picked with "Select for compare", while it is listed. */
@@ -168,6 +180,8 @@ export function initialState(): State {
     recordingPicks: [],
     authFlows: [],
     trafficIssues: [],
+    insight: NO_INSIGHT,
+    bodies: NO_BODIES,
     hiddenIssues: [],
     showWaterfall: true,
     revealSeq: 0,
@@ -184,8 +198,10 @@ export function initialState(): State {
 export type Persisted = Pick<State,
   'filters' | 'view' | 'detailTab' | 'selectedId' | 'splitPct' | 'drafts' | 'editingRuleId' | 'composer' | 'dismissedWarnings' | 'showWaterfall' | 'hiddenIssues'>;
 export function toPersisted(s: State): Persisted {
+  // An opened file is not kept: what is remembered is the live list's own view (CONTRACTS §26.7).
+  const { filters, detailTab, selectedId } = liveView(s);
   return {
-    filters: s.filters, view: s.view, detailTab: s.detailTab, selectedId: s.selectedId, splitPct: s.splitPct,
+    filters, view: s.view, detailTab, selectedId, splitPct: s.splitPct,
     drafts: s.drafts, editingRuleId: s.editingRuleId, composer: s.composer, dismissedWarnings: s.dismissedWarnings,
     showWaterfall: s.showWaterfall, hiddenIssues: s.hiddenIssues,
   };
@@ -205,19 +221,22 @@ export type Action =
   | { type: 'setDraft'; id: string; draft: Draft }
   | { type: 'patchDraft'; id: string; patch: Partial<RequestDraft> | Partial<ResponseDraft> }
   | { type: 'discardDraft'; id: string }
-  | { type: 'resolving'; id: string }
+  /** `ws`: the held WebSocket message that was on screen, and what was decided about it. */
+  | { type: 'resolving'; id: string; ws?: Pick<WsDecision, 'key' | 'act'> }
   | { type: 'setRules'; rules: Rule[]; notice?: string; undoable?: boolean }
   | { type: 'editRule'; id?: string }
   | { type: 'awaitRule'; kind: RuleAction['kind']; label?: string }
   /** CONTRACTS §23.2: `mockFromTraffic` posted — show the new collection when it arrives. */
   | { type: 'awaitFakeBackend' }
-  | { type: 'notice'; text?: string; short?: boolean }
+  | { type: 'notice'; text?: string; title?: string; short?: boolean }
   | { type: 'dismissErrors' }
   | { type: 'setSplit'; pct: number }
   | { type: 'openComposer'; id?: string }
   | { type: 'patchComposer'; patch: Partial<RequestDraft> }
   | { type: 'closeComposer'; discard?: boolean }
   | { type: 'composerSending' }
+  /** §26.10: the original body didn't come in time (`late`), or ask for it once more. */
+  | { type: 'composerBody'; late: boolean }
   | { type: 'dismissWarning'; id: string }
   | { type: 'pickRecording'; id: string }
   | { type: 'clearRecordingPicks' }
@@ -227,6 +246,16 @@ export type Action =
   | { type: 'hideIssue'; id: string; hidden: boolean }
   /** CONTRACTS §25.5: "Select for compare"; without an id the selection is dropped. */
   | { type: 'selectForCompare'; id?: string }
+  /** CONTRACTS §26.7: show an opened file in the list; without an id, live traffic. */
+  | { type: 'showFile'; id?: string }
+  /** CONTRACTS §26.4 / §26.9: the app errors or the resilience check under the filter row; none = close it. */
+  | { type: 'openPanel'; panel?: InsightState['panel'] }
+  /** CONTRACTS §26.4 "Hide" / "Show again" (`key`: errorKey). */
+  | { type: 'hideError'; key: string; hidden: boolean }
+  /** CONTRACTS §26.6: "Send a message" opened, closed or typed in. */
+  | { type: 'patchWsDraft'; patch: Partial<WsDraft> }
+  /** Select this live request, whatever the list shows now; a note when it is no longer kept. */
+  | { type: 'showExchange'; id: string }
   /** CONTRACTS §16.4: the panel posted `decodeGrpc` for this version of the exchange. */
   | { type: 'grpcRequested'; id: string; key: string; base: number; at: number }
   /** Open the rule editor on a new, unsaved rule prefilled from an exchange (CONTRACTS §18). */

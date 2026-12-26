@@ -191,6 +191,11 @@ export function validEntry(v: unknown, where: string): RecordedExchange {
     if (v.initiator !== 'editor' && v.initiator !== 'agent') fail(`${where}.initiator`, 'must be "editor" or "agent"');
     e.initiator = v.initiator;
   }
+  // CONTRACTS §26.5: the screen that was open
+  if (v.screen !== undefined) {
+    if (typeof v.screen !== 'string' || v.screen.length > 200 || /[\u0000-\u001f\u007f]/.test(v.screen)) fail(`${where}.screen`, 'must be a string of at most 200 characters');
+    if (v.screen) e.screen = v.screen;
+  }
   // CONTRACTS §19.4: informational notes (≤ 20 × 300 characters)
   if (v.notes !== undefined) {
     if (!Array.isArray(v.notes) || v.notes.length > MAX_NOTES || v.notes.some((n) => typeof n !== 'string' || n.length > MAX_NOTE_CHARS)) {

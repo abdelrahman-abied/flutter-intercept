@@ -1,4 +1,7 @@
 /** Applying host messages (CONTRACTS §4) to the state. Split out of ../state.ts (QUALITY-1 Q6). */
+import { applyBodiesMsg, dropBodies, forgetBodies, updateBodies } from './bodies';
+import { composerWithBody } from './composer';
+import { applyInsightMsg } from './insight';
 import { COLLECTION_LIMITS, collectionExampleCacheKey, fakeBackendResultText, type CollectionExampleView } from '../collections';
 import { mergeStoreItems, storeItemsKey, type StoreItemsView } from '../store';
 import { EXPORT_LABEL } from '../exporting';
@@ -67,6 +70,7 @@ export function applyHostMsg(state: State, msg: HostMsg): State {
         grpcDecoded: pick(state.grpcDecoded, byId),
         ...pruneCollections(state.collectionEndpoints, state.collectionExamples, state.collectionRequested, msg.status.collections),
         storeItems: pruneStoreItems(state.storeItems, msg.status.collections),
+        bodies: forgetBodies(state.bodies),
         collectionRequested: new Set(),
         snapshotSeq: state.snapshotSeq + 1,
       };
@@ -107,7 +111,7 @@ export function applyHostMsg(state: State, msg: HostMsg): State {
         // No cap here: the proxy's ring buffer decides, and tells us via 'removed'.
         exchanges = [...state.exchanges, ex];
       }
-      next = { ...next, exchanges };
+      next = { ...next, exchanges, bodies: updateBodies(state.bodies, idx >= 0 ? state.exchanges[idx] : undefined, ex) };
       if (idx >= 0 && isPaused(state.exchanges[idx]) && ex.state === 'error') {
         next.gaveUp = { ...state.gaveUp, [ex.id]: true };
       }
@@ -204,6 +208,7 @@ export function applyHostMsg(state: State, msg: HostMsg): State {
         gaveUp: drop(state.gaveUp),
         contracts: drop(state.contracts),
         grpcDecoded: drop(state.grpcDecoded),
+        bodies: dropBodies(state.bodies, (id) => gone.has(id)),
         selectedId: state.selectedId && gone.has(state.selectedId) ? undefined : state.selectedId,
       });
     }
@@ -224,7 +229,7 @@ export function applyHostMsg(state: State, msg: HostMsg): State {
       };
 
     case 'cleared':
-      return dropGone({ ...state, exchanges: [], drafts: {}, resolving: {}, gaveUp: {}, contracts: {}, authFlows: [], trafficIssues: [], grpcDecoded: {}, selectedId: undefined });
+      return dropGone({ ...state, exchanges: [], drafts: {}, resolving: {}, gaveUp: {}, contracts: {}, authFlows: [], trafficIssues: [], grpcDecoded: {}, bodies: forgetBodies(state.bodies), selectedId: undefined });
 
     case 'recordings': {
       const recordings = sortRecordings(msg.recordings);
@@ -247,6 +252,23 @@ export function applyHostMsg(state: State, msg: HostMsg): State {
         filters: same ? state.filters : { ...state.filters, issue: { ...shown, ids: now.ids } },
       };
     }
+
+    // CONTRACTS §26.13
+    case 'trafficFileClosed':
+      return applyInsightMsg({ ...state, bodies: dropBodies(state.bodies, (id) => id.startsWith(`open-${msg.id}-`)) }, msg);
+    case 'appErrors':
+    case 'openedTraffic':
+    case 'faultEndpoints':
+    case 'faultRun':
+      return applyInsightMsg(state, msg);
+
+    case 'bodies': {
+      const next = applyBodiesMsg(state, msg);
+      const composer = composerWithBody(state.composer, msg.id, next);
+      return composer === state.composer ? next : { ...next, composer };
+    }
+    case 'bodyMatches':
+      return applyBodiesMsg(state, msg);
 
     case 'bodySaved':
       return { ...state, notice: notice(`Saved ${msg.name}.`) };
@@ -396,7 +418,7 @@ function pruneCollections(
 function revealExchange(state: State, id: string): State {
   const ex = findExchange(state, id);
   if (!ex) return { ...state, notice: notice('That request is no longer listed (cleared, or dropped from the history).') };
-  const visible = filterExchanges(state.exchanges, state.filters, state.contracts).some((e) => e.id === id);
+  const visible = filterExchanges(state.exchanges, state.filters, state.contracts, state.bodies.found).some((e) => e.id === id);
   const next: State = {
     ...state,
     view: 'traffic',

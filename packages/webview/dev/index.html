@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <!-- Same policy shape the extension must use (docs/spikes/webview.md), with a fixed dev nonce. -->
   <meta http-equiv="Content-Security-Policy"
-        content="default-src 'none'; style-src 'self'; script-src 'nonce-flutterInterceptDev'; img-src 'self' data:;">
+        content="default-src 'none'; style-src 'self'; script-src 'nonce-flutterInterceptDev'; img-src 'self' data:; worker-src blob:;">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Flutter Intercept · dev harness</title>
   <link rel="stylesheet" href="../dist/webview.css">

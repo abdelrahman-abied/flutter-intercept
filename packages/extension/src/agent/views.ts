@@ -14,12 +14,13 @@ import type { GrpcSchema, ProtoFieldType, ProtoMessage } from '../grpc/types';
 import { analyzeTraffic, type TrafficIssue } from '../analysis/issues';
 import { COLLECTION_RULE_PREFIX } from '../mocks/types';
 import { redactJsonValue } from './samples';
-import { ToolInput } from './schema';
+import type { ToolInput } from './schema';
 import { AgentToolError } from './types';
-import { GRPC_MESSAGES_PER_DIR, MAX_GRPC_MESSAGES_JSON, MAX_ISSUE_IDS, MAX_ISSUES, OUTSIDE_PROJECT, bodyBytes, streamingLabel, protoTypeLabel, restoreRedactedJson } from './shared';
+import { GRPC_MESSAGES_PER_DIR, MAX_GRPC_MESSAGES_JSON, MAX_ISSUE_IDS, MAX_ISSUES, OUTSIDE_PROJECT, agentState, bodyBytes, isAgentPaused, streamingLabel, protoTypeLabel, restoreRedactedJson } from './shared';
 import type { AgentApiDeps, Frame, ResolvedFrame } from './shared';
 import { LEARNED_SHOWN_MAX } from '@flutter-intercept/proxy/learned-meta';
 import { AgentContext } from './context';
+import { AgentAppErrors } from './appErrors';
 
 /** CONTRACTS §20.2: how many learned passthrough hosts get_status lists (the proxy keeps up to LEARNED_MAX). */
 export const AGENT_MAX_LEARNED = LEARNED_SHOWN_MAX;
@@ -34,6 +35,9 @@ type ActionView = Exclude<RuleAction, { kind: 'grpcMock' } | { kind: 'sequence' 
 export type RuleView = Omit<Rule, 'action'> & { action: ActionView };
 
 export class AgentViews extends AgentContext {
+  /** CONTRACTS §26.12 */
+  readonly appErrors = new AgentAppErrors(this);
+
   bodyView(b: Body | undefined, headers: Exchange['requestHeaders'] | undefined, maxChars: number): Record<string, unknown> | undefined {
     if (!b) return undefined;
     // CONTRACTS §14.6: a binary multipart/form-data body is shown parsed (fields redacted, files summarised).
@@ -120,10 +124,12 @@ export class AgentViews extends AgentContext {
       method: e.method,
       url: this.url(e.url),
       ...(e.status !== undefined ? { status: e.status } : {}),
-      state: e.state,
+      state: agentState(e),
       ...(e.durationMs !== undefined ? { durationMs: e.durationMs } : {}),
       startedAt: e.startedAt,
       ...(e.responseBody ? { responseBytes: bodyBytes(e.responseBody) } : {}),
+      // CONTRACTS §26.12
+      ...(e.screen ? { screen: this.screen(e.screen) } : {}),
       ...(e.matchedRuleId ? { matchedRuleId: e.matchedRuleId } : {}),
       ...this.collectionAnswer(e),
       ...(e.initiator ? { initiator: e.initiator } : {}),
@@ -168,8 +174,8 @@ export class AgentViews extends AgentContext {
       ...(resH ? { responseHeaders: resH } : {}),
       ...(includeBodies && e.requestBody ? { requestBody: this.bodyView(e.requestBody, e.requestHeaders, maxBodyChars) } : {}),
       ...(includeBodies && e.responseBody ? { responseBody: this.bodyView(e.responseBody, e.responseHeaders, maxBodyChars) } : {}),
-      ...(e.pausedAt ? { pausedAt: e.pausedAt } : {}),
-      ...(e.pauseDeadline ? { pauseDeadline: e.pauseDeadline } : {}),
+      ...(e.pausedAt && isAgentPaused(e) ? { pausedAt: e.pausedAt } : {}),
+      ...(e.pauseDeadline && isAgentPaused(e) ? { pauseDeadline: e.pauseDeadline } : {}),
       ...(e.error ? { error: this.text(e.error) } : {}),
       ...(e.resentFrom ? { resentFrom: e.resentFrom } : {}),
       ...(e.source?.frames?.length ? { hasSource: true } : {}),
@@ -648,6 +654,10 @@ export class AgentViews extends AgentContext {
       ...(f.event !== undefined ? { event: f.event } : {}),
       ...(f.id !== undefined ? { id: this.redact ? redactSecretValues(f.id, true) : f.id } : {}),
       ...(f.closeCode !== undefined ? { closeCode: f.closeCode } : {}),
+      // CONTRACTS §26.6: the user had a hand in it
+      ...(f.injected ? { injected: true } : {}),
+      ...(f.edited ? { edited: true } : {}),
+      ...(f.dropped ? { dropped: true } : {}),
     };
   }
 

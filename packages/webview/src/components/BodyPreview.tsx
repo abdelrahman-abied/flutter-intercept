@@ -1,6 +1,7 @@
 // CONTRACTS §25.2: bodies as pictures, files and multipart parts, with "Open" / "Save…" (§25.3). The host is only told
 // which body or part is meant (`saveBody` / `openBody`): it reads the bytes, chooses the name and asks where to save.
-import { useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
+import type { ComponentChildren } from 'preact';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type { MultipartPart } from '@flutter-intercept/proxy/multipart';
 import { parseMultipart } from '@flutter-intercept/proxy/multipart';
 import { useApp } from '../context';
@@ -9,11 +10,72 @@ import {
   bodyBytes, bodyName, canOpen, imageSrc, multipartProblem, partView, PARTS_SHOWN, svgBudget, svgSrc, TYPE_NAME,
   type BodyPreviewKind, type SniffedType, type SvgBudget,
 } from '../preview';
+import { shownExchanges } from '../state';
+import { type BodyText, bodySearching, createBodySearch, readBody } from '../state/bodies';
+import { sendWaiting } from '../state/composer';
+import { PdfPages } from '../pdfPages';
 import { bodyByteLength, formatBytes, type Headers } from '../util';
 import { Icon } from './Icon';
 
 /** Which body of which exchange: what `saveBody` / `openBody` need, and the time its tokens are compared with. */
 export interface BodyFile { id: string; side: 'request' | 'response'; url: string; at: number }
+
+// ---------------------------------------------------------------- bodies on demand (CONTRACTS §26.10)
+
+/**
+ * A body that is on screen. One the host left out is asked for once per version of it, before the browser paints: most
+ * answers are here a few ms later.
+ */
+export function useBody(file: Pick<BodyFile, 'id' | 'side'> | undefined, body: Body | undefined): BodyText {
+  const { state } = useApp();
+  // Without a file nobody can be asked: that must not look like an empty body either.
+  const read: BodyText = file ? readBody(file.id, file.side, body, state) : body?.omitted ? { kind: 'gone', body } : { kind: 'whole', body };
+  useAskBody(read.kind === 'omitted' ? file?.id : undefined, body?.bytes);
+  return read;
+}
+
+/** Posts `getBodies` for `id` while there is one, again when the body changed or earlier answers stopped counting. */
+export function useAskBody(id: string | undefined, version?: number): void {
+  const { state, post } = useApp();
+  useLayoutEffect(() => { if (id !== undefined) post({ type: 'getBodies', id }); }, [id, version, state.bodies.asks]);
+}
+
+/** Where a body will be: its size, or `children` with that and what else is known without it. */
+export function BodyWait({ body, children }: { body: Body | undefined; children?: ComponentChildren }) {
+  const size = bodyByteLength(body);
+  return (
+    <div class="body-view body-wait" aria-busy="true">
+      {children && <div class="body-meta">{children}</div>}
+      <div class="muted pad">Loading{children ? '' : size ? ` ${formatBytes(size)}` : ' the body'}…</div>
+    </div>
+  );
+}
+
+export const BODY_GONE = 'This body is no longer available: the request was cleared or dropped from the history.';
+
+/**
+ * Mounted once, for as long as the panel is there; draws nothing. Asks the host to search bodies for a `body:` filter, and
+ * sends a "Resend" that waited for its body.
+ */
+export function BodyRequests() {
+  const { state, dispatch, post } = useApp();
+  const search = useMemo(() => createBodySearch(post), [post]);
+  useEffect(() => search.update(state), [search, shownExchanges(state), state.filters.text, state.bodies]);
+  useEffect(() => () => search.stop(), [search]);
+  useEffect(() => {
+    const problem = sendWaiting(state, post);
+    if (problem) dispatch({ type: 'notice', ...problem });
+  }, [state.bodies.answers]);
+  return null;
+}
+
+/** Above the list, and instead of "No exchanges match": the host still searches bodies for a `body:` filter. */
+export function BodySearchNote() {
+  const { state } = useApp();
+  return bodySearching(state) ? <div class="muted pad body-searching" role="status">Searching bodies…</div> : null;
+}
+
+// ---------------------------------------------------------------- files
 
 /**
  * "Open" (only for types the host opens, never for a cut body) and "Save…". `what` ends their accessible names:
@@ -70,17 +132,30 @@ export function ImagePreview({ src, alt, vector }: { src: string; alt: string; v
   );
 }
 
-function PdfCard({ body, file, name }: { body: Body; file?: BodyFile; name: string }) {
+/** `id`: another exchange's PDF starts closed. */
+function PdfCard({ body, file, name, id }: { body: Body; file?: BodyFile; name: string; id: string }) {
   const size = bodyByteLength(body)!;
+  // The pages belong to these bytes: another body closes them (and ends their worker).
+  const [shown, setShown] = useState<{ id: string; text: string; run: number }>();
+  const open = shown?.id === id && shown.text === body.text;
   return (
-    <div class="file-card">
-      <Icon name="file" />
-      <div class="file-main">
-        <strong class="file-name">{name}</strong>
-        <span class="muted" title={`${size.toLocaleString('en-US')} bytes`}>{TYPE_NAME.pdf} · {formatBytes(size)}</span>
+    <>
+      <div class="file-card pdf">
+        <Icon name="file" />
+        <div class="file-main">
+          <strong class="file-name">{name}</strong>
+          <span class="muted" title={`${size.toLocaleString('en-US')} bytes`}>{TYPE_NAME.pdf} · {formatBytes(size)}</span>
+        </div>
+        <span class="pdf-actions">
+          <button type="button" class="btn btn-secondary" aria-expanded={open} aria-label={`${open ? 'Hide' : 'Show'} pages of ${name}`}
+            onClick={() => setShown(open ? undefined : { id, text: body.text, run: Date.now() })}>
+            {open ? 'Hide pages' : 'Show pages'}
+          </button>
+          {file && <FileActions file={file} type="pdf" what={name} />}
+        </span>
       </div>
-      {file && <FileActions file={file} type="pdf" what={name} />}
-    </div>
+      {open && <PdfPages key={shown.run} bytes={() => bodyBytes(body)} name={name} />}
+    </>
   );
 }
 
@@ -96,7 +171,7 @@ export function BodyPreview({ kind, body, contentType, headers, file, id }: {
   switch (kind.kind) {
     case 'svg': return <ImagePreview src={src} alt="Image preview" vector />;
     case 'image': return <ImagePreview src={src} alt="Image preview" />;
-    case 'pdf': return <PdfCard body={body} file={file} name={bodyName(file?.url, headers, 'document.pdf')} />;
+    case 'pdf': return <PdfCard body={body} file={file} name={bodyName(file?.url, headers, 'document.pdf')} id={`${id} ${file?.side}`} />;
     case 'multipart': return <MultipartView key={id} body={body} contentType={contentType} file={file} />;
   }
 }

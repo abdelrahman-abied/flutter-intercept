@@ -5,6 +5,7 @@ import dev.flutterintercept.sidecar.RpcException
 import dev.flutterintercept.ui.Collections
 import dev.flutterintercept.ui.PickManyDialog
 import dev.flutterintercept.ui.PickManyItem
+import dev.flutterintercept.ui.TrafficFiles
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -38,6 +39,18 @@ class CollectionRequestsTest {
         assertNotNull(d.extensionFilter)
         assertTrue(d.description.contains(".json"))
         assertTrue(d.description.contains(".yaml"))
+    }
+
+    /** CONTRACTS §26.7: "Open HAR File…". */
+    @Test
+    fun trafficFileChooserOffersHarFiles() {
+        val d = TrafficFiles.chooserDescriptor()
+        assertTrue(d.isChooseFiles)
+        assertFalse(d.isChooseFolders)
+        assertFalse(d.isChooseMultiple)
+        assertEquals("Open HAR File", d.title)
+        assertNotNull(d.extensionFilter)
+        assertTrue(d.description.contains(".har"))
     }
 
     @Test

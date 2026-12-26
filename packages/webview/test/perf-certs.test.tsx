@@ -46,6 +46,8 @@ function withLists(learned: number, certs: number): Status {
   };
 }
 
+/** Processor time of this process in ms: unlike the clock, it doesn't run while other programs have the processor. */
+const cpuMs = () => { const u = process.cpuUsage(); return (u.user + u.system) / 1000; };
 const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
 
 describe('client certificates and learned hosts at scale (PERF-2)', () => {
@@ -73,22 +75,27 @@ describe('client certificates and learned hosts at scale (PERF-2)', () => {
     const open = async (learned: number, certs: number) => {
       await act(() => { render(<App host={host} />, root); });
       await emit({ type: 'snapshot', exchanges: [], rules: [], status: withLists(learned, certs) });
-      const s = performance.now();
+      const s = cpuMs();
       await act(() => { root.querySelector<HTMLElement>('.statusline .certs-toggle')!.click(); });
-      const ms = performance.now() - s;
+      const ms = cpuMs() - s;
       const rows = root.querySelectorAll('.certs-panel li').length;
       // A status re-broadcast with the same lists (the host sends one on every learnedPassthrough event); the list's
       // once-a-second clock (pinned entries count down) costs the same re-render.
-      const s2 = performance.now();
+      const s2 = cpuMs();
       await emit({ type: 'status', status: withLists(learned, certs) });
-      const statusMs = performance.now() - s2;
+      const statusMs = cpuMs() - s2;
       render(null, root);
       return { ms, rows, statusMs };
     };
     await open(20, 5);
-    const a = [await open(20, 5), await open(20, 5), await open(20, 5)].sort((x, y) => x.ms - y.ms)[1];
-    const b = [await open(200, 50), await open(200, 50), await open(200, 50)].sort((x, y) => x.ms - y.ms)[1];
-    const c = [await open(1000, 50), await open(1000, 50), await open(1000, 50)].sort((x, y) => x.ms - y.ms)[1];
+    // The sizes take turns and the cheapest run of each counts: whatever disturbs one only ever adds to it.
+    const runs: Awaited<ReturnType<typeof open>>[][] = [[], [], []];
+    for (let i = 0; i < 7; i++) {
+      runs[0].push(await open(20, 5));
+      runs[1].push(await open(200, 50));
+      if (i < 3) runs[2].push(await open(1000, 50));
+    }
+    const [a, b, c] = runs.map((l) => ({ rows: l[0].rows, ms: Math.min(...l.map((x) => x.ms)), statusMs: Math.min(...l.map((x) => x.statusMs)) }));
     console.log(`[certs perf] open list: 20+5 ${a.ms.toFixed(1)} ms (${a.rows} rows), 200+50 ${b.ms.toFixed(1)} ms (${b.rows} rows), 1000+50 ${c.ms.toFixed(1)} ms (${c.rows} rows); status re-render ${a.statusMs.toFixed(1)} / ${b.statusMs.toFixed(1)} / ${c.statusMs.toFixed(1)} ms`);
     expect(b.rows).toBe(250);
     expect(c.rows).toBe(1050);

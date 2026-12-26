@@ -256,6 +256,32 @@ class RunIntegrationTest : BasePlatformTestCase() {
         assertEquals(calls[0].split(" ")[2], calls[1].split(" ")[1]) // same session id
     }
 
+    /** CONTRACTS §26.2: what the app prints, stdout and stderr, from before the session is known to the last line. */
+    fun testSessionWatcherSendsTheOutputBetweenStartAndEnd() {
+        val calls = CopyOnWriteArrayList<String>()
+        project.replaceService(InterceptSidecar::class.java, recordingSidecar(calls), testRootDisposable)
+        val handler = NopProcessHandler()
+        SessionWatcher(project, PreparedLaunch("L1", "macos", "main.dart"), handler).attach()
+        handler.startNotify()
+        handler.notifyTextAvailable("flutter run --machine --dart-define=SECRET\n", ProcessOutputTypes.SYSTEM)
+        handler.notifyTextAvailable("[{\"event\":\"app.debugPort\",\"params\":{\"wsUri\":\"ws://127.0.0.1:9/t=/ws\"}}]\n", ProcessOutputTypes.STDOUT)
+        handler.notifyTextAvailable("flutter: failed in ma", ProcessOutputTypes.STDOUT)
+        handler.notifyTextAvailable("tool says\n", ProcessOutputTypes.STDERR)
+        handler.notifyTextAvailable("in()\n", ProcessOutputTypes.STDOUT)
+        handler.notifyTextAvailable("[{\"event\":\"app.started\",\"params\":{}}]\n", ProcessOutputTypes.STDOUT)
+        waitFor { calls.size >= 2 }
+        handler.notifyTextAvailable("flutter: later\n", ProcessOutputTypes.STDOUT)
+        waitFor { calls.size >= 3 }
+        handler.notifyTextAvailable("the last words", ProcessOutputTypes.STDOUT)
+        handler.destroyProcess()
+        waitFor { calls.size >= 5 }
+        val id = calls[0].split(" ")[2]
+        assertEquals(
+            listOf("output $id tool says\nflutter: failed in main()\n", "output $id flutter: later\n", "output $id the last words\n", "ended $id"),
+            calls.drop(1),
+        )
+    }
+
     /** Real device: the Flutter plugin's own command line for the patched copy, run with flutter, root library checked. */
     fun testPatchedLaunchRunsTheEntryOnADevice() {
         val deviceId = System.getenv("FI_RUN_DEVICE") ?: return println("SKIP: set FI_RUN_DEVICE and FI_RUN_APP")
@@ -306,8 +332,8 @@ class RunIntegrationTest : BasePlatformTestCase() {
             handler.destroyProcess()
             handler.waitFor(60_000)
         }
-        waitFor { calls.size >= 2 }
-        assertTrue(calls[1].startsWith("ended "))
+        waitFor { calls.last().startsWith("ended ") }
+        assertTrue(calls.last().startsWith("ended "))
     }
 
     // ── helpers ──────────────────────────────────────────────────────────────────────────────────────────────────
@@ -334,6 +360,10 @@ class RunIntegrationTest : BasePlatformTestCase() {
         override fun prepareLaunch(request: LaunchRequest): LaunchPlan = LaunchPlan.Skip("test")
         override fun sessionStarted(launchId: String, sessionId: String, deviceId: String?, vmServiceUri: String?, webLaunchUrl: String?) {
             calls.add("started $launchId $sessionId $deviceId $vmServiceUri $webLaunchUrl")
+        }
+        override fun sessionOutput(sessionId: String, text: String): CompletableFuture<*> {
+            calls.add("output $sessionId $text")
+            return CompletableFuture.completedFuture(null)
         }
         override fun sessionEnded(sessionId: String) { calls.add("ended $sessionId") }
     }

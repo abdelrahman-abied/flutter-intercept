@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Exchange } from '../src/protocol';
-import { contentClassOf, lowerBodyText, matchesFilter, parseFilter, tokenize } from '../src/filter';
-import { EMPTY_FILTERS, filterExchanges, type Filters } from '../src/state';
+import { BODY_TEXT_MAX, contentClassOf, FILTER_HINT, lowerBodyText, matchesFilter, parseFilter, tokenize } from '../src/filter';
+import { EMPTY_FILTERS, filterExchanges, hasActiveFilters, type Filters } from '../src/state';
 import { ex, pausedRequest } from './fixtures';
 
 const list: Exchange[] = [
@@ -141,6 +141,45 @@ describe('content class and body cache', () => {
     expect(a).toBe('mixed');
     expect(lowerBodyText(body)).toBe(a);
     expect(lowerBodyText({ text: 'AAAA', encoding: 'base64' })).toBe('');
+  });
+});
+
+describe('screen: and "Since last restart" (CONTRACTS §26.5)', () => {
+  it('screen: contains, any case; a request without a screen never matches', () => {
+    const l = [ex({ id: 'a', screen: '/cart/Checkout' }), ex({ id: 'b', screen: 'HomePage' }), ex({ id: 'c' })];
+    const ids = (text: string) => filterExchanges(l, { ...EMPTY_FILTERS, text }).map((e) => e.id);
+    expect([ids('screen:/CART'), ids('screen:"page"'), ids('-screen:/cart'), ids('screen:x'), ids('screen:')]).toEqual([['a'], ['b'], ['b', 'c'], [], ['a', 'b', 'c']]);
+    expect(ids('screen:cart m:POST')).toEqual([]);
+    expect(FILTER_HINT).toContain('screen:');
+  });
+
+  it('leaves out what is from before the last restart; a request that names no run goes by its place in the list', () => {
+    const at = (id: string, s: number, run?: string) => ex({ id, startedAt: 1_700_000_000_000 + s * 1000, ...(run ? { run } : {}) });
+    const l = [at('native', 0), at('a1', 1, 'a'), at('iso', 2), at('a2', 3, 'a'), at('b1', 4, 'b'), at('late', 5), at('b2', 6, 'b')];
+    const ids = (list: Exchange[], over: Partial<Filters> = {}) => filterExchanges(list, { ...EMPTY_FILTERS, sinceRestart: true, ...over }).map((e) => e.id);
+    expect(ids(l)).toEqual(['b1', 'late', 'b2']);
+    expect(ids(l, { text: '-items/x', method: 'GET' })).toEqual(['b1', 'late', 'b2']);
+    // Two devices, nobody restarted (REVIEW-18 part 2, #4): the first one is heard again, so nothing is hidden.
+    expect(ids([...l, at('a3', 7, 'a')])).toEqual(['native', 'a1', 'iso', 'a2', 'b1', 'late', 'b2', 'a3']);
+    // One of the two restarts: only its own old requests go; what names no run may be the other's.
+    expect(ids([...l, at('a3', 7, 'a'), at('c1', 8, 'c'), at('a4', 9, 'a')])).toEqual(['native', 'a1', 'iso', 'a2', 'late', 'a3', 'c1', 'a4']);
+    // What is still open stays: a paused request waits for an answer.
+    expect(ids(l.map((e) => (e.id === 'native' ? { ...e, state: 'paused-request' as const } : e)))).toEqual(['native', 'b1', 'late', 'b2']);
+    // No request says its run (no trace): nothing to go by, nothing hidden.
+    expect(ids([l[0], l[2]])).toEqual(['native', 'iso']);
+    expect([hasActiveFilters({ ...EMPTY_FILTERS, sinceRestart: true }), hasActiveFilters(EMPTY_FILTERS)]).toEqual([true, false]);
+  });
+});
+
+describe('body: limits (CONTRACTS §26.10)', () => {
+  it('what the host has to look for: lower case, each once; a text that is too long is an error', () => {
+    expect(parseFilter('body:Tok m:GET -body:"Gift Wrap" body:tok body:').bodies).toEqual(['tok', 'gift wrap']);
+    const long = parseFilter(`body:${'x'.repeat(BODY_TEXT_MAX + 1)}`);
+    expect([long.bodies, long.empty, long.errors]).toEqual([[], true, [expect.stringMatching(/^body:x+… — use at most 1,000 characters$/)]]);
+    expect(parseFilter(`body:${'x'.repeat(BODY_TEXT_MAX)}`).bodies).toHaveLength(1);
+    // `İ` is two characters in lower case: the host would refuse what is too long for it, and "Searching bodies…" would stay.
+    expect(parseFilter(`body:${'İ'.repeat(BODY_TEXT_MAX / 2)}`).bodies[0]).toHaveLength(BODY_TEXT_MAX);
+    expect([parseFilter(`body:${'İ'.repeat(BODY_TEXT_MAX / 2 + 1)}`).bodies, parseFilter(`body:${'İ'.repeat(700)}`).errors]).toEqual([[], [expect.stringContaining('use at most 1,000 characters')]]);
   });
 });
 

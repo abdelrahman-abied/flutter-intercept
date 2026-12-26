@@ -7,6 +7,11 @@ export interface Body {
   text: string;
   encoding: BodyEncoding;
   truncated?: boolean;
+  /** CONTRACTS §26.10: left out of what the panel got (`text` is empty); ask for it with `getBodies`. Never set by the proxy. */
+  omitted?: true;
+  /** With `omitted`: decoded size in bytes, and the first characters (≤ 64) of utf8 text. */
+  bytes?: number;
+  head?: string;
 }
 
 export type ExchangeState =
@@ -91,6 +96,41 @@ export interface Exchange {
   learnedPassthrough?: { reason: LearnedPassthroughReason; host: string; port: number };
   /** CONTRACTS §20.7: the proxy concluded this server wants the app's client certificate (learned or not). */
   needsClientCertificate?: { host: string; port: number };
+  // CONTRACTS §26 (v0.18.0)
+  /** Name of the route on screen when the app made the request (≤ 200 chars). App-controlled text. */
+  screen?: string;
+  /** Which start of the app's main isolate made it (the trace id's prefix): new after every launch and hot restart. */
+  run?: string;
+  /** kind `websocket`, while `paused-*`: the message a breakpoint holds. */
+  wsPause?: WsPause;
+}
+
+/** CONTRACTS §26.6: the WebSocket message a breakpoint holds. */
+export interface WsPause {
+  dir: 'send' | 'receive';
+  /** Position among this connection's messages of that direction, 0-based. */
+  index: number;
+  kind: 'text' | 'binary';
+  text?: string;
+  base64?: string;
+  size: number;
+}
+
+/** CONTRACTS §26.6: `resume(id, edit)` for a held WebSocket message; {} = send it as it is. */
+export interface WsEdit {
+  text?: string;
+  base64?: string;
+  /** Never deliver it. */
+  drop?: true;
+  /** The held message this is for (from `wsPause`). When another one is held by then, nothing happens. */
+  at?: { dir: WsPause['dir']; index: number };
+}
+
+/** CONTRACTS §26.6: a message the user sends on an open WebSocket. Exactly one of `text` / `base64`, ≤ 1 MB. */
+export interface WsOutgoing {
+  to: 'app' | 'server';
+  text?: string;
+  base64?: string;
 }
 
 /** CONTRACTS §20.1: why a host is passed through undecrypted without being configured. */
@@ -193,8 +233,9 @@ export interface Frame {
   closeCode?: number;              // close frames
   compressed?: true;               // gRPC message sent compressed (base64/size are the decompressed bytes)
   sizeUnknown?: true;              // CONTRACTS §16.8: decompression stopped at the frame cap; size = compressed (wire) size
-  dropped?: true;                  // CONTRACTS §17.2: a gRPC message dropped at a breakpoint (never delivered)
-  edited?: true;                   // CONTRACTS §17.2 / §17.3: a gRPC message replaced by a breakpoint edit or a mutate rule
+  dropped?: true;                  // CONTRACTS §17.2 / §26.6: a gRPC / WebSocket message held at a breakpoint and never delivered
+  edited?: true;                   // CONTRACTS §17.2 / §17.3 / §26.6: a message replaced by a breakpoint edit or (gRPC) a mutate rule
+  injected?: true;                 // CONTRACTS §26.6: sent by the user from the panel, not by the app or the server
 }
 
 export interface GraphqlInfo {
@@ -234,6 +275,8 @@ export interface Matcher {
   url: string;
   /** CONTRACTS §11: also require this GraphQL operation name (exact, case-sensitive). */
   graphqlOperation?: string;
+  /** CONTRACTS §26.6: breakpoints on `ws://` / `wss://` patterns: only text messages containing this (≤ 200 chars, case-sensitive). */
+  message?: string;
 }
 
 export type RuleAction =

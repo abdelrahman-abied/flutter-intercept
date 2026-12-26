@@ -3,8 +3,8 @@ import { useApp, useShown } from '../context';
 import { FILTER_HINT, parseFilter } from '../filter';
 import type { NetworkProfile } from '../protocol';
 import {
-  checkThrottle, customProfile, findExchange, hasActiveFilters, hiddenBrowserCount, isProfileActive, pausedCount, PROFILE_CHOICES, profileChoice,
-  profileDetails, profileForChoice, profileLabel, throttleFieldsOf, type ProfileChoice, type ThrottleFields,
+  checkThrottle, customProfile, exchangeById, hasActiveFilters, hiddenBrowserCount, isProfileActive, pausedCount, PROFILE_CHOICES, profileChoice,
+  profileDetails, profileForChoice, profileLabel, shownExchanges, shownFile, throttleFieldsOf, type ProfileChoice, type ThrottleFields,
 } from '../state';
 import { STATUS_CLASSES } from '../util';
 import { authAlerts, INSECURE_TITLE } from '../scenarios';
@@ -13,7 +13,11 @@ import { EXPORT_FORMATS, EXPORT_LABEL, EXPORT_TITLE, exportScope } from '../expo
 import { shortRouteLabel } from './actions';
 import { Button, MenuButton, type MenuItem } from './bits';
 import { Icon } from './Icon';
+import { AppErrorsControl } from './AppErrors';
 import { FilterChip, IssuesControl } from './Issues';
+import { OpenFileControl } from './OpenedFile';
+import { CheckControl } from './Resilience';
+import { appRuns, beforeRestart } from '../runs';
 
 const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'];
 
@@ -22,12 +26,20 @@ export function Toolbar() {
   const { filters, status, view } = state;
   const paused = pausedCount(state.exchanges);
   const filterErrors = parseFilter(filters.text).errors;
-  const browserHidden = hiddenBrowserCount(state.exchanges, filters);
+  // CONTRACTS §26.7: while a file is shown, what is about live traffic only isn't in the filter row.
+  const file = shownFile(state);
+  const all = shownExchanges(state);
+  const browserHidden = hiddenBrowserCount(all, filters);
+  // CONTRACTS §26.5: how many requests are from before the last restart; without one there is nothing to leave out.
+  const old = useMemo(() => {
+    const runs = appRuns(state.exchanges);
+    return runs.over.size ? state.exchanges.filter((e, i) => beforeRestart(runs, e, i)).length : 0;
+  }, [state.exchanges]);
   const alerts = authAlerts(state.authFlows);
   const collections = status.collections ?? [];
-  const picked = state.compareId ? findExchange(state, state.compareId) : undefined;
+  const picked = exchangeById(state, state.compareId);
   const colIssues = collections.reduce((n, c) => n + (c.problems?.length ?? 0) + (c.unresolved?.length ?? 0), 0);
-  const anyBrowser = filters.showBrowser || browserHidden > 0 || state.exchanges.some((e) => e.browserInternal);
+  const anyBrowser = filters.showBrowser || browserHidden > 0 || all.some((e) => e.browserInternal);
 
   return (
     // CONTRACTS §25.1: one row for the views and the session, a second one (Traffic only) for the filters.
@@ -94,8 +106,10 @@ export function Toolbar() {
             Intercept {status.interceptEnabled ? 'on' : 'off'}
           </button>
           <NetworkPicker profile={status.networkProfile} onSet={(profile) => post({ type: 'setNetworkProfile', profile })} />
+          <OpenFileControl />
           <ExportMenu />
-          <Button kind="icon" title="Clear traffic" onClick={() => post({ type: 'clear' })} disabled={!state.exchanges.length}>
+          <Button kind="icon" title={file ? 'Clear traffic: go back to live first' : 'Clear traffic'} onClick={() => post({ type: 'clear' })}
+            disabled={!state.exchanges.length || !!file}>
             <Icon name="clear" />
           </Button>
           {!inIde() && (
@@ -143,10 +157,19 @@ export function Toolbar() {
                 {c === 'error' ? 'err' : c}
               </button>
             ))}
-            <button type="button" class="toggle" aria-pressed={filters.pausedOnly} title="Show paused exchanges only"
-              onClick={() => dispatch({ type: 'setFilters', patch: { pausedOnly: !filters.pausedOnly } })}>
-              paused only
-            </button>
+            {!file && (
+              <button type="button" class="toggle" aria-pressed={filters.pausedOnly} title="Show paused exchanges only"
+                onClick={() => dispatch({ type: 'setFilters', patch: { pausedOnly: !filters.pausedOnly } })}>
+                paused only
+              </button>
+            )}
+            {!file && (old > 0 || filters.sinceRestart) && (
+              <button type="button" class="toggle restart-toggle" aria-pressed={!!filters.sinceRestart}
+                title={`Show only what came since the app was last restarted${old ? `: ${old} earlier request${old === 1 ? ' is' : 's are'} left out` : ''}. An app that goes on beside it stays in the list.`}
+                onClick={() => dispatch({ type: 'setFilters', patch: { sinceRestart: !filters.sinceRestart } })}>
+                <span>Since <span class="tb-word">last </span>restart</span>
+              </button>
+            )}
             {anyBrowser && (
               <button type="button" class="toggle browser-toggle" aria-pressed={filters.showBrowser}
                 title={'Flutter Web: the browser\'s own requests (updates, sync, safe browsing…) are not the app\'s and are hidden by default. ' +
@@ -156,7 +179,7 @@ export function Toolbar() {
               </button>
             )}
           </div>
-          <IssuesControl />
+          {!file && <><AppErrorsControl /><IssuesControl /><CheckControl /></>}
           {filters.issue && (
             <FilterChip text={filters.issue.label} title={`Only the requests of this issue are listed: ${filters.issue.label}`}
               action="show all requests again" onClear={() => dispatch({ type: 'setFilters', patch: { issue: undefined } })} />
@@ -202,6 +225,8 @@ export function ExportMenu() {
   const shown = useShown();
   const scope = useMemo(() => exportScope(shown, hasActiveFilters(state.filters)), [shown, state.filters]);
   const none = scope.count === 0;
+  // CONTRACTS §26.7: an opened file's traffic is never exported.
+  const file = !!shownFile(state);
   const what = scope.filtered
     ? `the ${scope.count} HTTP exchange${scope.count === 1 ? '' : 's'} the filter shows`
     : `all ${scope.count} HTTP exchange${scope.count === 1 ? '' : 's'}`;
@@ -219,8 +244,8 @@ export function ExportMenu() {
     };
   });
   return (
-    <MenuButton label="Export" class="export-menu" items={items}
-      title={none ? 'Export traffic as OpenAPI, Postman or HAR — no HTTP exchanges yet' : `Export ${what} as OpenAPI, Postman or HAR`}>
+    <MenuButton label="Export" class="export-menu" items={items} disabled={file}
+      title={file ? 'Export is for live traffic: go back to live first' : none ? 'Export traffic as OpenAPI, Postman or HAR — no HTTP exchanges yet' : `Export ${what} as OpenAPI, Postman or HAR`}>
       <Icon name="export" /> <span class="tb-word">Export{scope.filtered ? ' ' : '…'}</span>{scope.filtered && <span>({scope.count})…</span>} <Icon name="chevronDown" />
     </MenuButton>
   );

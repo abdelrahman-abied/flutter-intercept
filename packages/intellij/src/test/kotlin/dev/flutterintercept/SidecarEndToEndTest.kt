@@ -4,6 +4,7 @@ import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import dev.flutterintercept.core.InterceptSidecarImpl
 import dev.flutterintercept.api.LaunchPlan
+import dev.flutterintercept.run.SessionOutput
 import dev.flutterintercept.settings.InterceptSettingsState
 import dev.flutterintercept.sidecar.InitResult
 import dev.flutterintercept.sidecar.JsonLineRpc
@@ -179,6 +180,18 @@ class SidecarEndToEndTest {
         val s2 = ws.find(page2)?.groupValues?.get(1)
         assertTrue("$s1 / $s2", s1 != null && s2 != null && s1 != s2)
         assertFalse("the WebSocket secret isn't the page token", s1!!.contains(url.substringAfter("t=")))
+    }
+
+    /** CONTRACTS §26.2, §26.7: an app's output, and "Open HAR File…" with a cancelled chooser. */
+    @Test
+    fun takesAnAppsOutputAndAsksForAHarFile() {
+        init()
+        rpc.call("sessionOutput", mapOf("sessionId" to "s1", "text" to "flutter: hello\n"), 10_000)
+        val tooMuch = try { rpc.call("sessionOutput", mapOf("sessionId" to "s1", "text" to "x".repeat(SessionOutput.MAX_BYTES + 1)), 10_000); null } catch (e: RpcException) { e }
+        assertEquals("invalid", tooMuch?.code)
+        rpc.call("command", mapOf("name" to "openTrafficFile"), 10_000)
+        assertTrue("$requests", "ui.chooseTrafficFile" in requests)
+        assertFalse("nothing was chosen", "ui.reveal" in requests)
     }
 
     @Test

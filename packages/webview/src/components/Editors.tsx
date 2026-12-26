@@ -2,15 +2,17 @@ import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { useApp } from '../context';
 import type { Exchange } from '../protocol';
 import {
-  composeSend, computeEdit, currentDraft, findExchange, grpcComposerErrors, isBodyEditable, MAX_GRPC_SEND_MESSAGES, validateDraft,
+  composeSend, computeEdit, currentDraft, exchangeById, grpcComposerErrors, isBodyEditable, MAX_GRPC_SEND_MESSAGES, validateDraft,
   type DraftValidation, type HeaderRow, type RequestDraft, type ResponseDraft,
 } from '../state';
 import { formatJson } from '../json';
 import { bearerToken } from '../jwt';
 import { previewOf } from '../preview';
+import { withBodies } from '../state/bodies';
+import { BODY_LATE, composerWaits, RESEND_WAIT_MS } from '../state/composer';
 import { base64ByteLength, bodyByteLength, headerValue, type JsonCheck } from '../util';
-import { Button } from './bits';
-import { BodyPreview, FileActions, type BodyFile } from './BodyPreview';
+import { Button, isHeldKey } from './bits';
+import { BODY_GONE, BodyPreview, BodyWait, FileActions, useAskBody, useBody, type BodyFile } from './BodyPreview';
 import { Icon } from './Icon';
 import { DecodeButton, JwtPanel, useJwt } from './Jwt';
 
@@ -159,8 +161,14 @@ function DraftErrors({ validation }: { validation: DraftValidation }) {
   );
 }
 
-export function PauseEditor({ ex }: { ex: Exchange }) {
+export function PauseEditor({ ex: sent }: { ex: Exchange }) {
   const { state, dispatch, post } = useApp();
+  // CONTRACTS §26.10: a paused exchange comes with its bodies. If one doesn't, editing waits for it: a draft made without
+  // the body would replace it with an empty one.
+  const read = useBody({ id: sent.id, side: sent.state === 'paused-request' ? 'request' : 'response' },
+    sent.state === 'paused-request' ? sent.requestBody : sent.responseBody);
+  const waiting = read.kind === 'omitted';
+  const ex = withBodies(sent, state);
   const draft = currentDraft(state, ex);
   const [confirming, setConfirming] = useState(false);
   // Any further change to the body invalidates a previous "send anyway?" prompt.
@@ -176,13 +184,14 @@ export function PauseEditor({ ex }: { ex: Exchange }) {
   const validation = validateDraft(draft);
   const edit = computeEdit(ex, draft);
   const busy = !!state.resolving[ex.id];
+  const locked = busy || waiting;
   const bodyEditable = isBodyEditable(original);
   const file: BodyFile = { id: ex.id, side, url: ex.url, at: ex.startedAt };
   // The read-only PDF card has its own buttons.
   const fileButtons = !!original && bodyByteLength(original)! > 0 && !(kind?.kind === 'pdf' && !kind.blocked && !bodyEditable);
   const sendsBody = !!edit && 'body' in edit;
   const jsonBad = validation.json && !validation.json.ok ? validation.json : undefined;
-  const canSendEdits = !busy && !!edit && validation.errors.length === 0;
+  const canSendEdits = !locked && !!edit && validation.errors.length === 0;
   const changed = edit ? Object.keys(edit) : [];
 
   const sendEdits = (force = false) => {
@@ -203,10 +212,11 @@ export function PauseEditor({ ex }: { ex: Exchange }) {
     dispatch({ type: 'resolving', id: ex.id });
   };
   const onKeyDown = (e: KeyboardEvent) => {
+    if (isHeldKey(e)) return;
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
       e.preventDefault();
       if (canSendEdits) sendEdits();
-      else if (!edit && !busy) resumeUnchanged();
+      else if (!edit && !locked) resumeUnchanged();
     }
   };
 
@@ -216,25 +226,27 @@ export function PauseEditor({ ex }: { ex: Exchange }) {
     <form class="pause-editor" onSubmit={(e) => e.preventDefault()} onKeyDown={onKeyDown}
       aria-label={draft.kind === 'request' ? 'Edit paused request' : 'Edit paused response'}>
       {draft.kind === 'request' ? (
-        <MethodUrlLine draft={draft} disabled={busy} mod={mod} onChange={set} />
+        <MethodUrlLine draft={draft} disabled={locked} mod={mod} onChange={set} />
       ) : (
         <div class="pe-line">
           <label class="field-inline">
             Status
             <input class={`pe-status${mod('status')}`} aria-label="Status" inputMode="numeric" spellcheck={false}
-              value={draft.status} disabled={busy} onInput={(e) => set({ status: (e.target as HTMLInputElement).value })} />
+              value={draft.status} disabled={locked} onInput={(e) => set({ status: (e.target as HTMLInputElement).value })} />
           </label>
         </div>
       )}
 
       <h4 class={`section-title${mod('headers')}`}>Headers</h4>
-      <HeadersEditor rows={draft.headers} disabled={busy} at={ex.startedAt} onChange={(headers) => set({ headers })} />
+      <HeadersEditor rows={draft.headers} disabled={locked} at={ex.startedAt} onChange={(headers) => set({ headers })} />
 
       <div class="pe-body-head">
         <h4 class={`section-title${mod('body')}`}>Body</h4>
         {fileButtons && <FileActions file={file} type={kind?.type} truncated={original!.truncated} what={`the ${side} body, without your edits`} />}
       </div>
-      {bodyEditable ? (
+      {waiting ? <BodyWait body={read.body} /> : read.kind === 'gone' ? (
+        <div class="msg info body-readonly" role="note">{BODY_GONE} It is forwarded unchanged (other fields can still be edited).</div>
+      ) : bodyEditable ? (
         <BodyEditor label={draft.kind === 'request' ? 'Request body' : 'Response body'} value={draft.body}
           json={validation.json} disabled={busy} rows={8} onInput={(body) => set({ body })} />
       ) : (
@@ -290,14 +302,22 @@ export function Composer() {
   const c = state.composer;
   const [confirming, setConfirming] = useState(false);
   useEffect(() => setConfirming(false), [c?.draft.body]);
+  // CONTRACTS §26.10: the answer fills in the draft (composerWithBody).
+  const waitsFor = c && composerWaits(c) ? c.resentFrom : undefined;
+  useAskBody(waitsFor);
+  useEffect(() => {
+    if (!waitsFor) return;
+    const t = setTimeout(() => dispatch({ type: 'composerBody', late: true }), RESEND_WAIT_MS);
+    return () => clearTimeout(t);
+  }, [waitsFor]);
   if (!c) return null;
   if (c.grpc) return <GrpcComposerView />;
   const draft = c.draft;
-  const original = c.resentFrom ? findExchange(state, c.resentFrom) : undefined;
+  const original = c.resentFrom ? exchangeById(state, c.resentFrom) : undefined;
   const validation = validateDraft(draft);
   const jsonBad = validation.json && !validation.json.ok ? validation.json : undefined;
   const busy = c.sending;
-  const canSend = !busy && validation.errors.length === 0;
+  const canSend = !busy && !waitsFor && validation.errors.length === 0;
   const set = (patch: Partial<RequestDraft>) => dispatch({ type: 'patchComposer', patch });
   const close = () => dispatch({ type: 'closeComposer', discard: true });
 
@@ -335,9 +355,18 @@ export function Composer() {
         <h4 class="section-title">Headers</h4>
         <HeadersEditor rows={draft.headers} disabled={busy} onChange={(headers) => set({ headers })} />
         <h4 class="section-title">Body</h4>
-        {c.bodyNote && <div class="msg info" role="note">{c.bodyNote}</div>}
-        <BodyEditor label="Request body" value={draft.body} json={validation.json} disabled={busy} rows={8}
-          onInput={(body) => set({ body })} />
+        {c.bodyNote && (
+          <div class={`msg ${c.bodyNote === BODY_LATE ? 'warn' : 'info'}`} role={c.bodyNote === BODY_LATE ? 'status' : 'note'}>
+            {c.bodyNote}
+            {c.bodyNote === BODY_LATE && !draft.body && !busy && (
+              <button type="button" class="link" onClick={() => dispatch({ type: 'composerBody', late: false })}>Try again</button>
+            )}
+          </div>
+        )}
+        {waitsFor ? <BodyWait body={original?.requestBody} /> : (
+          <BodyEditor label="Request body" value={draft.body} json={validation.json} disabled={busy} rows={8}
+            onInput={(body) => set({ body })} />
+        )}
         <DraftErrors validation={validation} />
         {confirming && jsonBad && (
           <div class="confirm" role="alertdialog" aria-label="Send invalid JSON?">
@@ -347,7 +376,8 @@ export function Composer() {
           </div>
         )}
         <div class="pe-actions">
-          <Button kind="primary" type="submit" disabled={!canSend} title="Send this request through the proxy (Ctrl/Cmd+Enter)">
+          <Button kind="primary" type="submit" disabled={!canSend}
+            title={waitsFor ? 'The original body is on its way' : 'Send this request through the proxy (Ctrl/Cmd+Enter)'}>
             <Icon name="play" /> Send
           </Button>
           <Button onClick={close} disabled={busy}>Cancel</Button>
@@ -366,7 +396,7 @@ function GrpcComposerView() {
   const c = state.composer!;
   const g = c.grpc!;
   const draft = c.draft;
-  const original = c.resentFrom ? findExchange(state, c.resentFrom) : undefined;
+  const original = c.resentFrom ? exchangeById(state, c.resentFrom) : undefined;
   const busy = c.sending;
   const errors = grpcComposerErrors(c);
   const canSend = !busy && errors.length === 0;

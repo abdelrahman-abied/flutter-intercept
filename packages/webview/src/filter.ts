@@ -6,11 +6,12 @@
  *   s:404 s:4xx s:error status (exact, class pattern with x, or network error / reset / abort)
  *   t:json              response content class: json html image text xml binary other (prefix ok)
  *   body:token          decoded request + response UTF-8 bodies contain it (case-insensitive)
- *   body:"a phrase"
+ *   body:"a phrase"           CONTRACTS §26.10: the host searches the bodies the panel doesn't have
  *   h:name  h:name=val  request or response header present / value contains val
  *   state:paused        exchange state (prefix ok: paused → paused-request + paused-response),
  *                       plus `simulated`, `resent`, `sent` (sent from the editor or an agent)
  *   src:api.dart        a source frame's uri contains it
+ *   screen:/cart        CONTRACTS §26.5: the name of the screen the app showed contains it
  *   contract:error      model check result (CONTRACTS §10.5): error | warning (worst is a warning) | ok |
  *                       unchecked (no result, or the host could not check it); prefix ok, comma = any of
  *   kind:ws             CONTRACTS §11: ws (websocket) | sse | http (plain) | tunnel (TLS passthrough, §14.2) |
@@ -47,11 +48,11 @@ const STATES: readonly ExchangeState[] = [
 /** Extra `state:` values that are not ExchangeState names. */
 const STATE_EXTRAS = ['simulated', 'resent', 'sent'] as const;
 
-export const FILTER_KEYS = ['m', 's', 't', 'body', 'h', 'state', 'src', 'contract', 'kind', 'op', 'cors', 'captured', 'browser', 'grpc'] as const;
+export const FILTER_KEYS = ['m', 's', 't', 'body', 'h', 'state', 'src', 'screen', 'contract', 'kind', 'op', 'cors', 'captured', 'browser', 'grpc'] as const;
 type Key = (typeof FILTER_KEYS)[number];
 const ALIASES: Record<string, Key> = {
   m: 'm', method: 'm', s: 's', status: 's', t: 't', type: 't', body: 'body', h: 'h', header: 'h',
-  state: 'state', is: 'state', src: 'src', source: 'src', contract: 'contract', model: 'contract',
+  state: 'state', is: 'state', src: 'src', source: 'src', screen: 'screen', contract: 'contract', model: 'contract',
   kind: 'kind', op: 'op', operation: 'op', gql: 'op', cors: 'cors', captured: 'captured', browser: 'browser', grpc: 'grpc',
 };
 
@@ -66,12 +67,18 @@ const kindOf = (e: Exchange): KindValue =>
 export const FILTER_HINT =
   'Filter: words match the URL · m:POST · s:404 s:4xx s:error · t:json|html|image|text|xml|binary|other · ' +
   'body:token body:"a phrase" · h:name h:name=value · state:paused|mocked|blocked|error|simulated|resent · ' +
-  'src:file.dart · contract:error|warning|ok|unchecked · kind:ws|sse|http|tunnel|grpc · op:getUser (GraphQL) · ' +
+  'src:file.dart · screen:/cart · contract:error|warning|ok|unchecked · kind:ws|sse|http|tunnel|grpc · op:getUser (GraphQL) · ' +
   't:grpc · grpc:ok|unavailable|14|error|pending|stream|web · ' +
   'cors:problem|ok|preflight · captured:native · browser:internal|app · -token negates';
 
+/** Longest text of one `body:` (what the host is asked to look for). */
+export const BODY_TEXT_MAX = 1000;
+
+/** CONTRACTS §26.10: the host's answers to `body:` searches, by the text in lower case. */
+export type BodyMatches = ReadonlyMap<string, { seq: number; ids: ReadonlySet<string> }>;
+
 /** What a filter can see besides the exchange itself. */
-export interface FilterContext { contracts?: Record<string, ContractSummary> }
+export interface FilterContext { contracts?: Record<string, ContractSummary>; bodies?: BodyMatches }
 type Pred = (e: Exchange, ctx: FilterContext) => boolean;
 interface Term { pred: Pred; negate: boolean; cost: number }
 
@@ -82,6 +89,8 @@ export interface ParsedFilter {
   empty: boolean;
   /** Canonical keys of the valid tokens (e.g. `browser`, which also un-hides browser-internal traffic). */
   keys: Set<string>;
+  /** What the `body:` tokens look for: lower case, each once. */
+  bodies: string[];
 }
 
 // ---------------------------------------------------------------- tokenizer
@@ -124,7 +133,7 @@ export function tokenize(text: string): RawToken[] {
 // ---------------------------------------------------------------- caches
 
 const lowerBody = new WeakMap<Body, string>();
-/** Lowercased UTF-8 body text, computed once per Body object. Binary bodies are never searched. */
+/** Lowercased UTF-8 body text, computed once per Body object. Binary bodies are never searched, omitted ones by the host. */
 export function lowerBodyText(b: Body | undefined): string {
   if (!b || b.encoding !== 'utf8' || !b.text) return '';
   let s = lowerBody.get(b);
@@ -134,6 +143,9 @@ export function lowerBodyText(b: Body | undefined): string {
   }
   return s;
 }
+
+/** CONTRACTS §26.10: a body of this exchange was left out of what the host sent. */
+export const hasOmitted = (e: Pick<Exchange, 'requestBody' | 'responseBody'>): boolean => !!(e.requestBody?.omitted || e.responseBody?.omitted);
 
 const lowerUrl = new WeakMap<Exchange, string>();
 function urlLower(e: Exchange): string {
@@ -169,9 +181,10 @@ function computeContentClass(e: Pick<Exchange, 'responseHeaders' | 'responseBody
     if (body?.encoding === 'base64') return 'binary';
     return 'other';
   }
-  if (!body || (body.encoding === 'utf8' && !body.text)) return 'other';
+  if (!body || (body.encoding === 'utf8' && !body.text && !body.omitted)) return 'other';
   if (body.encoding === 'base64') return 'binary';
-  const head = body.text.slice(0, 64).trimStart();
+  // CONTRACTS §26.10: an omitted body comes with its first characters.
+  const head = (body.omitted ? body.head ?? '' : body.text.slice(0, 64)).trimStart();
   if (head.startsWith('{') || head.startsWith('[')) return 'json';
   if (/^<!doctype html|^<html/i.test(head)) return 'html';
   if (head.startsWith('<')) return 'xml';
@@ -188,6 +201,18 @@ function anyHeader(h: Exchange['requestHeaders'] | undefined, name: string, valu
     for (const x of vs) if (x.toLowerCase().includes(value)) return true;
   }
   return false;
+}
+
+/**
+ * What the host found for `text`; while it still searches, what it found for a shorter one the user typed before: a row
+ * that was listed for "tok" doesn't go away and come back for "toke".
+ */
+function foundFor(bodies: BodyMatches, text: string): ReadonlySet<string> | undefined {
+  const exact = bodies.get(text);
+  if (exact) return exact.ids;
+  let best = '';
+  for (const k of bodies.keys()) if (k.length > best.length && text.includes(k)) best = k;
+  return bodies.get(best)?.ids;
 }
 
 // ---------------------------------------------------------------- compile
@@ -347,6 +372,10 @@ function compileToken(t: RawToken): { pred: Pred; cost: number } | string | unde
         cost: 2,
       };
     }
+    case 'screen': {
+      const v = value.toLowerCase();
+      return { pred: (e) => !!e.screen && e.screen.toLowerCase().includes(v), cost: 1 };
+    }
     case 'contract': {
       const p = contractPred(value);
       return typeof p === 'string' ? p : { pred: p, cost: 0 };
@@ -382,8 +411,14 @@ function compileToken(t: RawToken): { pred: Pred; cost: number } | string | unde
       return typeof p === 'string' ? p : { pred: p, cost: 0 };
     }
     case 'body': {
-      const v = value.toLowerCase();
-      return { pred: (e) => lowerBodyText(e.requestBody).includes(v) || lowerBodyText(e.responseBody).includes(v), cost: 9 };
+      const v = value.toLowerCase(); // what the host gets and measures: some letters become two
+      if (v.length > BODY_TEXT_MAX) return `body:${value.slice(0, 20)}… — use at most ${BODY_TEXT_MAX.toLocaleString('en-US')} characters`;
+      return {
+        // The host's word counts for an omitted body only: a body that is here is searched as it is now.
+        pred: (e, x) => lowerBodyText(e.requestBody).includes(v) || lowerBodyText(e.responseBody).includes(v)
+          || (!!x.bodies && hasOmitted(e) && !!foundFor(x.bodies, v)?.has(e.id)),
+        cost: 9,
+      };
     }
   }
 }
@@ -397,16 +432,19 @@ export function parseFilter(text: string): ParsedFilter {
   const terms: Term[] = [];
   const errors: string[] = [];
   const keys = new Set<string>();
+  const bodies = new Set<string>();
   for (const tok of tokenize(text)) {
     const c = compileToken(tok);
     if (c === undefined) continue;
     if (typeof c === 'string') { errors.push(c); continue; }
     terms.push({ pred: c.pred, negate: tok.negate, cost: c.cost });
-    if (tok.key) keys.add(ALIASES[tok.key]);
+    const key = tok.key && ALIASES[tok.key];
+    if (key) keys.add(key);
+    if (key === 'body') bodies.add(tok.value.toLowerCase());
   }
   // Cheap predicates first: `m:POST body:x` only searches bodies of POSTs.
   terms.sort((a, b) => a.cost - b.cost);
-  const parsed: ParsedFilter = { terms, errors, empty: terms.length === 0, keys };
+  const parsed: ParsedFilter = { terms, errors, empty: terms.length === 0, keys, bodies: [...bodies] };
   lastText = text;
   lastParsed = parsed;
   return parsed;

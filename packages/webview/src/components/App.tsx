@@ -8,20 +8,24 @@ import { agentLine } from '../util';
 import { FALLBACK_LABEL, pendingApprovalText, INSECURE_TITLE, SHARED_FILE } from '../scenarios';
 import { clientCertSummary, fromVsCodeProxy, passthroughSummary, upstreamLabel, upstreamTitle } from '../connection';
 import {
-  filterExchanges, findExchange, hasActiveFilters, hiddenBrowserCount, initialState, isProfileActive, pausedCount, profileDetails, profileLabel, reducer,
-  toPersisted, visibleWarnings, type Persisted, type State,
+  exchangeById, filterExchanges, hasActiveFilters, hiddenBrowserCount, initialState, isProfileActive, pausedCount, profileDetails, profileLabel, reducer,
+  shownExchanges, shownFile, toPersisted, visibleWarnings, type Persisted, type State,
 } from '../state';
 import { Button, useNow } from './bits';
+import { BodyRequests, BodySearchNote } from './BodyPreview';
 import { DetailPane } from './DetailPane';
 import { Composer } from './Editors';
 import { Icon } from './Icon';
 import { AuthFlowsView } from './AuthFlowsView';
 import { CollectionsView } from './CollectionsView';
+import { FileBar } from './OpenedFile';
 import { RecordingsView } from './RecordingsView';
+import { FaultBar } from './Resilience';
 import { RulesView } from './RulesView';
 import { inIde, Toolbar } from './Toolbar';
 import { TrafficList } from './TrafficList';
 import { GrpcProblemBanner, SimTrustBanner } from './GrpcViews';
+import { bodySearching } from '../state/bodies';
 import { grpcStatusSummary, simTrustSummary } from '../grpc';
 
 const NOTICE_MS = 8000;
@@ -69,7 +73,8 @@ export function App({ host }: { host: Host }) {
     return () => clearTimeout(t);
   }, [filters, view, detailTab, selectedId, splitPct, drafts, editingRuleId, composer, dismissedWarnings, showWaterfall, hiddenIssues]);
 
-  const shown = useMemo(() => filterExchanges(state.exchanges, state.filters, state.contracts), [state.exchanges, state.filters, state.contracts]);
+  const all = shownExchanges(state); // live traffic, or an opened file's (CONTRACTS §26.7)
+  const shown = useMemo(() => filterExchanges(all, state.filters, state.contracts, state.bodies.found), [all, state.filters, state.contracts, state.bodies.found]);
   const ctx = useMemo(() => ({ state, dispatch, post: host.post, shown }), [state, host, shown]);
   // CONTRACTS §20.3: the client certificates / learned hosts list, opened from the status line.
   const [certsOpen, setCertsOpen] = useState(false);
@@ -77,11 +82,13 @@ export function App({ host }: { host: Host }) {
   return (
     <AppContext.Provider value={ctx}>
       <div class="app">
+        <BodyRequests />
         <Toolbar />
         {host.onConnection && <ConnectionBar host={host} />}
         <HostErrorBar />
         <NoticeBar />
         <ReplayBar />
+        <FaultBar />
         <GrpcProblemBanner />
         <SimTrustBanner />
         <AttentionBar />
@@ -106,12 +113,12 @@ export function App({ host }: { host: Host }) {
 function TrafficView() {
   const { state, dispatch } = useApp();
   const list = useShown();
-  const selected = state.selectedId ? findExchange(state, state.selectedId) : undefined;
+  const selected = exchangeById(state, state.selectedId);
   const composing = !!state.composer?.open;
   const detailRef = useRef<HTMLElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
 
-  if (!state.exchanges.length && !composing) return <EmptyState />;
+  if (!state.exchanges.length && !composing && !shownFile(state)) return <EmptyState />;
 
   const startDrag = (e: PointerEvent) => {
     const root = rootRef.current;
@@ -138,6 +145,8 @@ function TrafficView() {
     // which a strict style-src CSP allows; no style="" attributes are ever parsed.
     <div ref={rootRef} class={`traffic${selected || composing ? ' has-detail' : ''}`} style={{ '--split': `${state.splitPct}%` }}>
       <div class="list-pane">
+        <FileBar />
+        {list.length > 0 && <BodySearchNote />}
         {list.length ? (
           <TrafficList list={list} onOpen={() => detailRef.current?.focus()} />
         ) : (
@@ -162,8 +171,11 @@ function TrafficView() {
 
 function EmptyList() {
   const { state, dispatch } = useApp();
-  const hidden = hiddenBrowserCount(state.exchanges, state.filters);
+  const all = shownExchanges(state);
+  const hidden = hiddenBrowserCount(all, state.filters);
   const filtered = hasActiveFilters(state.filters);
+  if (bodySearching(state)) return <BodySearchNote />;
+  if (!all.length) return <div class="empty small"><p>{shownFile(state) ? 'This file holds no request that can be shown.' : 'No traffic yet.'}</p></div>;
   return (
     <div class="empty small">
       <p>
@@ -177,7 +189,7 @@ function EmptyList() {
 }
 
 function EmptyState() {
-  const { state } = useApp();
+  const { state, post } = useApp();
   const { status, connected } = state;
   return (
     <div class="empty">
@@ -196,6 +208,10 @@ function EmptyState() {
             ? `Proxy listening on port ${status.port ?? '?'} · ${status.sessions} debug session${status.sessions === 1 ? '' : 's'}.`
             : 'The proxy starts with your first Flutter debug session.'}
       </p>
+      <p class="muted">
+        Or read a file: <button type="button" class="link" onClick={() => post({ type: 'openTrafficFile' })}>open a HAR file</button> from
+        a colleague, a browser or an earlier export.
+      </p>
       {connected && !status.interceptEnabled && (
         <p class="msg warn">Interception is off — turn it on in the toolbar, then restart the app (F5).</p>
       )}
@@ -205,9 +221,11 @@ function EmptyState() {
 
 function StatusLine({ certsOpen, onToggleCerts }: { certsOpen: boolean; onToggleCerts: () => void }) {
   const { state } = useApp();
-  const { status, exchanges, filters, connected } = state;
+  const { status, filters, connected } = state;
+  const exchanges = shownExchanges(state);
+  const file = shownFile(state);
   const shown = useShown().length;
-  const paused = pausedCount(exchanges);
+  const paused = pausedCount(state.exchanges);
   const passthrough = passthroughSummary(status.tlsPassthrough);
   const certs = clientCertSummary(status.clientCertificates);
   const grpc = grpcStatusSummary(status.grpc);
@@ -233,6 +251,7 @@ function StatusLine({ certsOpen, onToggleCerts }: { certsOpen: boolean; onToggle
       <span>Intercept {status.interceptEnabled ? 'on' : 'off'}</span>
       <span>
         {exchanges.length} exchange{exchanges.length === 1 ? '' : 's'}
+        {file && ' in the opened file'}
         {hasActiveFilters(filters) || shown !== exchanges.length ? ` (${shown} shown)` : ''}
       </span>
       {paused > 0 && <span class="warn-text">{paused} paused</span>}
@@ -272,7 +291,7 @@ function NoticeBar() {
   if (!n) return null;
   return (
     <div class="notice" role="status">
-      <span>{n.text}</span>
+      <span class="notice-text" title={n.title ?? n.text}>{n.text}</span>
       {n.undoRules && (
         <button type="button" class="link" onClick={() => {
           dispatch({ type: 'setRules', rules: n.undoRules! });

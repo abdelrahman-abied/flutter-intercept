@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { compileMatcher, matches, ruleFromExchange, RuleFromExchangeError } from '../src';
-import { compileRules, findRule, isInvalidMatcher, isSafeRegexSource, simplifyRegexSource } from '../src/rules';
+import { compileRules, findRule, isInvalidMatcher, isSafeRegexSource, pausesWebSocketMessages, ruleProblem, simplifyRegexSource } from '../src/rules';
 import type { Exchange, Rule } from '../src';
 import { bestOfMs, budget } from './timing';
 
@@ -197,6 +197,41 @@ describe('v0.5.0 rule helpers', () => {
     expect(ruleProblem({ match: { url: 'ws://chat/*' }, action: { kind: 'fault', fault: 'truncate' } })).toMatch(/truncate/);
     expect(ruleProblem({ match: { url: 'wss://x/*', graphqlOperation: 'S' }, action: { kind: 'block', mode: 'reset' } })).toMatch(/GraphQL/);
     expect(ruleProblem({ match: { url: 'https://api/*' }, action: { kind: 'mock', status: 200, body: '' } })).toBeUndefined();
+  });
+
+  it('CONTRACTS §26.6: a breakpoint applies to ws:// rules; `message` only to such a breakpoint, ≤ 200 characters', () => {
+    const bp = { kind: 'breakpoint', phase: 'both' } as const;
+    const ws = (message: unknown, action: Rule['action'] = bp, url = 'wss://chat/*') => ruleProblem({ match: { url, message } as Rule['match'], action });
+    expect(ruleProblem({ match: { url: 'wss://chat/*' }, action: bp })).toBeUndefined();
+    expect(ws('"type":"order"')).toBeUndefined();
+    expect(ws('')).toBeUndefined();
+    expect(ws('x'.repeat(200))).toBeUndefined();
+    expect(ws('x'.repeat(201))).toMatch(/over 200 characters/);
+    expect(ws(5)).toMatch(/must be text/);
+    expect(ws('a', bp, '*')).toMatch(/ws:\/\/ or wss:\/\/ URLs only/);
+    expect(ws('a', bp, 'https://chat/*')).toMatch(/ws:\/\/ or wss:\/\/ URLs only/);
+    expect(ws('a', { kind: 'block', mode: 'reset' })).toMatch(/breakpoints on/);
+    // One made from a recorded connection works as it is.
+    const ex = { id: '1', startedAt: 0, method: 'GET', url: 'wss://chat.test/room?id=1', requestHeaders: {}, state: 'completed', kind: 'websocket', frames: [] } as const;
+    const made = ruleFromExchange(ex as never, 'breakpoint', 'r');
+    expect(made).toMatchObject({ match: { method: 'GET', url: 'wss://chat.test/room*' }, action: { kind: 'breakpoint' } });
+    expect(ruleProblem(made)).toBeUndefined();
+    expect(pausesWebSocketMessages(made)).toBe(true);
+    for (const url of ['*', '', 'http://chat/*', '/^wss:/', '*wss://chat']) expect(pausesWebSocketMessages({ match: { url }, action: bp })).toBe(false);
+  });
+
+  it('a * in a recorded address is that character, not "anything"', () => {
+    const at = (url: string) => ({ id: '1', startedAt: 0, method: 'GET', url, requestHeaders: {}, state: 'completed', status: 200 }) as never;
+    const everywhere = ruleFromExchange(at('https://*/*'), 'mock', 'r');
+    expect(matches(everywhere.match, 'GET', 'https://api.test/v1/me')).toBe(false);
+    expect(ruleProblem(everywhere)).toBeUndefined();
+    for (const kind of ['mock', 'block', 'mutate', 'cors', 'breakpoint'] as const) {
+      const { match } = ruleFromExchange(at('https://api.test/a.b/(x)/*?q=1'), kind, 'r');
+      expect(matches(match, 'GET', 'https://api.test/a.b/(x)/*?q=2')).toBe(true);
+      expect(matches(match, 'GET', 'https://api.test/a.b/(x)/me')).toBe(false);
+      expect(matches(match, 'GET', 'https://api.test/aXb/(x)/*')).toBe(false);
+    }
+    expect(() => ruleFromExchange(at(`https://api.test/${'x'.repeat(300)}*`), 'mock', 'r')).toThrow(/has a \* in it/);
   });
 
   it('ruleFromExchange(mock) rebuilds an event stream from its frames', async () => {
