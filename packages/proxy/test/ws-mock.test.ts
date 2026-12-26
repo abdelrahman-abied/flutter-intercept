@@ -1,6 +1,6 @@
 // CONTRACTS §27.1: a WebSocket mock at work. Real sockets: a `ws` client → the proxy, for a host that doesn't exist, so
 // nothing here could have come from a server.
-import { once } from 'events';
+import { EventEmitter, once } from 'events';
 import dns from 'dns';
 import * as http from 'http';
 import * as net from 'net';
@@ -631,6 +631,17 @@ describe('an upgrade that leads back to the proxy is refused, not passed on for 
 
   it('connections to servers on this machine still pass', async () => {
     for (let i = 0; i < 3; i++) expect(await (await open(real)).has(1)).toEqual(['real']);
+  });
+
+  it('an app connection with the same local port as one of ours to a server is not a loop', async () => {
+    // Linux gives one local port to connections that go to different places. Here: the app's port, as if ours had it too.
+    const socket = net.connect(proxy.port, '127.0.0.1');
+    await once(socket, 'connect');
+    const ours = Object.assign(new EventEmitter(), { localAddress: '127.0.0.1', localPort: socket.localPort, remoteAddress: '127.0.0.1', remotePort: Number(new URL(real).port) });
+    (proxy as unknown as { ws: { dialing(s: unknown): void } }).ws.dialing(ours);
+    ours.emit('connect');
+    expect(await (await open(real, { socket })).has(1)).toEqual(['real']);
+    ours.emit('close');
   });
 });
 

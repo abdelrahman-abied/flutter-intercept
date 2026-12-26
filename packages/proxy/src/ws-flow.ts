@@ -111,6 +111,8 @@ const portOf = (url: string): number => {
   }
 };
 
+const ends = (fromIp = '', fromPort = 0, toIp = '', toPort = 0) => `${normalizeIp(fromIp)}:${fromPort}>${normalizeIp(toIp)}:${toPort}`;
+
 /** WebSocket upgrades: routing, recording, refusals, local answers and Map Remote. */
 export class WsFlow {
   /** CONTRACTS §26.6: bytes held at message breakpoints right now, across connections. */
@@ -153,13 +155,16 @@ export class WsFlow {
     return port > 0 && (port === this.px.port || port === this.px.lanGate?.address?.port);
   }
 
-  /** Connections of ours to servers, by our end of them (`ip:port`): one that arrives here is a loop. */
+  /**
+   * Connections of ours to servers, by both ends (`ours>theirs`): one that arrives here is a loop. Our end alone does not
+   * tell: Linux gives one local port to connections that go to different places, so an app's own connection can have it too.
+   */
   private readonly outgoing = new Set<string>();
 
   /** An upgrade goes out on this connection. */
   dialing(socket: net.Socket): void {
     socket.once('connect', () => {
-      const key = `${normalizeIp(socket.localAddress ?? '')}:${socket.localPort}`;
+      const key = ends(socket.localAddress, socket.localPort, socket.remoteAddress, socket.remotePort);
       this.outgoing.add(key);
       socket.once('close', () => this.outgoing.delete(key));
     });
@@ -171,7 +176,7 @@ export class WsFlow {
    */
   private loops(req: OngoingRequest, url: string, target: string | undefined): boolean {
     const socket = requestInternals(req).socket;
-    if (this.outgoing.has(`${normalizeIp(socket?.remoteAddress ?? '')}:${socket?.remotePort}`)) return true;
+    if (this.outgoing.has(ends(socket?.remoteAddress, socket?.remotePort, socket?.localAddress, socket?.localPort))) return true;
     const self = (u: string) => this.px.targetsSelf(new URL(u).hostname, portOf(u));
     if (target !== undefined) return self(target);
     // Inside a CONNECT tunnel mockttp dials the tunnel's target, whatever the Host header says.

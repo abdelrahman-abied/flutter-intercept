@@ -58,3 +58,9 @@ offers one), and a message over 1 MB isn't turned into text first.
 
 Known and left: an agent can read a check that the user started, whose timing still varies (the agent can't start or repeat it); an agent's mock that the user
 edits stays an agent's; an agent's Map Remote whose pattern holds `[redacted]` in its fixed part maps by the origin only.
+
+## After the review
+
+The guard of 1.2 knew the proxy's own connections by their local port only. Linux gives one local port to connections that go to
+different places, so an app's WebSocket to the proxy could be taken for a loop and refused with 502 (found by CI: 40 connections
+opened at once). It now compares both ends of the connection. Test: `ws-mock.test.ts`, "the same local port as one of ours".
