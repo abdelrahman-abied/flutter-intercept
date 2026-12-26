@@ -92,7 +92,7 @@ describe('sidecar collections service', () => {
   const disposers: (() => void)[] = [];
 
   beforeEach(() => {
-    tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fi-sidecar-col-')));
+    tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'fi-sidecar-col-')));
     project = path.join(tmp, 'app');
     outside = path.join(tmp, 'secret-downloads-dir');
     dataDir = path.join(tmp, 'data');
@@ -533,7 +533,7 @@ describe('SidecarHost collections wiring (panel, rule order, agent tools)', () =
   let host: SidecarHost;
 
   beforeEach(async () => {
-    tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fi-sidecar-host-col-')));
+    tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'fi-sidecar-host-col-')));
     project = path.join(tmp, 'demo_app');
     outside = path.join(tmp, 'private-outside-folder');
     fs.mkdirSync(path.join(project, 'lib'), { recursive: true });
@@ -812,7 +812,7 @@ describe('sidecar collections part 2: fake backend from traffic, drift & Update 
   }
 
   beforeEach(() => {
-    tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fi-sidecar-p2-')));
+    tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'fi-sidecar-p2-')));
     project = path.join(tmp, 'app');
     dataDir = path.join(tmp, 'data');
     fs.mkdirSync(path.join(project, 'lib'), { recursive: true });

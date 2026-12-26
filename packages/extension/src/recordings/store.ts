@@ -30,6 +30,7 @@ import { recordGrpc, toFileEntry, type RecordingGrpc } from './grpc';
 import { replayOptionsFor, toReplay } from './replay';
 import type { RecordedExchange, Recording, RecordingDiffEntry, RecordingMeta, RecordingService } from './types';
 import { isValidId, MAX_ENTRIES, recordingVersionFor, RecordingFormatError, SUPPORTED_RECORDING_VERSIONS, validateRecording, validEntry, validName } from './validate';
+import { realPath, samePath } from '../source/paths';
 
 export const RECORDINGS_DIR = path.join('.dart_tool', 'flutter_intercept', 'recordings');
 export const DEFAULT_MAX_RECORDING_BYTES = 200 * 1024 * 1024;
@@ -55,7 +56,7 @@ export const nodeRecordingFs: RecordingFs = {
   mkdir: (p, opts) => nodeFs.promises.mkdir(p, { mode: opts.mode }),
   readdir: (p) => nodeFs.promises.readdir(p),
   lstat: (p) => nodeFs.promises.lstat(p),
-  realpath: (p) => nodeFs.promises.realpath(p),
+  realpath: realPath,
   readFile: (p) => nodeFs.promises.readFile(p, 'utf8'),
   async readHead(p, maxBytes) {
     const fh = await nodeFs.promises.open(p, 'r');
@@ -338,7 +339,7 @@ export function createRecordingService(deps: RecordingServiceDeps): RecordingSto
       cur = p;
     }
     const real = await fs.realpath(cur);
-    if (real !== path.join(rootReal, RECORDINGS_DIR)) throw new RecordingError(`Refusing to use ${components.join('/')}: it resolves outside the project.`);
+    if (!samePath(real, path.join(rootReal, RECORDINGS_DIR))) throw new RecordingError(`Refusing to use ${components.join('/')}: it resolves outside the project.`);
     return real;
   }
 

@@ -175,7 +175,8 @@ describe('loadCollections', () => {
   it("Bruno's YAML format: the file or its folder, with the name it gives itself (CONTRACTS §27.7)", async () => {
     for (const file of [SHOP_OPENCOLLECTION, path.dirname(SHOP_OPENCOLLECTION)]) {
       const c = await loadCollections({ files: [file], envFile: 'dev', cwd: dir, store: { folder: dir } });
-      expect(c.collections[0]).toMatchObject({ id: 'shop-api', name: 'Shop API', format: 'bruno', file: SHOP_OPENCOLLECTION });
+      expect(c.collections[0]).toMatchObject({ id: 'shop-api', name: 'Shop API', format: 'bruno' });
+      expect(path.normalize(c.collections[0].file)).toBe(SHOP_OPENCOLLECTION); // a file as it was given, one found in a folder with `/`
       expect(c.collections[0].mocked).toBeGreaterThan(0);
       expect(c.rules.some((r) => r.match.url.includes('api\\.shop\\.example'))).toBe(true);
     }
@@ -185,9 +186,9 @@ describe('loadCollections', () => {
 
   it('a Bruno folder with both formats is read as YAML, as in Bruno; one with neither is refused', async () => {
     write('api/both/bruno.json', { version: '1', name: 'Old', type: 'collection' });
-    expect((await loadCollections({ files: ['api/both'], cwd: dir })).collections[0]).toMatchObject({ name: 'Old', file: path.join('api/both/bruno.json') });
+    expect((await loadCollections({ files: ['api/both'], cwd: dir })).collections[0]).toMatchObject({ name: 'Old', file: 'api/both/bruno.json' });
     write('api/both/opencollection.yml', 'opencollection: "1.0.0"\ninfo:\n  name: " New "\n');
-    expect((await loadCollections({ files: ['api/both'], cwd: dir })).collections[0]).toMatchObject({ id: 'new', name: 'New', file: path.join('api/both/opencollection.yml') });
+    expect((await loadCollections({ files: ['api/both'], cwd: dir })).collections[0]).toMatchObject({ id: 'new', name: 'New', file: 'api/both/opencollection.yml' });
     write('api/none/x.yml', 'info: {name: x}');
     await expect(loadCollections({ files: ['api/none'], cwd: dir })).rejects.toThrow('collection file api/none is not a regular file');
   });

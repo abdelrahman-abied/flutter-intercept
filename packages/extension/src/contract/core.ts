@@ -14,6 +14,7 @@ import { parseJson } from './json';
 import { bestEndpoint, endpointsFromFrames, GeneratedClassRef, matchEndpoint, splitUrl } from './mapping';
 import { LinkedModel, linkModelsToOwner } from './owner';
 import { checkSourcePath, isUncPath } from '../source/resolve';
+import { insidePath, isInside, realPathSync } from '../source/paths';
 
 export interface FileStat {
   mtimeMs: number;
@@ -72,7 +73,7 @@ export const nodeFs: ContractFs = {
   },
   realpath(p) {
     try {
-      return fs.realpathSync.native(p);
+      return realPathSync(p);
     } catch {
       return undefined;
     }
@@ -193,7 +194,7 @@ export class ContractIndex {
     const roots = this.opts.roots?.().map((r) => path.resolve(r));
     let dir = path.dirname(file);
     for (let guard = 0; guard < 40; guard++) {
-      if (roots && !roots.some((r) => dir === r || dir.startsWith(r + path.sep))) return undefined;
+      if (roots && !roots.some((r) => isInside(dir, r))) return undefined;
       let name = this.pubspecNames.get(dir);
       if (name === undefined) {
         const pubspec = this.fsx.read(path.join(dir, 'pubspec.yaml'), 256_000);
@@ -201,9 +202,8 @@ export class ContractIndex {
         this.pubspecNames.set(dir, name);
       }
       if (name) {
-        const rel = path.relative(path.join(dir, 'lib'), file);
-        if (rel.startsWith('..') || path.isAbsolute(rel)) return undefined;
-        return `package:${name}/${rel.split(path.sep).join('/')}`;
+        const rel = insidePath(file, path.join(dir, 'lib'));
+        return rel === undefined ? undefined : `package:${name}/${rel}`;
       }
       const parent = path.dirname(dir);
       if (parent === dir) return undefined;

@@ -6,7 +6,8 @@ import * as nodeFs from 'fs';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RequestHandler } from '@flutter-intercept/proxy';
-import { FakeFs, FakeMemento, FILE, fakeValidateRule, ROOT } from './rules.fakes';
+import { editorPath } from './platform';
+import { FakeFs, fakeKey, FakeMemento, FILE, fakeValidateRule, ROOT } from './rules.fakes';
 
 const vs = vi.hoisted(() => ({
   folders: [] as { name: string; uri: { fsPath: string; scheme: string } }[],
@@ -140,9 +141,9 @@ afterEach(() => {
 });
 
 const fire = (dir: string, kind: 'create' | 'change' | 'del', file: string) => {
-  const w = vs.watchers.find((x) => x.base === dir && x.pattern === '*' && !x.disposed);
+  const w = vs.watchers.find((x) => fakeKey(x.base) === dir && x.pattern === '*' && !x.disposed);
   if (!w) throw new Error(`no watcher for ${dir}`);
-  for (const l of w[kind]) l({ fsPath: file });
+  for (const l of w[kind]) l({ fsPath: editorPath(file) });
 };
 
 describe('watching a Bruno collection (§24.4)', () => {
@@ -150,7 +151,7 @@ describe('watching a Bruno collection (§24.4)', () => {
     putBruno();
     await start({ collections: [{ id: 'shop', file: 'api/shop/bruno.json', environment: 'dev' }] });
     expect(svc.state()[0]).toMatchObject({ format: 'bruno', name: 'Shop API' });
-    const dirs = vs.watchers.filter((w) => w.pattern === '*').map((w) => w.base);
+    const dirs = vs.watchers.filter((w) => w.pattern === '*').map((w) => fakeKey(w.base));
     for (const d of [BRUNO, `${BRUNO}/Auth`, `${BRUNO}/Users`, `${BRUNO}/Users/Orders`, `${BRUNO}/environments`]) expect(dirs).toContain(d);
     const before = svc.state()[0].endpoints;
     let changed = 0;
@@ -207,7 +208,7 @@ describe('watching a Bruno collection (§24.4)', () => {
     for (let n = 0; n < 100; n++) fs.put(`${BRUNO}/f${n}/r.bru`, `meta {\n  name: R${n}\n  type: http\n}\n\nget {\n  url: https://wide.example/r${n}\n}\n`);
     await start({ collections: [{ id: 'wide', file: 'api/shop/bruno.json' }] });
     expect(svc.state()[0].endpoints).toBe(100);
-    expect(vs.watchers.filter((w) => w.pattern === '*' && w.base.startsWith(BRUNO)).length).toBeLessThanOrEqual(64);
+    expect(vs.watchers.filter((w) => w.pattern === '*' && fakeKey(w.base).startsWith(BRUNO)).length).toBeLessThanOrEqual(64);
   });
 });
 

@@ -46,8 +46,11 @@ function withLists(learned: number, certs: number): Status {
   };
 }
 
-/** Processor time of this process in ms: unlike the clock, it doesn't run while other programs have the processor. */
-const cpuMs = () => { const u = process.cpuUsage(); return (u.user + u.system) / 1000; };
+/**
+ * Processor time of this process in ms: unlike the clock, it doesn't run while other programs have the processor. Not on Windows, which counts
+ * it in steps of 15.6 ms: a re-render of 3 ms is 0 or 16 there (0, 0 and 31 ms were measured, "31 times as slow").
+ */
+const cpuMs = process.platform === 'win32' ? () => performance.now() : () => { const u = process.cpuUsage(); return (u.user + u.system) / 1000; };
 const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
 
 describe('client certificates and learned hosts at scale (PERF-2)', () => {
@@ -81,9 +84,13 @@ describe('client certificates and learned hosts at scale (PERF-2)', () => {
       const rows = root.querySelectorAll('.certs-panel li').length;
       // A status re-broadcast with the same lists (the host sends one on every learnedPassthrough event); the list's
       // once-a-second clock (pinned entries count down) costs the same re-render.
-      const s2 = cpuMs();
-      await emit({ type: 'status', status: withLists(learned, certs) });
-      const statusMs = cpuMs() - s2;
+      let statusMs = Infinity;
+      for (let i = 0; i < 3; i++) {
+        const next = withLists(learned, certs);
+        const s2 = cpuMs();
+        await emit({ type: 'status', status: next });
+        statusMs = Math.min(statusMs, cpuMs() - s2);
+      }
       render(null, root);
       return { ms, rows, statusMs };
     };

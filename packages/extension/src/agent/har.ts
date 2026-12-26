@@ -14,6 +14,7 @@ import { Headers, ownHeaderEntries, redactBody, redactFrameText, redactGrpcMetad
 import { isWsMocked } from './shared';
 import { redactJsonValue } from './samples';
 import { agentState } from './shared';
+import { realPath, samePath } from '../source/paths';
 
 /** Decoded JSON per `message` frame of a gRPC exchange (frame order; undefined = not decodable). */
 export type HarGrpcDecoder = (e: Exchange) => (unknown | undefined)[];
@@ -306,7 +307,7 @@ export const EXPORT_DIR = path.join('.dart_tool', 'flutter_intercept', 'exports'
  * realpath-checked; missing ones are created one at a time (never `recursive`). Returns the real path.
  */
 export async function ensureDirInside(root: string, rel: string): Promise<string> {
-  const realRoot = await fs.promises.realpath(root);
+  const realRoot = await realPath(root);
   let cur = realRoot;
   for (const seg of rel.split(/[\\/]+/).filter(Boolean)) {
     if (seg === '.' || seg === '..') throw new Error(`refusing to write outside the project (${rel})`);
@@ -326,8 +327,8 @@ export async function ensureDirInside(root: string, rel: string): Promise<string
     if (st.isSymbolicLink() || !st.isDirectory()) {
       throw new Error(`refusing to write into ${path.relative(realRoot, next) || seg}: it is ${st.isSymbolicLink() ? 'a symbolic link' : 'not a folder'} (it must stay inside the project)`);
     }
-    const real = await fs.promises.realpath(next);
-    if (real !== next) throw new Error(`refusing to write into ${path.relative(realRoot, next)}: it resolves outside the project`);
+    const real = await realPath(next);
+    if (!samePath(real, next)) throw new Error(`refusing to write into ${path.relative(realRoot, next)}: it resolves outside the project`);
     cur = next;
   }
   return cur;

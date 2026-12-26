@@ -44,6 +44,7 @@ import { createGrpcSchemaService, grpcMockEncoder, grpcProxyCodec, type GrpcSche
 import { diffText } from '../../extension/src/recordings/diff';
 import { createRecordingService } from '../../extension/src/recordings/store';
 import { takeScreenshot } from '../../extension/src/screenshot';
+import { createFileInside, isInside, samePath } from '../../extension/src/source/paths';
 import { checkSourcePath, packageRootsFor, resolveFrames } from '../../extension/src/source/resolve';
 import { createAppErrors, type AppErrors } from '../../extension/src/ui/appErrors';
 import { createAppList } from '../../extension/src/ui/apps';
@@ -1068,7 +1069,7 @@ export class SidecarHost {
   private async pickModel(ex: Exchange): Promise<string | undefined | null> {
     const models = await this.contract.models();
     const rel = (f: string) => {
-      const root = this.folders.find((r) => f.startsWith(r + path.sep));
+      const root = this.folders.find((r) => isInside(f, r));
       return root ? path.relative(root, f) : f;
     };
     const items = [
@@ -1130,14 +1131,6 @@ export class SidecarHost {
   private async openWorkspaceFile(what: string, rel: string, create: { content: string } | undefined, secretProblem: (content: string) => string | undefined, ruleId?: string): Promise<boolean> {
     const abs = this.shared.bodyFilePath(rel, ruleId);
     if (!abs) throw new Error(`Not a valid ${what} path: ${rel}`);
-    const roots = this.folders.flatMap((f) => {
-      try {
-        return [fs.realpathSync(f)];
-      } catch {
-        return [];
-      }
-    });
-    const inside = (p: string) => roots.some((r) => p === r || p.startsWith(r + path.sep));
     let created = false;
     if (create && fs.existsSync(abs) && what === 'script file') {
       throw new Error(`A file already exists at ${rel}. "Create file" never reuses one: pick another name, or use "Open file" to review it first.`);
@@ -1145,7 +1138,7 @@ export class SidecarHost {
     if (create && !fs.existsSync(abs)) {
       const secret = secretProblem(create.content);
       if (secret) throw new Error(secret);
-      const root = roots.find((r) => abs.startsWith(r + path.sep));
+      const root = this.folders.find((r) => isInside(abs, r) && !samePath(abs, r));
       if (!root) throw new Error(`The ${what} must be inside the project.`);
       // REVIEW-9 #2: silently only under .vscode/flutter-intercept/; never build / VCS / IDE / tool config; else ask.
       const decisions = [createPathDecision(rel), createPathDecision(path.relative(root, abs))];
@@ -1161,18 +1154,10 @@ export class SidecarHost {
         });
         if (ok !== CREATE) throw new Error(`Not created: ${rel}.`);
       }
-      let dir = root;
-      for (const seg of path.relative(root, path.dirname(abs)).split(path.sep).filter(Boolean)) {
-        dir = path.join(dir, seg);
-        if (fs.existsSync(dir)) {
-          if (fs.lstatSync(dir).isSymbolicLink() || !fs.statSync(dir).isDirectory()) throw new Error(`Refusing to create the ${what} through ${path.relative(root, dir)} (not a plain folder).`);
-        } else fs.mkdirSync(dir);
-      }
-      fs.writeFileSync(abs, create.content, { flag: 'wx' });
+      createFileInside(abs, this.folders, create.content, what, 'project');
       created = true;
     }
-    const real = checkSourcePath(abs, roots);
-    if (!inside(real)) throw new Error(`The ${what} must be inside the project.`);
+    const real = checkSourcePath(abs, this.folders); // resolves symlinks; throws outside the project
     await this.openFile(real);
     return created;
   }
@@ -1184,7 +1169,7 @@ export class SidecarHost {
     if (typeof p.projectRoot !== 'string' || !path.isAbsolute(p.projectRoot)) throw new RpcFailure('prepareLaunch: projectRoot must be absolute', 'invalid');
     if (!Array.isArray(p.additionalArgs) || !p.additionalArgs.every((a) => typeof a === 'string')) throw new RpcFailure('prepareLaunch: additionalArgs must be a list of strings', 'invalid');
     const root = path.resolve(p.projectRoot);
-    if (usableFolder(root) && !this.folders.some((f) => root === f || root.startsWith(f + path.sep))) this.setFolders([...this.folders, root]);
+    if (usableFolder(root) && !this.folders.some((f) => isInside(root, f))) this.setFolders([...this.folders, root]);
     const { result, record } = await prepareLaunch(
       {
         settings: () => this.settings,

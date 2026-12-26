@@ -154,7 +154,7 @@ describe('IosUsbToolingChecker', () => {
 
 describe('resolveFlutterSdk', () => {
   it('prefers Dart-Code / setting, then FLUTTER_ROOT, then `which flutter` through symlinks', async () => {
-    const exists = (p: string) => p === '/dc/flutter/bin' || p === '/env/flutter/bin';
+    const exists = (p: string) => p === path.join('/dc/flutter', 'bin') || p === path.join('/env/flutter', 'bin');
     expect(await resolveFlutterSdk(['/dc/flutter'], { exists, env: {} })).toBe('/dc/flutter');
     expect(await resolveFlutterSdk([undefined], { exists, env: { FLUTTER_ROOT: '/env/flutter' } })).toBe('/env/flutter');
     const viaWhich = await resolveFlutterSdk([undefined], {

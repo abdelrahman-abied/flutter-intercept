@@ -235,12 +235,16 @@ export class SseRecorder {
       return (this.done = Promise.resolve());
     }
     this.done = new Promise<void>((resolve) => {
+      let finished = false;
       const finish = () => {
+        if (finished) return;
+        finished = true;
         if (!this.failed) this.parser.end();
         resolve();
       };
       inflater.once('end', finish);
       inflater.once('error', finish);
+      inflater.once('close', finish); // the cap was reached after the stream ended: destroyed, so neither of the two comes
       inflater.end();
       inflater.resume();
     });

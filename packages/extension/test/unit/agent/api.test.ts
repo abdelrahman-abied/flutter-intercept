@@ -10,6 +10,7 @@ import { buildHar } from '../../../src/agent/har';
 import { REDACTED } from '../../../src/agent/redact';
 import { AgentAccess, AgentToolError, type AppLauncher, type ToolName } from '../../../src/agent/types';
 import { validateRules } from '../../../src/ui/controller';
+import { fileUri } from '../platform';
 import { TIME_SCALE } from '../timing';
 
 const tmpRoots: string[] = [];
@@ -602,15 +603,15 @@ describe('get_request_source', () => {
   });
 
   it('never returns absolute file: URIs or paths outside the project (REVIEW-3 #4)', async () => {
-    const { api, host } = setup({ root: path.join(path.sep, 'proj') }); // no resolver
+    const { api, host } = setup({ root: path.resolve('/proj') }); // no resolver
     const e = ex({
       source: {
         frames: [
-          { fn: 'main', uri: 'file:///Users/alice/secret-client/bin/main.dart', line: 3 },
-          { fn: 'inProj', uri: 'file:///proj/bin/tool.dart', line: 4 },
+          { fn: 'main', uri: fileUri('/Users/alice/secret-client/bin/main.dart'), line: 3 },
+          { fn: 'inProj', uri: fileUri('/proj/bin/tool.dart'), line: 4 },
           { fn: 'weird', uri: 'http://evil.example/x.dart' },
           { fn: 'unc', uri: 'file://evil.example/share/x.dart' },
-          { fn: 'escape', uri: 'file:///proj/../etc/passwd' },
+          { fn: 'escape', uri: `${fileUri('/proj')}/../etc/passwd` },
           { fn: 'sdk', uri: 'dart:async/zone.dart' },
           { fn: 'pkg', uri: 'package:http/src/client.dart', line: 9 },
         ],

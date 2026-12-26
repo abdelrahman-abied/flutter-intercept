@@ -9,6 +9,7 @@ import type { Exchange, Rule } from '@flutter-intercept/proxy';
 import type { ExportOptions, ExportResult } from '../../src/export/types';
 import { ControllerDeps, ControllerHost, EXPORT_GIT_CONFIRM, EXPORT_GIT_WARNING, EXPORT_KEEP, EXPORT_REDACT, InterceptController, validateRule, validateRules } from '../../src/ui/controller';
 import type { HostMsg } from '../../src/ui/protocol';
+import { expectMode, tempRoot } from './platform';
 
 class FakeHost extends EventEmitter implements ControllerHost {
   running = true;
@@ -275,7 +276,7 @@ describe('openScriptFile / openInNewWindow / select (CONTRACTS §13.6 / §13.7)'
 
 describe('REVIEW-7 #9: exports that keep live values', () => {
   const tmpRoot = () => {
-    const d = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fi-keep-')));
+    const d = tempRoot('fi-keep-');
     tmp.push(d);
     return d;
   };
@@ -300,12 +301,12 @@ describe('REVIEW-7 #9: exports that keep live values', () => {
     const file = await k.c.exportTraffic('har');
     expect(k.dialogs[0]).toBe(path.join(root, '.dart_tool', 'flutter_intercept', 'exports', 'demo_app.har'));
     expect(file).toBe(k.dialogs[0]);
-    expect(fs.statSync(file!).mode & 0o777).toBe(0o600);
+    expectMode(file!, 0o600);
     expect(fs.readFileSync(file!, 'utf8')).toContain('SECRET_H');
     // An existing file chosen again stays 0600.
     fs.chmodSync(file!, 0o644);
     await k.c.exportTraffic('har');
-    expect(fs.statSync(file!).mode & 0o777).toBe(0o600);
+    expectMode(file!, 0o600);
     const r = keepSetup(root, EXPORT_REDACT, (d) => d);
     await r.c.exportTraffic('har');
     expect(r.dialogs[0]).toBe(path.join(root, 'demo_app.har'));

@@ -3,6 +3,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createAppErrors, createSourceLines, printedText } from '../../src/ui/appErrors';
+import { fileUri } from './platform';
 import { cleanUp, thrown, tmp } from './v0180.fakes';
 
 afterEach(() => {
@@ -22,7 +23,7 @@ describe('source lines behind an error', () => {
     fs.writeFileSync(path.join(dep, 'lib', 'dio.dart'), 'secret of a package\n');
     write('.dart_tool/package_config.json', JSON.stringify({
       configVersion: 2,
-      packages: [{ name: 'app', rootUri: '../', packageUri: 'lib/' }, { name: 'dio', rootUri: `file://${dep}`, packageUri: 'lib/' }],
+      packages: [{ name: 'app', rootUri: '../', packageUri: 'lib/' }, { name: 'dio', rootUri: fileUri(dep), packageUri: 'lib/' }],
     }));
     write('pubspec.yaml', 'name: app\n');
     write('lib/user.dart', "line one\r\n  name: json['name'] as String,\nlast");
@@ -34,7 +35,7 @@ describe('source lines behind an error', () => {
     const line = createSourceLines({ projectRoots: () => [root] });
     expect(line('package:app/user.dart', 1)).toBe('line one');
     expect(line('package:app/user.dart', 2)).toBe("  name: json['name'] as String,");
-    expect(line(`file://${root}/lib/user.dart`, 3)).toBe('last');
+    expect(line(fileUri(path.join(root, 'lib/user.dart')), 3)).toBe('last');
     for (const n of [0, -1, 4, NaN]) expect(line('package:app/user.dart', n)).toBeUndefined();
   });
 
@@ -47,7 +48,7 @@ describe('source lines behind an error', () => {
     write('lib/huge.dart', 'x\n'.repeat(1024 * 1024 + 1));
     write('lib/long.dart', 'y'.repeat(5000));
     const line = createSourceLines({ projectRoots: () => [root] });
-    for (const uri of [`file://${outside}`, outside, 'package:app/../../outside.txt', 'package:app/%2e%2e/%2e%2e/etc/passwd', 'package:app/link.dart', 'package:dio/dio.dart', `file://${dep}/lib/dio.dart`, 'dart:core', 'package:app/huge.dart', 'package:app/gone.dart', '', '\0', 'file:///dev/zero']) {
+    for (const uri of [fileUri(outside), outside, 'package:app/../../outside.txt', 'package:app/%2e%2e/%2e%2e/etc/passwd', 'package:app/link.dart', 'package:dio/dio.dart', fileUri(path.join(dep, 'lib/dio.dart')), 'dart:core', 'package:app/huge.dart', 'package:app/gone.dart', '', '\0', 'file:///dev/zero']) {
       expect(line(uri, 1), uri).toBeUndefined();
     }
     expect(line('package:app/long.dart', 1)).toHaveLength(1000);

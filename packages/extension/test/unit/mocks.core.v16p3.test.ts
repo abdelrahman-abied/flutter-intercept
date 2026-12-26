@@ -15,7 +15,7 @@ import { collectionParsers } from '../../src/mocks/parsers';
 import { InterceptProxyHost } from '../../src/proxyHost';
 import { SharedRulesCore } from '../../src/rules/core';
 import { nodeRulesFs } from '../../src/rules/service';
-import { FakeFs, FakeMemento, FILE, fakeValidateRule, ROOT } from './rules.fakes';
+import { FakeFs, fakeKey, FakeMemento, FILE, fakeValidateRule, ROOT } from './rules.fakes';
 
 // service.ts imports vscode; only its node fs adapter is used here
 vi.mock('vscode', () => ({}));
@@ -160,7 +160,7 @@ function makeCore(opts: { handler?: boolean; fs?: FakeFs | typeof nodeRulesFs; r
     saveStore: (folder, collection, entry) => sc.saveStore(folder, collection, entry),
     onStoreChange: (id, resource) => storeChanges.push([id, resource]),
     onAuthChange: (id) => authChanges.push(id),
-    watchFolder: (abs) => watchedFolders.push(abs),
+    watchFolder: (abs) => watchedFolders.push(fakeKey(abs)),
     now: () => clock,
     ...(opts.dynamic ? { dynamic: opts.dynamic } : {}),
   });

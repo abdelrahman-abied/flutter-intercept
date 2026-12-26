@@ -9,7 +9,6 @@
  * An error that the framework caught (building, layout, a gesture …) always counts. `tester.takeException()` and `throwsA` print
  * nothing. Linking runs when the run is over: the time of an error is when it was printed, for `testWidgets` the end of the test.
  */
-import * as fs from 'fs';
 import * as path from 'path';
 import { fileURLToPath } from 'url';
 import type { Exchange, StackFrame } from '@flutter-intercept/proxy';
@@ -19,6 +18,7 @@ import { hidePathKeys, hideQuotedText, type AppError, type ErrorEvidence, type E
 import type { CapturedError } from '../../extension/src/errors/console';
 import { linkError } from '../../extension/src/errors/link';
 import { cleanLine, cleanText, copyOf } from '../../extension/src/errors/text';
+import { insidePath, realPathSync } from '../../extension/src/source/paths';
 import { createSourceLines } from '../../extension/src/ui/appErrors';
 import { routeOf } from './summary';
 import { TestOutput, type OutputStream } from './testOutput';
@@ -156,22 +156,22 @@ function isTestResult(message: string): boolean {
 
 /** `lib/main.dart` for a file of the project: its URI, or a path as the reporters shorten it. */
 function projectPath(uri: string, roots: readonly string[]): string | undefined {
-  let found = [uri];
   if (uri.startsWith('file:///')) {
     try {
       const file = fileURLToPath(uri);
-      found = roots.map((r) => path.relative(r, file));
+      return roots.map((r) => insidePath(file, r)).find((p) => p !== undefined);
     } catch {
-      return undefined;
+      return undefined; // not a path of this system
     }
   } else if (/^[a-z][a-z-]*:/i.test(uri)) return undefined;
-  return found.map((p) => p.split(path.sep).join('/')).find((p) => !p.startsWith('../') && !path.isAbsolute(p));
+  const rel = uri.split(path.sep).join('/');
+  return rel.startsWith('../') || path.isAbsolute(rel) ? undefined : rel;
 }
 
 /** The project's folder as it was given and as it is on disk: Dart may print either. */
 function rootsOf(projectRoot: string): string[] {
   try {
-    return [...new Set([projectRoot, fs.realpathSync.native(projectRoot)])];
+    return [...new Set([projectRoot, realPathSync(projectRoot)])];
   } catch {
     return [projectRoot];
   }

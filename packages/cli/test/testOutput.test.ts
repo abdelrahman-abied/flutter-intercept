@@ -54,6 +54,18 @@ describe('TestOutput (CONTRACTS §27.6)', () => {
     expect(read(fixture('plain-test.txt'))[0]).toMatchObject({ message: expect.stringMatching(/^Expected: 'Bob'/), stack: expect.stringMatching(/^package:matcher /) });
   });
 
+  it('the same from Windows: CRLF, a drive in every path, and `\\` in the paths that the reporter shortens', () => {
+    const onWindows = (text: string) =>
+      text.replaceAll('file:///work/', 'file:///C:/work/').replace(/(?<!:\/)\/work\//g, 'C:/work/').replace(/^( *)integration_test\/(\S+ \d+:\d+)/gm, '$1integration_test\\$2').replaceAll('\n', '\r\n');
+    for (const name of ['widget-and-uncaught.txt', 'widget-and-uncaught.compact.txt', 'widget-and-uncaught.github.txt', 'widget-and-uncaught.machine.txt', 'plain-test.txt', 'plain-test.github.txt', 'plain-test.json.txt']) {
+      const text = fixture(name).toString('utf8');
+      const found = read(Buffer.from(onWindows(text)));
+      const plain = (s: string | undefined) => s?.replace(/file:\/\/\/C:/g, 'file://').replaceAll('C:/work/', '/work/').replaceAll('integration_test\\', 'integration_test/');
+      expect(found.map((e) => [title(e), plain(e.widget), plain(e.stack)]), name).toEqual(read(Buffer.from(text)).map((e) => [title(e), e.widget, e.stack]));
+      expect(found.length, name).toBeGreaterThan(0);
+    }
+  });
+
   it('gives the same errors however the output is cut, also inside a character', () => {
     for (const name of ['widget-and-uncaught.txt', 'widget-and-uncaught.compact.txt', 'widget-and-uncaught.github.txt', 'widget-and-uncaught.machine.txt', 'plain-test.txt', 'plain-test.github.txt']) {
       const text = fixture(name);

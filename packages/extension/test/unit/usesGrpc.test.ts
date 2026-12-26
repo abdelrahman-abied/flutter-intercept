@@ -5,13 +5,14 @@ import * as path from 'path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GRPC_DEFINE, rewriteDebugConfig, type RewriteContext } from '../../src/debug/rewrite';
 import { clearPackageConfigCache, resolveFrames, usesGrpc, type SourceFs } from '../../src/source/resolve';
+import { fileUri } from './platform';
 
 // Only shape-checked by the generator.
 const FAKE_CA = '-----BEGIN CERTIFICATE-----\nTUlJQ0FBQUE=\n-----END CERTIFICATE-----\n';
 const ROOT = path.resolve('/work/app');
 const cfgOf = (dir: string) => path.join(dir, '.dart_tool', 'package_config.json');
 const config = (packages: object[]) => JSON.stringify({ configVersion: 2, packages });
-const hosted = (name: string) => ({ name, rootUri: `file:///home/me/.pub-cache/hosted/pub.dev/${name}-1.0.0`, packageUri: 'lib/' });
+const hosted = (name: string) => ({ name, rootUri: fileUri(`/home/me/.pub-cache/hosted/pub.dev/${name}-1.0.0`), packageUri: 'lib/' });
 const app = { name: 'app', rootUri: '../', packageUri: 'lib/' };
 
 function fakeFs(files: Record<string, { text?: string; mtimeMs?: number }>) {
@@ -93,8 +94,8 @@ describe('usesGrpc', () => {
   it('a newer pubspec of a path dependency or of another member is enough; the pub cache and the SDK are not looked at', () => {
     const core = path.resolve('/work/core');
     const abs = path.resolve('/elsewhere/ui');
-    const packages = [app, { name: 'core', rootUri: '../../core', packageUri: 'lib/' }, { name: 'ui', rootUri: 'file:///elsewhere/ui' }, hosted('http'), { name: 'flutter', rootUri: 'file:///sdk/flutter/packages/flutter' }, { name: 'x', rootUri: 'file:///cache/x-1.0.0' }];
-    const text = JSON.stringify({ configVersion: 2, packages, flutterRoot: 'file:///sdk/flutter', pubCache: 'file:///cache' });
+    const packages = [app, { name: 'core', rootUri: '../../core', packageUri: 'lib/' }, { name: 'ui', rootUri: fileUri('/elsewhere/ui') }, hosted('http'), { name: 'flutter', rootUri: fileUri('/sdk/flutter/packages/flutter') }, { name: 'x', rootUri: fileUri('/cache/x-1.0.0') }];
+    const text = JSON.stringify({ configVersion: 2, packages, flutterRoot: fileUri('/sdk/flutter'), pubCache: fileUri('/cache') });
     const files = { [cfgOf(ROOT)]: { text, mtimeMs: 5 } };
     expect(usesGrpc(ROOT, fakeFs(files))).toBe(false);
     for (const f of [path.join(core, 'pubspec.yaml'), path.join(core, 'pubspec_overrides.yaml'), path.join(abs, 'pubspec.yaml')]) expect(usesGrpc(ROOT, fakeFs({ ...files, [f]: { mtimeMs: 6 } })), f).toBeUndefined();

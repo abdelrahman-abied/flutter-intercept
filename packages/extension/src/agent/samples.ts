@@ -11,6 +11,7 @@ import { JsonDouble, parseJsonSample } from '../codegen/json';
 import { parsePubspecDeps } from '../codegen/pubspec';
 import type { FixtureApi } from '../codegen/types';
 import type { ApiEndpoint, ContractResult, ContractViolation } from '../contract/types';
+import { insidePath, realRoot } from '../source/paths';
 import { isSensitiveField, REDACTED, redactBody, redactHeaders, redactSecretValues, redactUrl } from './redact';
 
 export const FINAL_STATES = new Set<Exchange['state']>(['completed', 'mocked', 'blocked', 'aborted', 'error']);
@@ -182,8 +183,7 @@ export function defaultFixtureName(method: string, template: string): string {
 /** `abs` relative to `root` with forward slashes, or undefined when outside it / not absolute. */
 export function projectRelative(abs: string | undefined, root: string | undefined): string | undefined {
   if (!abs || !root || !path.isAbsolute(abs)) return undefined;
-  const p = path.relative(root, abs);
-  return p && !p.startsWith('..') && !path.isAbsolute(p) ? p.split(path.sep).join('/') : undefined;
+  return (insidePath(abs, root) ?? insidePath(abs, realRoot(root))) || undefined; // a project open through a link: files are named by their real path
 }
 
 /**

@@ -57,7 +57,7 @@ describe('SidecarHost', () => {
   const logs: string[] = [];
 
   beforeAll(async () => {
-    tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fi-sidecar-')));
+    tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'fi-sidecar-')));
     project = path.join(tmp, 'demo_app');
     fs.mkdirSync(path.join(project, 'lib'), { recursive: true });
     fs.writeFileSync(path.join(project, 'pubspec.yaml'), 'name: demo_app\nenvironment:\n  sdk: ">=3.0.0 <4.0.0"\ndependencies:\n  flutter:\n    sdk: flutter\n');
@@ -174,14 +174,17 @@ describe('SidecarHost', () => {
     additionalArgs: args,
   });
 
-  /** Stable snapshot: project path, ports, hashes, tokens and pins replaced. */
+  /** Stable snapshot, the same on every system: project path, ports, hashes, tokens and pins replaced, paths with `/`. */
+  const inJson = (s: string) => JSON.stringify(s).slice(1, -1); // `\` is `\\` there
   const normalize = (r: PrepareLaunchResult) =>
     JSON.parse(
       JSON.stringify(r)
-        .split(project)
+        .split(inJson(project))
         .join('<project>')
-        .split(path.join(tmp, 'data'))
+        .split(inJson(path.join(tmp, 'data')))
         .join('<dataDir>')
+        .split(inJson(path.sep))
+        .join('/')
         .replace(/flutter-intercept-lan-[0-9a-f]{32}\.json/g, 'flutter-intercept-lan-<id>.json')
         .replace(/ENTRY_SHA=[0-9a-f]+/g, 'ENTRY_SHA=<sha>')
         .replace(/flutter-intercept:[A-Za-z0-9_-]{43}@/g, 'flutter-intercept:<token>@')
@@ -306,6 +309,43 @@ describe('SidecarHost', () => {
     link.answers['ui.confirm'] = () => 'Create';
     expect(await viewMsg({ type: 'openBodyFile', path: 'assets/mock.json', create: { content: '{}' } })).toEqual([]);
     expect(fs.readFileSync(path.join(project, 'assets/mock.json'), 'utf8')).toBe('{}');
+  });
+
+  it('a project opened through a link: its files are created and opened; a link that leads out of it is refused (CONTRACTS §28.5)', async () => {
+    const linked = path.join(tmp, 'linked_app');
+    const outside = path.join(tmp, 'outside');
+    const out = path.join(project, '.vscode', 'flutter-intercept', 'out');
+    fs.symlinkSync(project, linked, 'junction');
+    fs.mkdirSync(outside);
+    fs.writeFileSync(path.join(outside, 'there.json'), '{}');
+    fs.mkdirSync(path.dirname(out), { recursive: true });
+    fs.symlinkSync(outside, out, 'junction');
+    link.answers['ui.openFile'] = () => null;
+    link.answers['ui.confirm'] = () => 'Create';
+    const opened = () => link.requests.filter((q) => q.method === 'ui.openFile').length;
+    try {
+      for (const folder of [linked, project]) {
+        await host.handle('workspaceFolders', { workspaceFolders: [folder] });
+        const shared = (host as unknown as { shared: { bodyFilePath(rel: string): string | undefined } }).shared;
+        await vi.waitFor(() => expect(shared.bodyFilePath('x.json')).toBe(path.join(folder, 'x.json'))); // it reads the new folder first
+        const name = `${path.basename(folder)}.json`;
+        let before = opened();
+        expect(await viewMsg({ type: 'openBodyFile', path: `.vscode/flutter-intercept/${name}`, create: { content: '{"a":1}' } })).toEqual([]);
+        expect(fs.readFileSync(path.join(project, '.vscode', 'flutter-intercept', name), 'utf8')).toBe('{"a":1}');
+        expect(await viewMsg({ type: 'openBodyFile', path: `.vscode/flutter-intercept/${name}` })).toEqual([]);
+        expect(opened()).toBe(before + 2);
+        before = opened();
+        for (const m of [{ path: '.vscode/flutter-intercept/out/new.json', create: { content: '{}' } }, { path: '.vscode/flutter-intercept/out/there.json' }]) {
+          expect(await viewMsg({ type: 'openBodyFile', ...m }), m.path).toEqual([expect.objectContaining({ type: 'error' })]);
+        }
+        expect(opened()).toBe(before);
+        expect(fs.readdirSync(outside)).toEqual(['there.json']);
+      }
+    } finally {
+      await host.handle('workspaceFolders', { workspaceFolders: [project] });
+      fs.rmSync(out, { force: true, recursive: true });
+      fs.rmSync(linked, { force: true, recursive: true });
+    }
   });
 
   it('saves, opens and compares bodies through ui.save / ui.openFile / ui.diff — CONTRACTS §25.3, §25.5', async () => {

@@ -38,6 +38,7 @@ import { webLaunchUrlOf, webScreenshot } from './web/screenshot';
 import { PacServer } from './debug/pacServer';
 import { createWebServerNotice } from './debug/webServerNotice';
 import { createVmWatcher, matchesProxyExchange } from './vm';
+import { createFileInside } from './source/paths';
 import { checkSourcePath, packageRootsFor, resolveFrames } from './source/resolve';
 import { InterceptController, validateRule, validateRules } from './ui/controller';
 import { analyzeAuth } from './analysis/auth';
@@ -587,8 +588,7 @@ export function activate(context: vscode.ExtensionContext): FlutterInterceptApi 
   async function openWorkspaceFile(what: string, rel: string, create: { content: string } | undefined, secretProblem: (content: string) => string | undefined, ruleId?: string): Promise<boolean> {
     const abs = shared.bodyFilePath(rel, ruleId); // REVIEW-7 #6: the rule's own workspace folder
     if (!abs) throw new Error(`Not a valid ${what} path: ${rel}`);
-    const roots = (vscode.workspace.workspaceFolders ?? []).map((f) => fs.realpathSync(f.uri.fsPath));
-    const inside = (p: string) => roots.some((r) => p === r || p.startsWith(r + path.sep));
+    const folders = (vscode.workspace.workspaceFolders ?? []).map((f) => f.uri.fsPath);
     let created = false;
     if (create && fs.existsSync(abs) && what === 'script file') {
       // REVIEW-7 #1: never adopt a file that's already there (it may come from the repo) as the user's new script.
@@ -606,20 +606,10 @@ export function activate(context: vscode.ExtensionContext): FlutterInterceptApi 
         if (ok !== 'Create') return false;
       }
       // REVIEW-6 #7: never create anything outside the workspace or through a symlink, never overwrite.
-      const root = roots.find((r) => abs.startsWith(r + path.sep));
-      if (!root) throw new Error(`The ${what} must be inside the workspace.`);
-      let dir = root;
-      for (const seg of path.relative(root, path.dirname(abs)).split(path.sep).filter(Boolean)) {
-        dir = path.join(dir, seg);
-        if (fs.existsSync(dir)) {
-          if (fs.lstatSync(dir).isSymbolicLink() || !fs.statSync(dir).isDirectory()) throw new Error(`Refusing to create the ${what} through ${path.relative(root, dir)} (not a plain folder).`);
-        } else fs.mkdirSync(dir);
-      }
-      fs.writeFileSync(abs, create.content, { flag: 'wx' });
+      createFileInside(abs, folders, create.content, what, 'workspace');
       created = true;
     }
-    const real = checkSourcePath(abs, roots); // resolves symlinks; throws outside the workspace
-    if (!inside(real)) throw new Error(`The ${what} must be inside the workspace.`);
+    const real = checkSourcePath(abs, folders); // resolves symlinks; throws outside the workspace
     await vscode.window.showTextDocument(vscode.Uri.file(real), { preview: false });
     return created;
   }

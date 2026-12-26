@@ -4239,3 +4239,15 @@ export interface WsMockMessage { text?: string; base64?: string; delayMs?: numbe
 - `pid` could be the same on two devices: then `place` decides, and with two of them nothing is told apart that wasn't before.
 - The restart in Android Studio uses the Flutter plugin's own class; it isn't a public API. Missing or changed: the option isn't offered, with one log line.
 - An agent's check gives a running app bad answers: confirmation, the bar with Stop, GET only, and it ends as §26.9 says.
+
+## 28. v0.20.0 (2026-12-26)
+
+Plan: docs/PLAN.md "v0.20.0". The other sections come with their features.
+
+### 28.5 Systems
+- `.github/workflows/systems.yml`: unit tests on Windows; the packaged extension in a real VS Code with Dart-Code on Windows and Linux: a Dart program and the demo app on the desktop. While it is a trial its failure doesn't count.
+  When it passes, the Windows unit tests move to `ci.yml` and count.
+- A file's owner-only mode (0600) has no effect on Windows: the CA key and tokens there are protected by the user profile's own access list.
+
+- Paths (`extension/src/source/paths.ts`): both sides of an "is it inside the project" check go through `realPathSync` and are compared with `isInside` / `samePath`, which ignore case only on Windows (VS Code writes `d:`, the
+  real path is `D:`); keys made of paths use `pathKey`. Paths in output use `/`, except absolute paths as the user gave them.

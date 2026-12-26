@@ -12,6 +12,9 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import type { StackFrame } from '@flutter-intercept/proxy';
+import { insidePath, isInside, isUncPath, realPathSync, samePath } from './paths';
+
+export { isUncPath };
 
 export interface ResolvedFrame extends StackFrame {
   /** Absolute file path, when the frame's URI maps to a file. */
@@ -134,8 +137,7 @@ export function usesGrpc(root: string, f: SourceFs = realFs): boolean | undefine
   if (names.has('grpc') || names.has('connectrpc')) return true;
   if (found.dir !== project) {
     // A parent's config answers for this project only when it is its pub workspace, not some unrelated package above.
-    const rootHref = withSlash(pathToFileURL(project).href);
-    if (![...packages.values()].some((p) => p.rootUrl.href === rootHref)) return undefined;
+    if (![...packages.values()].some((p) => isFolder(p.rootUrl, project))) return undefined;
   }
   const files = [
     ...[project, found.dir].flatMap((d) => ['pubspec.yaml', 'pubspec_overrides.yaml', 'pubspec.lock'].map((n) => path.join(d, n))),
@@ -149,6 +151,14 @@ export function usesGrpc(root: string, f: SourceFs = realFs): boolean | undefine
     }
   }
   return false;
+}
+
+function isFolder(url: URL, folder: string): boolean {
+  try {
+    return samePath(fileURLToPath(url), folder);
+  } catch {
+    return false; // not a path of this system
+  }
 }
 
 function resolvePackageUri(uri: string, roots: string[], f: SourceFs): string | undefined {
@@ -185,22 +195,11 @@ function filePath(uri: string): string | undefined {
   }
 }
 
-/** `\\host\share\…`, `//host/share/…` or a Windows device path (`\\?\…`, `\\.\…`). */
-export function isUncPath(p: string): boolean {
-  return /^[\\/]{2}/.test(p);
-}
-
-function within(child: string, parent: string): boolean {
-  const rel = path.relative(parent, child);
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
-}
-
 /** Inside a project root, but not in a generated/tool directory of it (`.dart_tool`, `build`). */
 function isProjectFile(p: string, roots: string[]): boolean {
   return roots.some((root) => {
-    if (!within(p, root)) return false;
-    const first = path.relative(root, p).split(/[\\/]/)[0];
-    return first !== '.dart_tool' && first !== 'build';
+    const first = insidePath(p, root)?.split('/')[0];
+    return first !== undefined && first !== '.dart_tool' && first !== 'build';
   });
 }
 
@@ -224,10 +223,9 @@ export function projectRelative(p: string, roots: string[]): string | undefined 
   const abs = path.resolve(p);
   let best: string | undefined;
   for (const root of roots.map((r) => path.resolve(r))) {
-    if (within(abs, root) && (!best || root.length > best.length)) best = root;
+    if (isInside(abs, root) && (!best || root.length > best.length)) best = root;
   }
-  if (best === undefined) return undefined;
-  return path.relative(best, abs).split(path.sep).join('/');
+  return best === undefined ? undefined : insidePath(abs, best);
 }
 
 /**
@@ -254,7 +252,7 @@ export function packageRootsFor(projectRoots: string[], f: SourceFs = realFs): s
  * The real path of `p` if it is a local file inside one of `allowedRoots` (both sides resolved through
  * symlinks), else throws a readable Error. Stack frames come from the app, so a frame may name any file.
  */
-export function checkSourcePath(p: string, allowedRoots: string[], realpath: (p: string) => string = fs.realpathSync.native): string {
+export function checkSourcePath(p: string, allowedRoots: string[], realpath: (p: string) => string = realPathSync): string {
   const name = path.basename(p);
   if (isUncPath(p) || !path.isAbsolute(p)) throw new Error(`This frame points outside the workspace: ${name}`);
   let real: string;
@@ -272,6 +270,6 @@ export function checkSourcePath(p: string, allowedRoots: string[], realpath: (p:
       // a root that does not exist allows nothing
     }
   }
-  if (!roots.some((r) => !isUncPath(r) && within(real, r))) throw new Error(`This frame points outside the workspace: ${name}`);
+  if (!roots.some((r) => !isUncPath(r) && isInside(real, r))) throw new Error(`This frame points outside the workspace: ${name}`);
   return real;
 }

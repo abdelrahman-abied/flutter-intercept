@@ -48,7 +48,7 @@ describe('SidecarHost, 0.18.0', () => {
   };
 
   beforeAll(async () => {
-    tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fi-sidecar18-')));
+    tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'fi-sidecar18-')));
     project = path.join(tmp, 'demo_app');
     fs.mkdirSync(path.join(project, 'lib'), { recursive: true });
     fs.mkdirSync(path.join(project, '.dart_tool'));

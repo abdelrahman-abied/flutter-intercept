@@ -1,5 +1,6 @@
+import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { FakeFs, FakeMemento, FILE, fakeValidateRule, mock, ROOT } from './rules.fakes';
+import { FakeFs, fakeKey, FakeMemento, FILE, fakeValidateRule, mock, ROOT } from './rules.fakes';
 
 const vs = vi.hoisted(() => ({
   folders: [] as { name: string; uri: { fsPath: string; scheme: string } }[],
@@ -83,7 +84,7 @@ describe('createSharedRulesService', () => {
     const svc = create();
     await svc.ready;
     expect(svc.state().rules.map((r) => r.id)).toEqual(['shared:a']);
-    expect(vs.watchers.map((w) => [w.base, w.pattern])).toEqual([[ROOT, '{.vscode/flutter-intercept.json,pubspec.yaml,*/pubspec.yaml}']]);
+    expect(vs.watchers.map((w) => [fakeKey(w.base), w.pattern])).toEqual([[ROOT, '{.vscode/flutter-intercept.json,pubspec.yaml,*/pubspec.yaml}']]);
 
     const changes: string[][] = [];
     svc.onDidChange((s) => changes.push(s.rules.map((r) => r.id)));
@@ -118,8 +119,8 @@ describe('createSharedRulesService', () => {
     const bodyEvents: string[] = [];
     svc.onDidChangeBodyFile((p) => bodyEvents.push(p));
     expect(await svc.resolveBodyFile('m.json')).toBe('one');
-    const w = vs.watchers.find((x) => x.base === ROOT && x.pattern === '*')!;
-    const at = (p: string) => ({ fsPath: p, scheme: 'file' });
+    const w = vs.watchers.find((x) => fakeKey(x.base) === ROOT && x.pattern === '*')!;
+    const at = (p: string) => ({ fsPath: path.resolve(p), scheme: 'file' });
     fs.put(`${ROOT}/m.json`, 'two');
     w.change.forEach((l) => l(at(`${ROOT}/m.json`)));
     w.change.forEach((l) => l(at(`${ROOT}/m.json`)));
@@ -147,9 +148,9 @@ describe('createSharedRulesService', () => {
 
     const seen: { path: string; pending: number }[] = [];
     svc.onDidChangeBodyFile((p) => seen.push({ path: p, pending: svc.state().pendingApproval.length }));
-    const w = vs.watchers.find((x) => x.base === `${ROOT}/s` && x.pattern === '*')!;
+    const w = vs.watchers.find((x) => fakeKey(x.base) === `${ROOT}/s` && x.pattern === '*')!;
     fs.put(`${ROOT}/s/a.js`, 'function onRequest() { /* changed */ }');
-    w.change.forEach((l) => l({ fsPath: `${ROOT}/s/a.js`, scheme: 'file' }));
+    w.change.forEach((l) => l({ fsPath: path.resolve(`${ROOT}/s/a.js`), scheme: 'file' }));
     await vi.advanceTimersByTimeAsync(300);
     await vi.waitFor(() => expect(seen).toEqual([{ path: 's/a.js', pending: 1 }]));
     await expect(svc.resolveScriptFile('s/a.js', 'shared:s')).rejects.toThrow('is not approved for this shared rule');
@@ -174,9 +175,9 @@ describe('createSharedRulesService', () => {
     // a change from outside: the watcher reloads (holding the rule) before onDidChangeBodyFile fires
     const seen: number[] = [];
     svc.onDidChangeBodyFile(() => seen.push(svc.state().pendingApproval.length));
-    const w = vs.watchers.find((x) => x.base === `${ROOT}/s` && x.pattern === '*')!;
+    const w = vs.watchers.find((x) => fakeKey(x.base) === `${ROOT}/s` && x.pattern === '*')!;
     fs.put(`${ROOT}/s/p.js`, 'function onRequest() { /* pulled */ }');
-    w.change.forEach((l) => l({ fsPath: `${ROOT}/s/p.js`, scheme: 'file' }));
+    w.change.forEach((l) => l({ fsPath: path.resolve(`${ROOT}/s/p.js`), scheme: 'file' }));
     await vi.advanceTimersByTimeAsync(300);
     await vi.waitFor(() => expect(seen).toEqual([1]));
     expect(await svc.noteScriptFileSaved(`${ROOT}/s/p.js`)).toBe(true);
@@ -205,11 +206,11 @@ describe('createSharedRulesService', () => {
     svc.onDidChangeBodyFile((p) => bodyEvents.push(p));
     await svc.resolveBodyFile('mocks/[id].json');
     await svc.resolveBodyFile('**/*').catch(() => undefined);
-    const patterns = vs.watchers.slice(1).map((w) => [w.base, w.pattern]);
+    const patterns = vs.watchers.slice(1).map((w) => [fakeKey(w.base), w.pattern]);
     expect(patterns).toEqual([[`${ROOT}/mocks`, '*'], [`${ROOT}/**`, '*']]);
     const w = vs.watchers[1];
-    w.change.forEach((l) => l({ fsPath: `${ROOT}/mocks/i.json`, scheme: 'file' })); // "[id]" as a glob would match this
-    w.change.forEach((l) => l({ fsPath: `${ROOT}/mocks/[id].json`, scheme: 'file' }));
+    w.change.forEach((l) => l({ fsPath: path.resolve(`${ROOT}/mocks/i.json`), scheme: 'file' })); // "[id]" as a glob would match this
+    w.change.forEach((l) => l({ fsPath: path.resolve(`${ROOT}/mocks/[id].json`), scheme: 'file' }));
     await vi.advanceTimersByTimeAsync(300);
     expect(bodyEvents).toEqual(['mocks/[id].json']);
     svc.dispose();

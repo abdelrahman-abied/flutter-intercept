@@ -355,7 +355,8 @@ describe("values of the app's message in a reply", () => {
     c.app.send(JSON.stringify({ a: 'x'.repeat(130 * KB) }));
     c.app.send(JSON.stringify({ a: 'é'.repeat(70 * KB) })); // in bytes
     c.app.send('{"a":"s"}');
-    expect(await c.has(4)).toEqual(['ss', 'after', 'after', 'after']);
+    // Lists run side by side (`say` in src/ws-mock.ts): an `after` may come before the 'ss' of a later message, but each comes once.
+    expect((await c.has(4)).sort()).toEqual(['after', 'after', 'after', 'ss']);
     expect(notesOf(c.ex())).toMatch(/not sent: with the values .* over 256 KB/);
   });
 

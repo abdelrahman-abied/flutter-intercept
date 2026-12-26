@@ -18,6 +18,7 @@ import type { StoreSettingsLink } from '../../extension/src/mocks/link';
 import type { CollectionLink } from '../../extension/src/mocks/types';
 import type { RulesFs } from '../../extension/src/rules/bodyFile';
 import type { ValidateRule } from '../../extension/src/rules/file';
+import { realPathSync } from '../../extension/src/source/paths';
 import type { SharedRulesState } from '../../extension/src/rules/types';
 import type { Memento } from './state';
 
@@ -42,7 +43,7 @@ export const nodeRulesFs: RulesFs = {
   },
   stat: (p) => fs.promises.stat(p),
   readdir: (p) => fs.promises.readdir(p, { withFileTypes: true }),
-  realpathSync: (p) => fs.realpathSync.native(p),
+  realpathSync: (p) => realPathSync(p),
 };
 
 type Listener<T> = (v: T) => void;

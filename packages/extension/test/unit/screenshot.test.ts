@@ -17,6 +17,7 @@ import {
   takeScreenshotWith,
   type ScreenshotDeps,
 } from '../../src/screenshot';
+import { expectMode, WINDOWS } from './platform';
 
 /** A minimal valid PNG of w×h (one grey pixel row repeated). */
 function png(w: number, h: number): Buffer {
@@ -218,7 +219,7 @@ describe('takeScreenshot (CONTRACTS §13.8)', () => {
     expect(args.slice(0, 8)).toEqual(['devicectl', 'device', 'capture', 'screenshot', '--quiet', '--device', udid, '--destination']);
     expect(path.basename(args[8])).toBe('screenshot.png');
     expect(fs.existsSync(path.dirname(args[8]))).toBe(false);
-    expect(fs.statSync(shot.path).mode & 0o777).toBe(0o600);
+    expectMode(shot.path, 0o600);
   });
 
   it('physical iPhone: idevicescreenshot when devicectl fails (older Xcode), VM route first', async () => {
@@ -249,7 +250,8 @@ describe('takeScreenshot (CONTRACTS §13.8)', () => {
     expect(linux.execs).toEqual([]);
   });
 
-  it('locateIdeviceScreenshot: PATH, then Homebrew; never Flutter\'s x86_64 copy', () => {
+  // only a Mac looks for it, and a Mac's PATH and folders can't be written with Windows' path rules
+  it.skipIf(WINDOWS)('locateIdeviceScreenshot: PATH, then Homebrew; never Flutter\'s x86_64 copy', () => {
     const has = new Set(['/flutter/bin/cache/artifacts/libimobiledevice/idevicescreenshot', '/opt/homebrew/bin/idevicescreenshot']);
     const exists = (p: string) => has.has(p);
     expect(locateIdeviceScreenshot({ env: { PATH: '/flutter/bin/cache/artifacts/libimobiledevice:/usr/bin' }, platform: 'darwin', exists })).toBe('/opt/homebrew/bin/idevicescreenshot');
@@ -279,10 +281,8 @@ describe('takeScreenshot (CONTRACTS §13.8)', () => {
 
   it('REVIEW-7 #13: files 0600 in a 0700 folder', async () => {
     const shot = await takeScreenshotWith({ sessionId: 's', deviceId: 'macos', projectRoot: root }, fake(), { now: () => NOW });
-    if (process.platform !== 'win32') {
-      expect(fs.statSync(shot.path).mode & 0o777).toBe(0o600);
-      expect(fs.statSync(path.dirname(shot.path)).mode & 0o777).toBe(0o700);
-    }
+    expectMode(shot.path, 0o600);
+    expectMode(path.dirname(shot.path), 0o700);
   });
 
   it('REVIEW-7 #13: keeps only the newest MAX_SCREENSHOTS of our own files', async () => {

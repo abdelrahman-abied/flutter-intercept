@@ -62,6 +62,7 @@ import {
   ValidateRule,
 } from './file';
 import { approvalReason, approvalReasons, bodyFileSecretProblem, cleanText, matchLabel, ruleLabel, scriptFileSecretProblem, secretProblem } from './policy';
+import { isInside } from '../source/paths';
 
 /** workspaceState: `{ [folder path]: approved rule hashes[] }`. */
 export const APPROVALS_KEY = 'flutterIntercept.sharedRulesApprovedRules';
@@ -202,11 +203,6 @@ const emptyState = (): SharedRulesState => ({ rules: [], problems: [], pendingAp
 
 function errno(e: unknown): string | undefined {
   return (e as NodeJS.ErrnoException | undefined)?.code;
-}
-
-function within(child: string, parent: string): boolean {
-  const rel = path.relative(parent, child);
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 }
 
 /** Shared rules first, then personal ones (a personal rule can't reuse a shared id: such a one is dropped). */
@@ -561,7 +557,7 @@ export class SharedRulesCore {
     } catch {
       return { missing: true };
     }
-    if (!within(real, root)) throw new Error(`${folder.label}: points outside the workspace folder (symbolic link); ignored`);
+    if (!isInside(real, root)) throw new Error(`${folder.label}: points outside the workspace folder (symbolic link); ignored`);
     if (!st.isFile()) throw new Error(`${folder.label}: is not a regular file`);
     if (st.size > MAX_SHARED_FILE_BYTES) throw new Error(`${folder.label}: larger than 5 MB; ignored`);
     const bytes = await fs.readFile(real);
@@ -839,7 +835,7 @@ export class SharedRulesCore {
         await fs.mkdir(cur);
         real = fs.realpathSync(cur);
       }
-      if (!within(real, realRoot)) throw new Error(`${path.relative(root, cur)} points outside the workspace folder (symbolic link); not written`);
+      if (!isInside(real, realRoot)) throw new Error(`${path.relative(root, cur)} points outside the workspace folder (symbolic link); not written`);
     }
   }
 
@@ -945,7 +941,7 @@ export class SharedRulesCore {
       const f = this.folderStates.find((st) => st.folder.info.path === folderPath);
       if (!f) throw new Error('That workspace folder is no longer open');
       const target = path.resolve(folderPath, rel);
-      if (!within(target, folderPath)) throw new Error(`${rel} is outside the workspace folder; not written`);
+      if (!isInside(target, folderPath)) throw new Error(`${rel} is outside the workspace folder; not written`);
       await this.atomicWrite(f.folder, text, target);
     });
   }
@@ -1067,7 +1063,7 @@ export class SharedRulesCore {
 
   private async readWorkspaceFile(rel: string, folder: string, spec: WorkspaceFileSpec): Promise<string> {
     const syntax = bodyFileSyntaxError(rel);
-    if (!syntax && within(bodyFileLocation(rel, folder), folder)) this.deps.watchBodyFile?.(folder, rel.replace(/\\/g, '/'));
+    if (!syntax && isInside(bodyFileLocation(rel, folder), folder)) this.deps.watchBodyFile?.(folder, rel.replace(/\\/g, '/'));
     const { real, size, mtimeMs } = await checkWorkspaceFile(rel, folder, this.workspaceRoots(), this.deps.fs, spec);
     const cached = this.bodyCache.get(real);
     if (cached && cached.size === size && cached.mtimeMs === mtimeMs) return cached.text;

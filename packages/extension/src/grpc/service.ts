@@ -262,7 +262,7 @@ export function scrubAbsolutePaths(text: string, show: (absPath: string) => stri
     let abs = p;
     if (abs.startsWith('file://')) {
       try {
-        abs = decodeURIComponent(new URL(abs).pathname);
+        abs = decodeURIComponent(new URL(abs).pathname).replace(/^\/(?=[A-Za-z]:)/, ''); // file:///C:/…
       } catch {
         abs = abs.slice('file://'.length);
       }

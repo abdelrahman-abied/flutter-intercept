@@ -87,6 +87,7 @@ import {
   type StoreOp,
 } from './types';
 import type { CollectionEndpointView, CollectionPatch, CollectionStatus, DriftChange, DriftView, StoreAuthStatus, StoreOpView, StorePatch, StoreResourceView, StoreStatus } from '../ui/protocol';
+import { insidePath, isInside, samePath } from '../source/paths';
 
 export const ENABLED_KEY = 'flutterIntercept.collectionsEnabled';
 /** CONTRACTS §21.15: `{ [folder\0id]: { selected?: {key: name}, off?: {key: boolean}, unmatched? } }`. */
@@ -681,7 +682,7 @@ export class MockCollectionsCore {
     } catch {
       throw new Error('The workspace folder is no longer there');
     }
-    if (plain !== top.real) throw new Error(`${rel} goes through a symbolic link; a Bruno collection is only read as plain files in the project`);
+    if (!samePath(plain, top.real)) throw new Error(`${rel} goes through a symbolic link; a Bruno collection is only read as plain files in the project`);
     const yml = /\.yml$/i.test(rel);
     const rootFile = yml ? 'opencollection.yml' : 'bruno.json';
     const requestFile = yml ? /\.yml$/i : /\.bru$/i;
@@ -718,7 +719,7 @@ export class MockCollectionsCore {
         } catch {
           continue; // gone, or a dangling link
         }
-        if (real !== abs) {
+        if (!samePath(real, abs)) {
           // a symbolic link (to a file or a folder, inside or outside the project): never followed
           if (links++ < 5) problems.push(`${relPath} is a symbolic link (not read)`);
           continue;
@@ -2488,9 +2489,9 @@ export class MockCollectionsCore {
         break;
       }
       // a symbolic link anywhere on the way (the file too) is refused, wherever it points
-      if (real !== expected) throw new Error(`${cut(rel, 120)} goes through a symbolic link; snapshots are only read and written as plain files in the project`);
+      if (!samePath(real, expected)) throw new Error(`${cut(rel, 120)} goes through a symbolic link; snapshots are only read and written as plain files in the project`);
     }
-    if (exists && !within(real, realFolder)) throw new Error(`${cut(rel, 120)} is outside the workspace folder`);
+    if (exists && !isInside(real, realFolder)) throw new Error(`${cut(rel, 120)} is outside the workspace folder`);
     return { abs: path.join(folder, norm), exists };
   }
 
@@ -2936,9 +2937,7 @@ export class MockCollectionsCore {
     const bom = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
     let rel: string | undefined;
     try {
-      const root = this.deps.fs.realpathSync(e.folderPath);
-      const r = path.relative(root, st.real);
-      rel = r && !r.startsWith('..') && !path.isAbsolute(r) ? r.split(path.sep).join('/') : undefined;
+      rel = insidePath(st.real, this.deps.fs.realpathSync(e.folderPath)) || undefined;
     } catch {
       rel = undefined;
     }
@@ -3084,11 +3083,6 @@ export function copyRefusal(fileName: string, format: CollectionFormat): string 
   const shown = cleanLine(fileName, 120);
   if (isBrunoLinkFile(fileName)) return `${shown} is outside the project. A Bruno collection is a folder: put the folder in the project (e.g. api/), then choose its ${/\.yml$/i.test(fileName) ? 'opencollection.yml' : 'bruno.json'}.`;
   return `${shown} is outside the project. Put the ${formatLabel(format)} file in the project (e.g. api/) and choose it there: a copy without credentials can't be made for this format yet.`;
-}
-
-function within(child: string, parent: string): boolean {
-  const rel = path.relative(parent, child);
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 }
 
 /** Resources and records in a snapshot's `resources`. */

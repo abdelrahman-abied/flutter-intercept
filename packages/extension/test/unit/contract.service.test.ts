@@ -180,8 +180,8 @@ describe('ContractIndex + checkExchange (demo app, real generated code)', () => 
   });
 
   it('reindexes only what changed (mtime) and relinks when the owner changes', async () => {
-    const g = '/mem/lib/a.g.dart';
-    const o = '/mem/lib/a.dart';
+    const g = path.resolve('/mem/lib/a.g.dart');
+    const o = path.resolve('/mem/lib/a.dart');
     const mfs = memFs(
       { [g]: "part of 'a.dart';\nA _$AFromJson(Map<String, dynamic> json) => A(x: json['x'] as String);", [o]: 'class A {\n  final String x;\n}' },
       { [g]: 1, [o]: 1 },

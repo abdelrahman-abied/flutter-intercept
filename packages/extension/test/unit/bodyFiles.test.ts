@@ -20,6 +20,7 @@ import {
   saveBytesAs,
   TRUNCATED_NOT_OPENABLE,
 } from '../../src/ui/bodyFiles';
+import { expectMode, tempRoot } from './platform';
 import { TIME_SCALE } from './timing';
 
 const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from([0xff, 0x00, 0x80])]);
@@ -47,7 +48,7 @@ const res = (bytes: Buffer | string, contentType?: string, headers: Record<strin
 
 const tmpDirs: string[] = [];
 const tmp = () => {
-  const d = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fi-body-')));
+  const d = tempRoot('fi-body-');
   tmpDirs.push(d);
   return d;
 };
@@ -193,11 +194,11 @@ describe('saveBytesAs', () => {
     expect(dialogs).toEqual([file]);
     expect(warnings).toEqual([]);
     expect(fs.readFileSync(file)).toEqual(PNG);
-    if (posix) expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+    expectMode(file, 0o600);
     fs.chmodSync(file, 0o644);
     await saveBytesAs('a.png', PDF, d);
     expect(fs.readFileSync(file)).toEqual(PDF);
-    if (posix) expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+    expectMode(file, 0o600);
   });
 
   it('confirms a file git would commit; declined or cancelled = nothing written', async () => {
@@ -259,7 +260,7 @@ describe('PreviewFiles', () => {
     expect(path.dirname(a.file)).toBe(dir);
     expect(path.basename(a.file)).toMatch(/^evil-fi[0-9a-f]{16}\.png$/);
     expect(fs.readFileSync(a.file)).toEqual(PNG);
-    if (posix) expect(fs.statSync(a.file).mode & 0o777).toBe(0o600);
+    expectMode(a.file, 0o600);
     expect((await open(p, res(PDF, 'application/pdf'))).file).toMatch(/\.pdf$/);
     // the same body again: the same file
     expect((await open(p, res(PNG, undefined, {}, 'https://a.test/evil'))).file).toBe(a.file);

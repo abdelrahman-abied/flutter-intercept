@@ -28,6 +28,7 @@ import {
 import { isYamlFile, parseYaml } from '../../extension/src/mocks/yaml';
 import { readOnlyRulesFs } from './rules';
 import { storeHandlerId, tally, type CollectionStore, type StoreChanges } from './stores';
+import { samePath } from '../../extension/src/source/paths';
 
 const COLLECTION_FILE_SPEC: WorkspaceFileSpec = { what: 'collection file', maxBytes: COLLECTION_LIMITS.fileBytes, maxLabel: '20 MB' };
 const ENVIRONMENT_FILE_SPEC: WorkspaceFileSpec = { what: 'environment file', maxBytes: 5 * 1024 * 1024, maxLabel: '5 MB' };
@@ -276,7 +277,7 @@ async function inspectCliCollection(rawFile: string, cwd: string, files: RulesFs
       if (!brunoSt?.isFile()) continue;
       abs = path.join(folder, name);
       st = brunoSt;
-      label = path.join(rawFile, name);
+      label = path.join(rawFile, name).split(path.sep).join('/');
       found = true;
       break;
     }
@@ -288,7 +289,7 @@ async function inspectCliCollection(rawFile: string, cwd: string, files: RulesFs
     const folderPath = files.realpathSync(path.dirname(abs));
     const rel = path.basename(abs);
     const real = files.realpathSync(abs);
-    if (path.join(folderPath, rel) !== real) {
+    if (!samePath(path.join(folderPath, rel), real)) {
       throw new Error(`${label} goes through a symbolic link; a Bruno collection is only read as plain files in the project`);
     }
     const text = decodeWorkspaceFile(await files.readFile(real), label, COLLECTION_FILE_SPEC);
@@ -645,7 +646,7 @@ export async function loadCollections(o: LoadCollectionsOptions): Promise<Loaded
       const virtName = 'cli-snapshot';
       vfs.add(target.tr.entryFolder, `${SNAPSHOTS_DIR}/${target.status.id}/${virtName}.json`, Buffer.from(file.text, 'utf8'));
       target.tr.storeLink.snapshot = virtName;
-      startsFromByCol.set(target.status.id, arg);
+      startsFromByCol.set(target.status.id, arg.split(path.sep).join('/'));
       strictSnapshotCols.set(target.status.id, arg);
       await core.reload();
     }

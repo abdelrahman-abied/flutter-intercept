@@ -12,6 +12,7 @@ import { readOnlyReason, validateRule } from '../ui/controller';
 import { agentView, redactText, redactUrl } from './redact';
 import { scrubAbsolutePaths, type GrpcDeps } from '../grpc/service';
 import type { GrpcSchema } from '../grpc/types';
+import { insidePath, realRoot } from '../source/paths';
 import { AGENT_RULE_ID, AgentToolError, ToolResult, TRIGGER_WINDOW_MS } from './types';
 import { AGENT_RULE_PREFIX, sensitiveQueryProbe, compileFilter, hasScript } from './shared';
 import type { AgentApiDeps, ExchangeFilter } from './shared';
@@ -109,7 +110,7 @@ export class AgentContext {
     } catch {
       home = '';
     }
-    return this.text(scrubAbsolutePaths(String(t), (abs) => this.projectPath(abs) ?? (path.basename(abs) || '…'), [root ?? '', home]));
+    return this.text(scrubAbsolutePaths(String(t), (abs) => this.projectPath(abs) ?? (path.basename(abs) || '…'), [root ?? '', root ? realRoot(root) : '', home]));
   }
 
   find(id: string): Exchange {
@@ -238,8 +239,8 @@ export class AgentContext {
   projectPath(p: string | undefined): string | undefined {
     const root = this.deps.projectRoot();
     if (!p || !root) return undefined;
-    const rel = path.relative(root, p);
-    return rel && !rel.startsWith('..') && !path.isAbsolute(rel) ? rel.split(path.sep).join('/') : undefined;
+    const rel = insidePath(p, root) ?? insidePath(p, realRoot(root));
+    return rel || undefined;
   }
 
   /** gRPC deps, or a readable tool error when gRPC support is missing or off. */

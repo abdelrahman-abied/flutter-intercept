@@ -21,6 +21,7 @@ import {
   validDataPath,
   XCRUN,
 } from '../../src/iosSimTrust';
+import { expectMode, WINDOWS } from './platform';
 
 const UDID = '0F0F0F0F-1111-4222-8333-444455556666'; // made up (never a real device id)
 const OTHER = '11111111-2222-3333-4444-555555555555';
@@ -568,7 +569,8 @@ describe('REVIEW-13 hardening', () => {
     expect(scrubPaths("iPhone 17 isn't a booted iOS Simulator. Nothing was changed.")).toBe("iPhone 17 isn't a booted iOS Simulator. Nothing was changed.");
   });
 
-  it('problems in state() and results carry no absolute paths', async () => {
+  // simulators exist on a Mac only, so only its paths are looked for in the texts
+  it.skipIf(WINDOWS)('problems in state() and results carry no absolute paths', async () => {
     const mac = fakeMac([{ ...booted(), schema: false }]);
     const { trust } = make(mac);
     const r = await trust.ensure(UDID, { sessionId: 's' });
@@ -616,8 +618,8 @@ describe('REVIEW-13 hardening', () => {
         expect(store.get()).toEqual([]);
         await store.set([rec]);
         expect(store.get()).toEqual([rec]);
-        expect(fs.statSync(file).mode & 0o777).toBe(0o600);
-        expect(fs.statSync(path.dirname(file)).mode & 0o077).toBe(0);
+        expectMode(file, 0o600);
+        expectMode(path.dirname(file), 0o700);
         expect(fs.readdirSync(path.dirname(file))).toEqual(['sim-trust.json']);
       } finally {
         cleanup();

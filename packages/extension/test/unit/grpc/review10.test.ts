@@ -61,7 +61,7 @@ describe('problem texts (REVIEW-10 #4)', () => {
   const complex = { path: path.join(root, 'complex.pb.dart'), text: ';'.repeat(2_000_001) };
   const absImport = {
     path: path.join(root, 'abs.pb.dart'),
-    text: `import '${root}/gone.pb.dart' as $9;\nclass Abs extends $pb.GeneratedMessage { static final $pb.BuilderInfo _i = $pb.BuilderInfo('Abs', package: const $pb.PackageName('p'))..aOM<$9.Gone>(1, 'g', subBuilder: $9.Gone.create); }`,
+    text: `import '${root.split(path.sep).join('/')}/gone.pb.dart' as $9;\nclass Abs extends $pb.GeneratedMessage { static final $pb.BuilderInfo _i = $pb.BuilderInfo('Abs', package: const $pb.PackageName('p'))..aOM<$9.Gone>(1, 'g', subBuilder: $9.Gone.create); }`,
   };
   const all = [...files, broken, huge, complex, absImport];
 

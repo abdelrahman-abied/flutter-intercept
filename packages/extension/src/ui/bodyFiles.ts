@@ -15,6 +15,7 @@ import { parseMultipart, sniffType } from '@flutter-intercept/proxy/multipart';
 import { ensureDirInside, EXPORT_DIR } from '../agent/har';
 import { ownHeaderEntries } from '../agent/redact';
 import { gitIgnoreStatus, type GitignoreFs } from '../recordings/gitignore';
+import { realPath, realPathSync, samePath } from '../source/paths';
 
 export type SniffedType = NonNullable<ReturnType<typeof sniffType>>;
 export type PreviewType = Exclude<SniffedType, 'avif'>;
@@ -173,7 +174,7 @@ export const nodeGitFs: GitignoreFs = {
 /** The real path of `file` (it need not exist yet): its folder's real path + its name. */
 export async function realTarget(file: string): Promise<string> {
   try {
-    return path.join(await fs.promises.realpath(path.dirname(file)), path.basename(file));
+    return path.join(await realPath(path.dirname(file)), path.basename(file));
   } catch {
     return path.resolve(file);
   }
@@ -243,12 +244,12 @@ const OUR_FILE = /-fi[0-9a-f]{16}\.(?:png|jpg|gif|webp|bmp|ico|pdf)$/;
 /** The preview folder when it is there and every step to it is a real folder; never creates it. */
 function existingPreviewDir(root: string): string | undefined {
   try {
-    let cur = fs.realpathSync.native(root);
+    let cur = realPathSync(root);
     for (const seg of PREVIEW_DIR.split(path.sep)) {
       cur = path.join(cur, seg);
       if (!fs.lstatSync(cur).isDirectory()) return undefined; // a symlink isn't one
     }
-    return fs.realpathSync.native(cur) === cur ? cur : undefined;
+    return samePath(realPathSync(cur), cur) ? cur : undefined;
   } catch {
     return undefined;
   }

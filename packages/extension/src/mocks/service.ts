@@ -32,6 +32,7 @@ import {
 import { isBrunoLinkFile } from './link';
 import { cleanLine } from './limit';
 import type { CollectionEndpointView, CollectionPatch, CollectionStatus, DriftView, StoreOpView, StorePatch, StoreStatus } from '../ui/protocol';
+import { insidePath, pathKey } from '../source/paths';
 
 export interface MockCollectionsDeps {
   shared: SharedRulesHost;
@@ -136,11 +137,6 @@ const MAX_DIFF_DOCS = 10;
 
 const MAX_WATCHED_DIRS = 64;
 
-function inside(child: string, parent: string): boolean {
-  const rel = path.relative(parent, child);
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
-}
-
 export function createMockCollectionsService(deps: MockCollectionsDeps): MockCollectionsHost {
   const log = deps.log ?? (() => undefined);
   const debounceMs = deps.debounceMs ?? 300;
@@ -173,13 +169,13 @@ export function createMockCollectionsService(deps: MockCollectionsDeps): MockCol
       void reload();
     }, debounceMs);
   };
+  // by key: the files in use are real paths (`D:\app\x`), VS Code reports them as `d:\app\x` (CONTRACTS §28.5)
   const onFileEvent = (uri: vscode.Uri) => {
-    const abs = path.resolve(uri.fsPath);
-    const w = dirWatchers.get(path.dirname(abs));
-    if (w && (w.all || w.files.has(abs))) scheduleReload();
+    const w = dirWatchers.get(pathKey(path.dirname(uri.fsPath)));
+    if (w && (w.all || w.files.has(pathKey(uri.fsPath)))) scheduleReload();
   };
   const watchDir = (dir: string) => {
-    let entry = dirWatchers.get(dir);
+    let entry = dirWatchers.get(pathKey(dir));
     if (!entry) {
       if (dirWatchers.size >= MAX_WATCHED_DIRS) return undefined;
       const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(dir), '*'));
@@ -187,13 +183,13 @@ export function createMockCollectionsService(deps: MockCollectionsDeps): MockCol
       watcher.onDidChange(onFileEvent);
       watcher.onDidDelete(onFileEvent);
       entry = { watcher, files: new Set() };
-      dirWatchers.set(dir, entry);
+      dirWatchers.set(pathKey(dir), entry);
     }
     return entry;
   };
   const watchFile = (abs: string) => {
     if (disposed) return;
-    watchDir(path.dirname(abs))?.files.add(abs);
+    watchDir(path.dirname(abs))?.files.add(pathKey(abs));
   };
   /** CONTRACTS §24.4: a folder of a Bruno collection (past the cap of watched directories: reloads on the next change elsewhere). */
   const watchFolder = (abs: string) => {
@@ -362,10 +358,8 @@ export function createMockCollectionsService(deps: MockCollectionsDeps): MockCol
       return undefined;
     }
     try {
-      let rel: string;
-      if (inside(real, realRoot)) {
-        rel = path.relative(realRoot, real).split(path.sep).join('/');
-      } else {
+      let rel = insidePath(real, realRoot);
+      if (rel === undefined) {
         // CONTRACTS §24.4: a Bruno collection is a folder — never copied
         if (isBrunoLinkFile(path.basename(real))) throw new Error(copyRefusal(path.basename(real), 'bruno'));
         const st = await files.stat(real);

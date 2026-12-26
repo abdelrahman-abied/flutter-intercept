@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { displayCommand, maskArgs, quoteCmdArg, spawnPlan } from '../src/command';
+import { displayCommand, displayQuote, maskArgs, quoteCmdArg, spawnPlan } from '../src/command';
 
 describe('maskArgs (REVIEW-7 #10)', () => {
   it('masks user dart-define values in every form, keeps ours', () => {
@@ -18,7 +18,15 @@ describe('maskArgs (REVIEW-7 #10)', () => {
     const shown = displayCommand('flutter', ['test', '--header=Authorization: Bearer abcdef0123456789abcdef', 'https://x.test/?token=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2ln']);
     expect(shown).not.toContain('abcdef0123456789abcdef');
     expect(shown).not.toContain('eyJhbGci');
-    expect(displayCommand('flutter', ['test', 'a b'])).toBe("flutter test 'a b'");
+  });
+
+  it('is quoted for the shell it can be pasted into: sh, and cmd or PowerShell on Windows', () => {
+    expect(displayCommand('flutter', ['test', 'a b'])).toBe(process.platform === 'win32' ? 'flutter test "a b"' : "flutter test 'a b'");
+    const shown = (arg: string) => (['darwin', 'linux', 'win32'] as const).map((p) => displayQuote(arg, p));
+    expect(shown('.dart_tool/x/entry.dart')).toEqual(Array(3).fill('.dart_tool/x/entry.dart'));
+    expect(shown("it's a b")).toEqual(["'it'\\''s a b'", "'it'\\''s a b'", '"it\'s a b"']);
+    expect(shown('.dart_tool\\x\\entry.dart')).toEqual(["'.dart_tool\\x\\entry.dart'", "'.dart_tool\\x\\entry.dart'", '.dart_tool\\x\\entry.dart']);
+    for (const arg of ['a b\\', 'say "hi"', 'a&b', '50%', '']) expect(splitArgv(displayQuote(arg, 'win32')), arg).toEqual([arg]);
   });
 });
 

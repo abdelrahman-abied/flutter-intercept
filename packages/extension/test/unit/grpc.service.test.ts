@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { discoverGrpcFiles, isGrpcSchemaPath, MAX_GRPC_FILE_BYTES, parsePackageDirs, type GrpcDirent, type GrpcFs } from '../../src/grpc/discovery';
 import { createGrpcSchemaService, scrubAbsolutePaths, decodeGrpcMessages, grpcCodeName, grpcMethodFromGlob, grpcMethodPath, grpcMockEncoder, hexOf, normalizeMethodName, rawToJson } from '../../src/grpc/service';
 import type { GrpcSourceFile } from '../../src/grpc/types';
+import { fileUri } from './platform';
 import { fakeCodec, fakeGrpc, grpcCall, pb, pb64 } from './grpc.fakes';
 
 /** An in-memory tree: files (text), folders implied by paths, symlinks (path → target). */
@@ -97,9 +98,9 @@ describe('discoverGrpcFiles (CONTRACTS §16.3)', () => {
         configVersion: 2,
         packages: [
           { name: 'app', rootUri: '../', packageUri: 'lib/' },
-          { name: 'api_protos', rootUri: 'file:///pub/api_protos-1.0.0', packageUri: 'lib/' },
-          { name: 'http', rootUri: 'file:///pub/http-1.2.0', packageUri: 'lib/' },
-          { name: 'protobuf', rootUri: 'file:///pub/protobuf-4.0.0', packageUri: 'lib/' },
+          { name: 'api_protos', rootUri: fileUri('/pub/api_protos-1.0.0'), packageUri: 'lib/' },
+          { name: 'http', rootUri: fileUri('/pub/http-1.2.0'), packageUri: 'lib/' },
+          { name: 'protobuf', rootUri: fileUri('/pub/protobuf-4.0.0'), packageUri: 'lib/' },
           { name: 'remote', rootUri: 'file://server/share/x', packageUri: 'lib/' },
         ],
       }),
@@ -137,7 +138,7 @@ describe('discoverGrpcFiles (CONTRACTS §16.3)', () => {
     f.add('/ws/app/lib/gen/a.pbgrpc.dart');
     f.add('/ws/app/lib/gen/locked.pb.dart');
     f.failRead.set(path.resolve('/ws/app/lib/gen/locked.pb.dart'), 'EACCES');
-    f.add('/ws/app/.dart_tool/package_config.json', JSON.stringify({ packages: [{ name: 'api', rootUri: 'file:///pub/api-1', packageUri: 'lib/' }] }));
+    f.add('/ws/app/.dart_tool/package_config.json', JSON.stringify({ packages: [{ name: 'api', rootUri: fileUri('/pub/api-1'), packageUri: 'lib/' }] }));
     f.add('/pub/api-1/lib/src/s.pbgrpc.dart');
     const r = await discoverGrpcFiles(['/ws/app'], f);
     expect(r.files.map((x) => x.label).sort()).toEqual(['lib/gen/a.pbgrpc.dart', 'package:api/src/s.pbgrpc.dart']);

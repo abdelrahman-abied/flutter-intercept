@@ -5,6 +5,7 @@ import { pathToFileURL } from 'url';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { StackFrame } from '@flutter-intercept/proxy';
 import { checkSourcePath, clearPackageConfigCache, isUncPath, packageRootsFor, projectRelative, resolveFrames, SourceFs } from '../../src/source/resolve';
+import { tempRoot } from './platform';
 
 const ROOT = path.resolve('/work/app');
 const PUB = path.resolve('/home/me/.pub-cache/hosted/pub.dev');
@@ -192,7 +193,7 @@ describe('REVIEW-3 #3: app-controlled frames never name remote or out-of-workspa
     let pub: string;
     let outside: string;
     beforeAll(() => {
-      tmp = nodeFs.realpathSync(nodeFs.mkdtempSync(path.join(os.tmpdir(), 'fi-src-')));
+      tmp = tempRoot('fi-src-');
       ws = path.join(tmp, 'ws');
       pub = path.join(tmp, 'pub', 'dio-5.11.1');
       outside = path.join(tmp, 'secret');

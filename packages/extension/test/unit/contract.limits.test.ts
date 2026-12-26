@@ -10,19 +10,20 @@ import { ContractFs, ContractIndex, isSafePartOf, nodeFs } from '../../src/contr
 import { parseGeneratedDart, XType } from '../../src/contract/generated';
 import { parseJson } from '../../src/contract/json';
 import { LinkedModel } from '../../src/contract/owner';
+import { fakeKey } from './rules.fakes';
 
-/** In-memory fs that records every read; `links` maps a path to its real path (symlinks). */
+/** In-memory fs that records every read, with the paths as the tests write them on every system; `links` maps a path to its real path (symlinks). */
 function recFs(files: Record<string, string>, links: Record<string, string> = {}) {
   const reads: string[] = [];
-  const real = (p: string) => links[p] ?? p;
+  const real = (p: string) => links[fakeKey(p)] ?? fakeKey(p);
   const f: ContractFs = {
     stat: (p) => (real(p) in files ? { mtimeMs: 1, size: files[real(p)].length, isFile: true } : undefined),
     read: (p, max) => {
-      reads.push(p);
+      reads.push(fakeKey(p));
       const t = files[real(p)];
       return t !== undefined && t.length <= max ? t : undefined;
     },
-    realpath: (p) => (real(p) in files || Object.keys(files).some((k) => k.startsWith(`${p}/`)) ? real(p) : p),
+    realpath: (p) => (real(p) in files || Object.keys(files).some((k) => k.startsWith(`${fakeKey(p)}/`)) ? path.resolve(real(p)) : p),
   };
   return { fs: f, reads };
 }
@@ -53,7 +54,7 @@ describe('#3: what the index reads', () => {
     expect(reads.filter((p) => !p.startsWith('/w/'))).toEqual([]);
     expect(reads).not.toContain('/dev/zero');
     const linked = idx.allModels().filter((m) => m.sourceFile);
-    expect(linked.map((m) => m.sourceFile)).toEqual(['/w/lib/d.dart']);
+    expect(linked.map((m) => fakeKey(m.sourceFile!))).toEqual(['/w/lib/d.dart']);
   });
 
   it('skips generated files (and owners) whose real path leaves the workspace', async () => {
@@ -62,7 +63,7 @@ describe('#3: what the index reads', () => {
     const idx = new ContractIndex(f, { roots: () => ['/w'] });
     await idx.setFiles(['/w/lib/x.g.dart', '/w/lib/ok.g.dart']);
     expect(reads).toEqual(['/w/lib/ok.g.dart']);
-    expect(idx.allModels().map((m) => [m.generatedFile, m.sourceFile])).toEqual([['/w/lib/ok.g.dart', undefined]]);
+    expect(idx.allModels().map((m) => [fakeKey(m.generatedFile), m.sourceFile])).toEqual([['/w/lib/ok.g.dart', undefined]]);
   });
 
   it('caps each file and the total bytes', async () => {

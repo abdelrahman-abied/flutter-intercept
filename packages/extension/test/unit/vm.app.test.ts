@@ -10,6 +10,7 @@ import { planEntry, writeEntry } from '../../src/entry/generator';
 import { appOf } from '../../src/vm/core';
 import { defaultWebSocketCtor, type WebSocketLike } from '../../src/vm/transport';
 import { createSessionWatcher, type VmWatcherDeps } from '../../src/vm/watcher';
+import { removeDir } from './platform';
 import { TIME_SCALE } from './timing';
 
 const main = { id: 'isolates/1', name: 'main', isSystemIsolate: false };
@@ -260,7 +261,7 @@ Future<void> main() async {
   afterAll(async () => {
     child?.kill('SIGKILL');
     await proxy?.stop();
-    if (app) fs.rmSync(app, { recursive: true, force: true });
+    if (app) removeDir(app);
   });
 
   it('from the main and from a background isolate', async () => {

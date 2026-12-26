@@ -28,6 +28,7 @@ import {
   TRACE_URL,
   writeEntry,
 } from '../../src/entry/generator';
+import { WINDOWS } from './platform';
 import { SCREEN_FLUTTER, SCREEN_FLUTTER_FILE, SCREEN_NONE, SCREEN_NONE_FILE } from '../../src/entry/screen';
 
 const sleepMs = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -741,7 +742,7 @@ describe.skipIf(!hasDart)('template v6: gRPC connects (real dart)', () => {
       s.on('error', () => undefined);
       s.resume();
     });
-    await listen(unixServer, unixPath);
+    if (!WINDOWS) await listen(unixServer, unixPath); // Node listens there on named pipes only
 
     write(path.join(work, 'grpc', 'pubspec.yaml'), 'name: grpc\nenvironment:\n  sdk: ^3.0.0\n');
     write(
@@ -851,8 +852,10 @@ describe.skipIf(!hasDart)('template v6: gRPC connects (real dart)', () => {
     heads.length = 0;
     const plain = await runApp([proxyDefine()], 'plain', 'localhost', String(targetPort));
     expect(routes(plain.out)).toEqual(['target']);
-    const unix = await runApp([proxyDefine()], 'grpc', `unix:${unixPath}`, '0');
-    expect(unix.out).toContain('CONNECTED unix');
+    if (!WINDOWS) {
+      const unix = await runApp([proxyDefine()], 'grpc', `unix:${unixPath}`, '0');
+      expect(unix.out).toContain('CONNECTED unix');
+    }
     const off = await runApp([proxyDefine(), '-DFLUTTER_INTERCEPT_GRPC=0'], 'grpc', 'localhost', String(targetPort));
     expect(routes(off.out)).toEqual(['target']);
     const noDefine = await runApp([], 'grpc', 'localhost', String(targetPort));

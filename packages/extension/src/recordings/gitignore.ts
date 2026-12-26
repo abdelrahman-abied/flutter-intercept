@@ -6,6 +6,7 @@
  * errs on "not ignored". Pure apart from the injected reads.
  */
 import * as path from 'path';
+import { insidePath } from '../source/paths';
 
 export interface GitignoreFs {
   /** Kind of the entry at `p` (not following a final symlink), or undefined when missing. */
@@ -92,7 +93,6 @@ function verdict(patterns: Pattern[], rel: string, isDir: boolean): boolean | un
   return v;
 }
 
-const toPosix = (p: string) => p.split(path.sep).join('/');
 
 /**
  * Whether git would ignore the file `target` (absolute, real path; it need not exist). `no-repo` when no ancestor
@@ -112,8 +112,8 @@ export async function gitIgnoreStatus(target: string, fs: GitignoreFs): Promise<
     dir = up;
   }
   if (!repo) return 'no-repo';
-  const rel = toPosix(path.relative(repo, target));
-  if (!rel || rel.startsWith('..')) return 'no-repo';
+  const rel = insidePath(target, repo);
+  if (!rel) return 'no-repo';
   const parts = rel.split('/');
 
   const read = async (file: string): Promise<Pattern[]> => {

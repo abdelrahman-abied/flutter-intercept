@@ -49,6 +49,7 @@ import {
 import { cleanLine } from '../../extension/src/mocks/limit';
 import { isBrunoLinkFile } from '../../extension/src/mocks/link';
 import { COLLECTION_LIMITS, SNAPSHOT_NAME, SNAPSHOTS_DIR } from '../../extension/src/mocks/types';
+import { isInside } from '../../extension/src/source/paths';
 import type { CollectionEndpointView, CollectionPatch, CollectionStatus, DriftView, StoreOpView, StorePatch, StoreStatus } from '../../extension/src/ui/protocol';
 import { RpcFailure } from './rpc';
 import { nodeRulesFs, type NodeSharedRules } from './sharedRules';
@@ -218,11 +219,6 @@ export function usableVariableUrl(v: unknown): string | undefined {
   if (!trimmed || trimmed.length > MAX_VARIABLE_VALUE || /[\u0000-\u001f\u007f]/.test(trimmed)) return undefined;
   if (!/^https?:\/\/[^\s/?#]+/i.test(trimmed)) return undefined;
   return trimmed;
-}
-
-function inside(child: string, parent: string): boolean {
-  const rel = path.relative(parent, child);
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 }
 
 function ideError(e: unknown, what: string): Error {
@@ -493,7 +489,7 @@ export function createSidecarCollections(deps: SidecarCollectionsDeps): SidecarC
     }
     try {
       let rel: string;
-      if (inside(real, realRoot)) {
+      if (isInside(real, realRoot)) {
         rel = path.relative(realRoot, real).split(path.sep).join('/');
       } else {
         // CONTRACTS §24.4: a Bruno collection is a whole folder — never copied

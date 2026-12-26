@@ -8,7 +8,15 @@ function enoent(p: string): Error {
   return Object.assign(new Error(`ENOENT: no such file or directory, '${p}'`), { code: 'ENOENT' });
 }
 
-/** In-memory fs: files and directories by absolute path (parents created implicitly). */
+/**
+ * The key of a path: as the tests write it (`/ws/app/x`), also when the code under test asks for `D:\ws\app\x` or `\ws\app\x` on Windows.
+ */
+export function fakeKey(p: string): string {
+  const abs = path.resolve(p);
+  return `/${abs.slice(path.parse(abs).root.length).split(path.sep).join('/')}`;
+}
+
+/** In-memory fs: files and directories by absolute path (parents created implicitly), the same on every system. */
 export class FakeFs implements RulesFs {
   files = new Map<string, { data: Uint8Array; mtimeMs: number }>();
   dirs = new Set<string>(['/']);
@@ -17,32 +25,36 @@ export class FakeFs implements RulesFs {
   private clock = 1;
 
   put(p: string, text: string | Uint8Array): void {
-    this.mkdirp(path.dirname(p));
+    p = fakeKey(p);
+    this.mkdirp(path.posix.dirname(p));
     this.files.set(p, { data: typeof text === 'string' ? new TextEncoder().encode(text) : text, mtimeMs: this.clock++ });
   }
 
   text(p: string): string | undefined {
-    const f = this.files.get(p);
+    const f = this.files.get(fakeKey(p));
     return f ? new TextDecoder().decode(f.data) : undefined;
   }
 
   private mkdirp(dir: string): void {
-    for (let d = dir; !this.dirs.has(d); d = path.dirname(d)) this.dirs.add(d);
+    for (let d = dir; !this.dirs.has(d); d = path.posix.dirname(d)) this.dirs.add(d);
   }
 
   async readFile(p: string): Promise<Uint8Array> {
-    const f = this.files.get(p);
+    const f = this.files.get(fakeKey(p));
     if (!f) throw enoent(p);
     return f.data;
   }
 
   async writeFile(p: string, data: string): Promise<void> {
-    if (!this.dirs.has(path.dirname(p))) throw enoent(p);
+    p = fakeKey(p);
+    if (!this.dirs.has(path.posix.dirname(p))) throw enoent(p);
     this.writes.push(p);
     this.files.set(p, { data: new TextEncoder().encode(data), mtimeMs: this.clock++ });
   }
 
   async rename(from: string, to: string): Promise<void> {
+    from = fakeKey(from);
+    to = fakeKey(to);
     const f = this.files.get(from);
     if (!f) throw enoent(from);
     this.renames.push([from, to]);
@@ -51,30 +63,31 @@ export class FakeFs implements RulesFs {
   }
 
   async unlink(p: string): Promise<void> {
-    if (!this.files.delete(p)) throw enoent(p);
+    if (!this.files.delete(fakeKey(p))) throw enoent(p);
   }
 
   async mkdir(p: string): Promise<void> {
-    this.mkdirp(p);
+    this.mkdirp(fakeKey(p));
   }
 
   async stat(p: string) {
-    const f = this.files.get(p);
+    const f = this.files.get(fakeKey(p));
     if (f) return { isFile: () => true, isDirectory: () => false, size: f.data.byteLength, mtimeMs: f.mtimeMs };
-    if (this.dirs.has(p)) return { isFile: () => false, isDirectory: () => true, size: 0, mtimeMs: 0 };
+    if (this.dirs.has(fakeKey(p))) return { isFile: () => false, isDirectory: () => true, size: 0, mtimeMs: 0 };
     throw enoent(p);
   }
 
   async readdir(p: string) {
+    p = fakeKey(p);
     if (!this.dirs.has(p)) throw enoent(p);
     const names = new Map<string, boolean>();
-    for (const d of this.dirs) if (path.dirname(d) === p && d !== p) names.set(path.basename(d), true);
-    for (const f of this.files.keys()) if (path.dirname(f) === p) names.set(path.basename(f), false);
+    for (const d of this.dirs) if (path.posix.dirname(d) === p && d !== p) names.set(path.posix.basename(d), true);
+    for (const f of this.files.keys()) if (path.posix.dirname(f) === p) names.set(path.posix.basename(f), false);
     return [...names].map(([name, dir]) => ({ name, isDirectory: () => dir }));
   }
 
   realpathSync(p: string): string {
-    if (this.files.has(p) || this.dirs.has(p)) return p;
+    if (this.files.has(fakeKey(p)) || this.dirs.has(fakeKey(p))) return path.resolve(p);
     throw enoent(p);
   }
 }

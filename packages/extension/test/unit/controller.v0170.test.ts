@@ -12,6 +12,7 @@ import type { ContractService } from '../../src/contract/types';
 import { BODY_CUT_WARNING, BODY_SAVE_CONFIRM, NO_PROJECT_FOR_PREVIEW, NOT_OPENABLE, PREVIEW_DIR } from '../../src/ui/bodyFiles';
 import { InterceptController, type ControllerDeps, type ControllerHost } from '../../src/ui/controller';
 import type { HostMsg, TrafficIssue } from '../../src/ui/protocol';
+import { tempRoot } from './platform';
 
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xff]);
 const GONE = 'That exchange is no longer available.';
@@ -101,7 +102,7 @@ const errors = (msgs: HostMsg[]) => msgs.flatMap((m) => (m.type === 'error' ? [m
 
 const tmpDirs: string[] = [];
 const tmp = () => {
-  const d = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fi-c17-')));
+  const d = tempRoot('fi-c17-');
   tmpDirs.push(d);
   return d;
 };

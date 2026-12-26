@@ -5,6 +5,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as crypto from 'crypto';
 import { ensureDirInside } from '../agent/har';
+import { isInside } from '../source/paths';
 import { SCREEN_FLUTTER, SCREEN_FLUTTER_FILE, SCREEN_NONE, SCREEN_NONE_FILE } from './screen';
 
 export const ENTRY_DIR_SEGMENTS = ['.dart_tool', 'flutter_intercept'] as const;
@@ -712,8 +713,7 @@ export function dependsOnFlutter(root: string, f: FsLike = realFs): boolean {
 
 /** True when `child` is `parent` or inside it. */
 export function isWithin(child: string, parent: string): boolean {
-  const rel = path.relative(parent, child);
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  return isInside(child, parent);
 }
 
 function toPosix(p: string): string {

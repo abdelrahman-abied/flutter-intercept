@@ -13,6 +13,7 @@ import { createAppList } from '../../src/ui/apps';
 import { appOf } from '../../src/vm/core';
 import { defaultWebSocketCtor } from '../../src/vm/transport';
 import { createSessionWatcher } from '../../src/vm/watcher';
+import { removeDir } from './platform';
 import { TIME_SCALE } from './timing';
 
 const hasDart = spawnSync('dart', ['--version']).status === 0;
@@ -74,7 +75,7 @@ Future<void> main() async {
   }, 120_000 * TIME_SCALE);
   afterAll(() => {
     child?.kill('SIGKILL');
-    if (app) fs.rmSync(app, { recursive: true, force: true });
+    if (app) removeDir(app);
   });
 
   it('its request, its VM and the list say the same', async () => {

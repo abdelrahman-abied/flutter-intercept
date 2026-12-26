@@ -15,6 +15,7 @@ import {
 } from '../../src/recordings/store';
 import * as zlib from 'zlib';
 import { isStillEncoded, replayOptionsFor, requestBodyHash, toReplay } from '../../src/recordings/replay';
+import { expectMode, tempRoot } from './platform';
 
 let n = 0;
 function ex(p: Partial<Exchange> = {}): Exchange {
@@ -39,7 +40,7 @@ const T0 = 1_760_000_123_000;
 const svc = (extra: Partial<Parameters<typeof createRecordingService>[0]> = {}) => createRecordingService({ root: () => root, now: () => T0, ...extra });
 
 beforeEach(() => {
-  root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fi-rec-')));
+  root = tempRoot('fi-rec-');
 });
 afterEach(() => {
   fs.rmSync(root, { recursive: true, force: true });
@@ -73,10 +74,8 @@ describe('RecordingService.save', () => {
     // unredacted by default (replay needs real bodies)
     expect(data.entries[0].requestHeaders.authorization).toBe('Bearer abcdefghijklmnop1234');
     expect(data.entries[0].responseBody.text).toContain('secret-value');
-    if (process.platform !== 'win32') {
-      expect(fs.statSync(meta.path).mode & 0o777).toBe(0o600);
-      expect(fs.statSync(path.dirname(meta.path)).mode & 0o777).toBe(0o700);
-    }
+    expectMode(meta.path, 0o600);
+    expectMode(path.dirname(meta.path), 0o700);
     // no temp files left
     expect(fs.readdirSync(path.dirname(meta.path))).toEqual(['login-flow.json']);
   });

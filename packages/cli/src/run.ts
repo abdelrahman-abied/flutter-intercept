@@ -114,9 +114,10 @@ export function defaultDeps(version: string): RunDeps {
 }
 
 /** `--flutter`, else `$FLUTTER_ROOT/bin/flutter` when it exists, else `flutter` on PATH. */
-export function flutterExecutable(o: Pick<CliOptions, 'flutter'>, env: NodeJS.ProcessEnv, exists: (p: string) => boolean = fs.existsSync): string {
-  if (o.flutter) return o.flutter;
-  const exe = process.platform === 'win32' ? 'flutter.bat' : 'flutter';
+export function flutterExecutable(o: Pick<CliOptions, 'flutter'>, env: NodeJS.ProcessEnv, exists: (p: string) => boolean = fs.existsSync, platform: NodeJS.Platform = process.platform): string {
+  // `flutter` without an extension is a shell script on Windows, which can't be started there.
+  if (o.flutter) return platform === 'win32' && !/\.(?:bat|cmd|exe)$/i.test(o.flutter) ? `${o.flutter}.bat` : o.flutter;
+  const exe = platform === 'win32' ? 'flutter.bat' : 'flutter';
   if (env.FLUTTER_ROOT) {
     const p = path.join(env.FLUTTER_ROOT, 'bin', exe);
     if (exists(p)) return p;
@@ -484,7 +485,7 @@ export async function runCli(o: CliOptions, deps: RunDeps): Promise<CliResult> {
       const shown = device ? `-d ${device.id} ` : '';
       deps.out('Run your app through the proxy with:');
       for (const e of entries.plans) {
-        const cmd = ['flutter', 'run', '-t', path.relative(deps.cwd, e.entryPath) || e.entryPath, ...(shown ? ['-d', device!.id] : []), ...extra, `--dart-define=${PROXY_DEFINE}=${proxyAddr}`, `--dart-define=${ENTRY_SHA_DEFINE}=${e.sha}`, ...grpcDefine(o.grpc !== false)];
+        const cmd = ['flutter', 'run', '-t', (path.relative(deps.cwd, e.entryPath) || e.entryPath).split(path.sep).join('/'), ...(shown ? ['-d', device!.id] : []), ...extra, `--dart-define=${PROXY_DEFINE}=${proxyAddr}`, `--dart-define=${ENTRY_SHA_DEFINE}=${e.sha}`, ...grpcDefine(o.grpc !== false)];
         deps.out(`  ${displayCommand(cmd[0], cmd.slice(1))}`);
       }
       if (!device) deps.out(`(Android emulator: ${PROXY_DEFINE}=10.0.2.2:${port}; physical Android: adb reverse tcp:${port} tcp:${port})`);

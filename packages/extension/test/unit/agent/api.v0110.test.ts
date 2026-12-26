@@ -13,6 +13,7 @@ import { AgentToolError, type AppLauncher } from '../../../src/agent/types';
 import { createRecordingService } from '../../../src/recordings/store';
 import { validateRules } from '../../../src/ui/controller';
 import { fakeGrpc, grpcCall, pb64 } from '../grpc.fakes';
+import { tempRoot } from '../platform';
 
 class FakeHost extends EventEmitter {
   running = true;
@@ -43,7 +44,7 @@ function setup(o: { redact?: boolean; recordings?: boolean } = {}) {
   const grpc = fakeGrpc();
   let root = '/ws/app';
   if (o.recordings) {
-    root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fi-arec-')));
+    root = tempRoot('fi-arec-');
     roots.push(root);
   }
   const deps: AgentApiDeps = {

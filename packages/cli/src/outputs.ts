@@ -15,6 +15,7 @@ import { createRecordingService, recordedExchange, serializeRecording, slugify, 
 import { replayOptionsFor, toReplay } from '../../extension/src/recordings/replay';
 import { validateRecording } from '../../extension/src/recordings/validate';
 import type { Recording } from '../../extension/src/recordings/types';
+import { realPathSync } from '../../extension/src/source/paths';
 
 /** True when `value` names a file rather than a recording id / name (has a path separator or ends in .json). */
 export function looksLikePath(value: string): boolean {
@@ -155,7 +156,7 @@ export async function writeRecordedCollection(
     },
     stat: (p) => fs.promises.stat(p),
     readdir: (p) => fs.promises.readdir(p, { withFileTypes: true }),
-    realpathSync: (p) => fs.realpathSync.native(p),
+    realpathSync: (p) => realPathSync(p),
   };
   const mem = new Map<string, unknown>();
   const memento: MementoLike = {

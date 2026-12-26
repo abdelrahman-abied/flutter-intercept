@@ -18,6 +18,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 import type { GrpcSourceFile } from './types';
+import { isInside, isUncPath, realPath } from '../source/paths';
 
 export const MAX_GRPC_FILES = 5000;
 /** REVIEW-11 #8: `.proto` files have their own cap (they never take room from the generated Dart). */
@@ -64,7 +65,7 @@ export const nodeGrpcFs: GrpcFs = {
     const s = await fs.promises.lstat(p);
     return { size: s.size, file: s.isFile(), dir: s.isDirectory(), symlink: s.isSymbolicLink() };
   },
-  realpath: (p) => fs.promises.realpath(p),
+  realpath: realPath,
   readFile: (p) => fs.promises.readFile(p, 'utf8'),
 };
 
@@ -83,14 +84,6 @@ interface PackageDir {
   /** Where its Dart files live (`packageUri`, usually `<root>/lib`). */
   lib: string;
 }
-
-const isInside = (child: string, parent: string): boolean => {
-  const rel = path.relative(parent, child);
-  return rel === '' || (!!rel && !rel.startsWith('..') && !path.isAbsolute(rel));
-};
-
-/** `\\host\share\…`, `//host/share/…` or a Windows device path. */
-const isUnc = (p: string): boolean => /^[\\/]{2}/.test(p);
 
 /** The nearest `.dart_tool/package_config.json` at or above `root`, if any. */
 async function findPackageConfig(root: string, f: GrpcFs): Promise<string | undefined> {
@@ -131,7 +124,7 @@ export function parsePackageDirs(configPath: string, text: string): PackageDir[]
       if (!libUrl.href.startsWith(rootUrl.href)) continue;
       const root = fileURLToPath(rootUrl);
       const lib = fileURLToPath(libUrl);
-      if (isUnc(root)) continue;
+      if (isUncPath(root)) continue;
       out.push({ name: p.name, root: path.resolve(root), lib: path.resolve(lib) });
     } catch {
       // malformed entry: skip it
@@ -263,7 +256,7 @@ async function realOrUndefined(f: GrpcFs, p: string): Promise<string | undefined
  */
 export async function discoverGrpcFiles(roots: readonly string[], f: GrpcFs = nodeGrpcFs): Promise<DiscoveryResult> {
   const scan = new Scan(f);
-  const uniqueRoots = [...new Set(roots.filter((r) => typeof r === 'string' && r && !isUnc(r)).map((r) => path.resolve(r)))];
+  const uniqueRoots = [...new Set(roots.filter((r) => typeof r === 'string' && r && !isUncPath(r)).map((r) => path.resolve(r)))];
   const realRoots: string[] = [];
   // 1. The workspace folders themselves.
   for (const root of uniqueRoots) {

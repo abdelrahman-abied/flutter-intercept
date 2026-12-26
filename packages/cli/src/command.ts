@@ -42,13 +42,14 @@ export function maskArgs(args: string[]): string[] {
   return out;
 }
 
-/** POSIX-shell-style quoting for display only. */
-export function displayQuote(arg: string): string {
+/** For display only: quoted for a POSIX shell, on Windows with the double quotes that cmd.exe and PowerShell both know. */
+export function displayQuote(arg: string, platform: NodeJS.Platform = process.platform): string {
+  if (platform === 'win32') return /^[\w@+=:,./\\*~-]+$/.test(arg) ? arg : `"${arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\*)$/, '$1$1')}"`;
   return /^[\w@%+=:,./*-]+$/.test(arg) ? arg : `'${arg.replace(/'/g, `'\\''`)}'`;
 }
 
 export function displayCommand(cmd: string, args: string[]): string {
-  return [cmd, ...maskArgs(args)].map(displayQuote).join(' ');
+  return [cmd, ...maskArgs(args)].map((a) => displayQuote(a)).join(' ');
 }
 
 const CMD_META = /([()\][%!^"`<>&|;, *?])/g;

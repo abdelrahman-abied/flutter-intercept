@@ -7,7 +7,7 @@ import { APPROVALS_KEY, COLLECTIONS_DIR, ENABLED_KEY, MockCollectionsCore, OVERL
 import type { Exchange } from '@flutter-intercept/proxy';
 import type { CollectionLink, CollectionVars, MockEndpoint, ParsedCollection } from '../../src/mocks/types';
 import type { FolderCollectionLinks } from '../../src/rules/core';
-import { FakeFs } from './rules.fakes';
+import { FakeFs, fakeKey } from './rules.fakes';
 
 const fixtures = path.join(__dirname, '..', 'fixtures', 'collections');
 const read = (f: string) => fs.readFileSync(path.join(fixtures, f), 'utf8');
@@ -568,7 +568,7 @@ describe('REVIEW-15 #5, #7, #8', () => {
     class LinkFs extends FakeFs {
       async readdir(p: string) {
         const list = await super.readdir(p).catch(() => [] as { name: string; isDirectory(): boolean }[]);
-        return p === `${ROOT}/${COLLECTIONS_DIR}` ? [...list, { name: 'shop.json', isDirectory: () => false }] : list;
+        return fakeKey(p) === `${ROOT}/${COLLECTIONS_DIR}` ? [...list, { name: 'shop.json', isDirectory: () => false }] : list;
       }
     }
     const lfs = new LinkFs();

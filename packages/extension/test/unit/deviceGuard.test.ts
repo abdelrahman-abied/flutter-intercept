@@ -216,9 +216,9 @@ describe('deviceToolPatterns / hardExec', () => {
   });
 
   it('hardExec returns output and kills a process that outlives its bound', async () => {
-    await expect(hardExec('/bin/echo', ['ok'], 5_000)).resolves.toMatchObject({ code: 0, stdout: 'ok\n' });
+    await expect(hardExec(process.execPath, ['-p', '"ok"'], 5_000)).resolves.toMatchObject({ code: 0, stdout: 'ok\n' });
     const t0 = Date.now();
-    await expect(hardExec('/bin/sleep', ['10'], 200)).rejects.toThrow(/did not return within 0 s/);
+    await expect(hardExec(process.execPath, ['-e', 'setTimeout(() => {}, 10_000)'], 200)).rejects.toThrow(/did not return within 0 s/);
     expect(Date.now() - t0).toBeLessThan(3_000);
   });
 });

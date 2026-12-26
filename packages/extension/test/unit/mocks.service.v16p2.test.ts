@@ -203,7 +203,7 @@ describe('a fake backend from this session (§23.2)', () => {
     expect(vs.modals[0].items).toEqual(['Fall back to the real server', "Offline: fail what wasn't recorded"]);
     expect(vs.modals[0].detail).toContain('Credentials removed; example bodies are real data — review before committing');
     expect(JSON.parse(fs.text(FILE)!).collections[0]).toMatchObject({ id: NAME, unmatched: 'fail' });
-    expect(vs.shown).toEqual([{ uri: { fsPath: COL, scheme: 'file' }, options: { preview: true, preserveFocus: true } }]);
+    expect(vs.shown).toEqual([{ uri: { fsPath: path.normalize(COL), scheme: 'file' }, options: { preview: true, preserveFocus: true } }]);
   });
 
   it('cancelling any step writes nothing', async () => {

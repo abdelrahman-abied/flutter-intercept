@@ -11,7 +11,7 @@ export interface OpenFrameOptions {
    * Frames are app-controlled (REVIEW-3 #3): anything else, UNC paths and symlink escapes are refused.
    */
   allowedRoots: string[];
-  /** Test hook (default fs.realpathSync.native). */
+  /** Test hook (default `realPathSync`). */
   realpath?: (p: string) => string;
 }
 

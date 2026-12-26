@@ -17,6 +17,7 @@ import type { RulesFs } from './bodyFile';
 import type { ValidateRule } from './file';
 import { FolderCollectionLinks, PendingSnapshot, SharedRulesCore, SharedRulesStatus } from './core';
 import type { CollectionLink, StoreLink } from '../mocks/types';
+import { realPathSync } from '../source/paths';
 
 export { mergeRules, toPersonalRule } from './core';
 export type { FolderCollectionLinks, PendingItem, PendingScript, PendingSnapshot } from './core';
@@ -111,7 +112,7 @@ export const nodeRulesFs: RulesFs = {
   },
   stat: (p) => fs.promises.stat(p),
   readdir: (p) => fs.promises.readdir(p, { withFileTypes: true }),
-  realpathSync: (p) => fs.realpathSync.native(p),
+  realpathSync: (p) => realPathSync(p),
 };
 
 const MAX_BODY_WATCHED_FILES = 256;

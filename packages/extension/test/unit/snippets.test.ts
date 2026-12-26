@@ -1,24 +1,33 @@
 import { execFileSync } from 'child_process';
 import { describe, expect, it } from 'vitest';
 import { dartBodyLiteral, dartString, shellQuote, snippetHeaders, toSnippet } from '../../src/codegen/snippets';
+import { WINDOWS } from './platform';
 
+/** Windows has no /bin/sh to try the quoting in; what it must look like is compared as text on every system. */
+const withShell = it.skipIf(WINDOWS);
 const sh = (script: string) => execFileSync('/bin/sh', ['-c', script], { encoding: 'utf8' });
 /** What the shell actually passes for one quoted word. */
 const roundTrip = (s: string) => sh(`printf '%s' ${shellQuote(s)}`);
 
 describe('shellQuote', () => {
-  it.each(['plain', "it's", "a'b'c", 'two words', '$HOME `id` $(id) "q" \\n', 'line1\nline2', '', '*?[]{}~!#&;|<>', 'üñî €', "''"])(
+  withShell.each(['plain', "it's", "a'b'c", 'two words', '$HOME `id` $(id) "q" \\n', 'line1\nline2', '', '*?[]{}~!#&;|<>', 'üñî €', "''"])(
     'round-trips %j through /bin/sh',
     (s) => {
       expect(roundTrip(s)).toBe(s);
     },
   );
 
-  it('uses ANSI-C quoting for control characters and still round-trips in bash', () => {
+  withShell('uses ANSI-C quoting for control characters and still round-trips in bash', () => {
     const s = 'a\tb\x01c\rd\x7fe\'f\\g';
     const q = shellQuote(s);
     expect(q.startsWith("$'")).toBe(true);
     expect(execFileSync('/bin/bash', ['-c', `printf '%s' ${q}`], { encoding: 'utf8' })).toBe(s);
+  });
+
+  it('is the same text on every system', () => {
+    expect(shellQuote("it's")).toBe("'it'\\''s'");
+    expect(shellQuote('$HOME `id` "q"')).toBe('\'$HOME `id` "q"\'');
+    expect(shellQuote('a\x01b')).toBe("$'a\\x01b'");
   });
 
   it('leaves safe words bare', () => {
@@ -78,7 +87,7 @@ describe('curl', () => {
     expect(s).toContain(`--data-raw ${shellQuote(body)}`);
     // The body survives the shell intact.
     const m = /--data-raw (.*)$/m.exec(s)!;
-    expect(sh(`printf '%s' ${m[1]}`)).toBe(body);
+    if (!WINDOWS) expect(sh(`printf '%s' ${m[1]}`)).toBe(body);
   });
 
   it('-X for other methods and for GET with a body; --head for HEAD; -g for glob characters', () => {
@@ -100,7 +109,7 @@ describe('curl', () => {
     expect(toSnippet({ method: 'POST', url: 'https://x.dev', body: { text: 'abc', encoding: 'utf8', truncated: true } }, 'curl')).toMatch(/^# Note: the request body was truncated/);
   });
 
-  it('the whole command is valid shell (sh -n)', () => {
+  withShell('the whole command is valid shell (sh -n)', () => {
     const s = toSnippet(
       { method: 'PATCH', url: "https://x.dev/a'b", headers: { 'x-q': "it's \"q\"" }, body: { text: "line1\nit's\n$x", encoding: 'utf8' } },
       'curl',

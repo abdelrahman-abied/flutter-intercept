@@ -1,6 +1,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { pathToFileURL } from 'url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Exchange } from '@flutter-intercept/proxy';
 import { appErrorDetails, appErrorsText, errorTitle, RunErrors, tellErrors } from '../src/appErrors';
@@ -11,7 +12,7 @@ import { fixture } from './flutterOutput';
 /** The project the fixtures were made with, as far as the errors name its lines. */
 let dir: string;
 beforeAll(() => {
-  dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fi-app-errors-')));
+  dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'fi-app-errors-')));
   fs.mkdirSync(path.join(dir, 'lib'));
   fs.mkdirSync(path.join(dir, '.dart_tool'));
   fs.writeFileSync(path.join(dir, '.dart_tool', 'package_config.json'), JSON.stringify({ configVersion: 2, packages: [{ name: 'err_app', rootUri: '../', packageUri: 'lib/' }] }));
@@ -37,10 +38,15 @@ const traffic = (): Exchange[] => [
   exchange('https://api.example.com/users/2', { id: 2, name: 'Ann', city: 'Y' }),
 ];
 
+/** As Dart prints a file of the project: `file:///C:/…` on Windows. */
+const uriOf = (rel: string): string => pathToFileURL(path.join(dir, rel)).href;
+/** The fixtures' project is `dir`; a path is printed with `/` on Windows too. */
+const here = (text: string): string => text.replaceAll('file:///work/err_app', pathToFileURL(dir).href).replaceAll('/work/err_app', dir.split(path.sep).join('/'));
+
 /** What a run says whose flutter printed `outputs`. */
 function errorsOf(outputs: (Buffer | string)[], exchanges = traffic(), redact = true, readAt?: number): CliAppError[] {
   const run = new RunErrors({ projectRoot: dir, appPackages: ['err_app'], now: () => readAt ?? NOW, events: readAt !== undefined });
-  for (const o of outputs) run.feed(typeof o === 'string' ? o : Buffer.from(o.toString('utf8').replaceAll('/work/err_app', dir)), 'stdout');
+  for (const o of outputs) run.feed(typeof o === 'string' ? o : Buffer.from(here(o.toString('utf8'))), 'stdout');
   run.end();
   return tellErrors(run.link(exchanges), exchanges, { redact, projectRoot: dir });
 }
@@ -96,20 +102,20 @@ describe('app errors of a run (CONTRACTS §27.6)', () => {
     for (const f of ['failed-expect.txt', 'missing-widget.txt', 'test-code.txt']) expect(errorsOf([fixture(f)]), f).toEqual([]);
     expect(errorsOf([`00:31 +0 -1: slow [E]\n  TimeoutException after 0:00:30.000000: Test timed out after 30 seconds.\n  package:plugin/a.dart 1:2  f\n  \n`])).toEqual([]);
     // As the reporters shorten the test's file
-    expect(errorsOf(['00:01 +0 -1: a [E]\n  Bad state: No element\n  dart:core  List.first\n  integration_test/a_test.dart 5:3  main.<fn>\n  \n'])).toEqual([]);
+    expect(errorsOf([`00:01 +0 -1: a [E]\n  Bad state: No element\n  dart:core  List.first\n  ${path.join('integration_test', 'a_test.dart')} 5:3  main.<fn>\n  \n`])).toEqual([]);
   });
 
   it("the same errors in the app's code are the app's, also when the test waited for it", () => {
     const awaited = block('FLUTTER TEST FRAMEWORK', 'StateError was thrown running a test', 'Bad state: No element', [
       '#0      List.first (dart:core-patch/growable_array.dart:350:5)', '#1      Api.items (package:err_app/api.dart:20:17)', '<asynchronous suspension>',
-      `#2      main.<anonymous closure> (file://${dir}/integration_test/err_test.dart:49:5)`,
+      `#2      main.<anonymous closure> (${uriOf('integration_test/err_test.dart')}:49:5)`,
     ]);
     expect(errorsOf([awaited])).toMatchObject([{ source: 'unhandled', location: 'package:err_app/api.dart:20:17' }]);
     // A package of the project's own, and an error that only the SDK was in
-    expect(errorsOf([block('FLUTTER TEST FRAMEWORK', 'StateError was thrown running a test', 'Bad state: x', ['#0      Login.go (package:feature_login/login.dart:1:1)', `#1      main (file://${dir}/integration_test/err_test.dart:49:5)`])])).toHaveLength(1);
+    expect(errorsOf([block('FLUTTER TEST FRAMEWORK', 'StateError was thrown running a test', 'Bad state: x', ['#0      Login.go (package:feature_login/login.dart:1:1)', `#1      main (${uriOf('integration_test/err_test.dart')}:49:5)`])])).toHaveLength(1);
     expect(errorsOf([block('FLUTTER TEST FRAMEWORK', 'SocketException was thrown running a test', 'Connection refused', ['#0      _NativeSocket.connect (dart:io-patch/socket_patch.dart:1:1)', '<asynchronous suspension>'])])).toMatchObject([{ message: 'SocketException: Connection refused' }]);
     // Caught by the framework: always, whoever wrote the widget
-    expect(errorsOf([block('WIDGETS LIBRARY', 'StateError was thrown building W(dirty)', 'Bad state: x', [`#0      W.build (file://${dir}/integration_test/err_test.dart:49:5)`])])).toHaveLength(1);
+    expect(errorsOf([block('WIDGETS LIBRARY', 'StateError was thrown building W(dirty)', 'Bad state: x', [`#0      W.build (${uriOf('integration_test/err_test.dart')}:49:5)`])])).toHaveLength(1);
   });
 
   it('a test that passes with errors that Flutter printed: both count', () => {
@@ -138,11 +144,11 @@ describe('app errors of a run (CONTRACTS §27.6)', () => {
   });
 
   it('is redacted like the HAR: no secret, no quoted response, no path of this machine; --no-redact keeps the text', () => {
-    const leak = block('WIDGETS LIBRARY', 'ClientException was thrown building W(dirty)', 'Connection closed, uri=https://api.example.com/a?access_token=abcSECRETdef123', [`#0      W.build (file://${dir}/lib/w.dart:1:1)`]);
+    const leak = block('WIDGETS LIBRARY', 'ClientException was thrown building W(dirty)', 'Connection closed, uri=https://api.example.com/a?access_token=abcSECRETdef123', [`#0      W.build (${uriOf('lib/w.dart')}:1:1)`]);
     const told = JSON.stringify(errorsOf([fixture('widget-and-uncaught.txt'), leak]));
     expect(told).toContain('[response text]');
     expect(told).toContain('"location":"lib/w.dart:1:1"');
-    for (const s of ['abcSECRETdef123', 'bad gateway', dir]) expect(told).not.toContain(s);
+    for (const s of ['abcSECRETdef123', 'bad gateway', dir, pathToFileURL(dir).href, path.basename(dir)]) expect(told).not.toContain(s);
     expect(JSON.stringify(errorsOf([fixture('widget-and-uncaught.txt')], traffic(), false))).toContain('<html>token=abcSECRETdef123');
   });
 

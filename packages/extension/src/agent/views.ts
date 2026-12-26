@@ -15,7 +15,7 @@ import { decodeGrpcMessages, decodeHeldMessage, grpcCodeName, grpcMethodFromGlob
 import type { GrpcSchema, ProtoFieldType, ProtoMessage } from '../grpc/types';
 import { analyzeTraffic, type TrafficIssue } from '../analysis/issues';
 import { COLLECTION_RULE_PREFIX } from '../mocks/types';
-import { redactJsonValue } from './samples';
+import { projectRelative, redactJsonValue } from './samples';
 import type { ToolInput } from './schema';
 import { AgentToolError } from './types';
 import { GRPC_MESSAGES_PER_DIR, MAX_GRPC_MESSAGES_JSON, MAX_ISSUE_IDS, MAX_ISSUES, OUTSIDE_PROJECT, agentState, bodyBytes, isAgentPaused, streamingLabel, protoTypeLabel, restoreRedactedJson, isWsMocked, wsTemplate } from './shared';
@@ -629,19 +629,14 @@ export class AgentViews extends AgentContext {
    */
   frameView(f: StackFrame | ResolvedFrame, root: string | undefined): Record<string, unknown> {
     const r = f as Partial<ResolvedFrame>;
-    const relTo = (abs: string): string | undefined => {
-      if (!root || !path.isAbsolute(abs)) return undefined;
-      const p = path.relative(root, abs);
-      return p && !p.startsWith('..') && !path.isAbsolute(p) ? p.split(path.sep).join('/') : undefined;
-    };
     let rel: string | undefined;
-    if (r.path) rel = path.isAbsolute(r.path) ? relTo(r.path) : r.path.startsWith('..') ? undefined : r.path.split(path.sep).join('/');
+    if (r.path) rel = path.isAbsolute(r.path) ? projectRelative(r.path, root) : /^\.\.([\\/]|$)/.test(r.path) ? undefined : r.path.split(path.sep).join('/');
     let uri: string;
     if (/^(package|dart|org-dartlang-sdk):/.test(f.uri)) uri = f.uri;
     else {
       if (!rel && f.uri.startsWith('file:')) {
         try {
-          rel = relTo(fileURLToPath(f.uri));
+          rel = projectRelative(fileURLToPath(f.uri), root);
         } catch {
           // not a local file URI
         }

@@ -140,7 +140,7 @@ describe('runCli (fake flutter)', () => {
       outputs: { har: path.join(dir, 'out/run.har'), record: path.join(dir, 'out/rec.json'), junit: path.join(dir, 'out/junit.xml') },
     });
     const { cmd, args, cwd } = f.calls[0];
-    expect(cmd).toBe('flutter');
+    expect(cmd).toBe(flutterExecutable({}, {})); // flutter.bat on Windows
     expect(cwd).toBe(dir);
     expect(args.slice(0, 4)).toEqual(['test', path.join('integration_test', '.flutter_intercept', 'entry_integration_test__app_test_fi.dart'), '-d', 'macos']);
     expect(args).toContain('--flavor');
@@ -782,6 +782,7 @@ describe('runCli: app errors (CONTRACTS §27.6)', () => {
       fs.writeFileSync(path.join(commands, 'test.dart'), old ? '' : "addOption('file-reporter')");
       fs.mkdirSync(path.join(dir, 'sdk/bin'));
       fs.writeFileSync(path.join(dir, 'sdk/bin/flutter'), '');
+      fs.writeFileSync(path.join(dir, 'sdk/bin/flutter.bat'), '');
       return path.join(dir, 'sdk/bin/flutter');
     }
     const reporters = (args: string[]) => args.flatMap((a, i) => (a.startsWith('--file-reporter') ? [args[i + 1]] : []));
@@ -1055,10 +1056,13 @@ describe('helpers', () => {
   });
 
   it('finds flutter', () => {
-    expect(flutterExecutable({ flutter: '/x/flutter' }, {})).toBe('/x/flutter');
-    const exe = process.platform === 'win32' ? 'flutter.bat' : 'flutter';
-    expect(flutterExecutable({}, { FLUTTER_ROOT: '/sdk' }, () => true)).toBe(path.join('/sdk', 'bin', exe));
-    expect(flutterExecutable({}, { FLUTTER_ROOT: '/sdk' }, () => false)).toBe(exe);
+    for (const [platform, exe] of [['darwin', 'flutter'], ['linux', 'flutter'], ['win32', 'flutter.bat']] as const) {
+      const find = (flutter: string | undefined, env: NodeJS.ProcessEnv, exists = true) => flutterExecutable({ flutter }, env, () => exists, platform);
+      expect(find('/x/flutter', {})).toBe(`/x/${exe}`); // without .bat it is a shell script, which Windows can't start
+      expect(find('C:\\sdk\\bin\\flutter.BAT', {})).toBe('C:\\sdk\\bin\\flutter.BAT');
+      expect(find(undefined, { FLUTTER_ROOT: '/sdk' })).toBe(path.join('/sdk', 'bin', exe));
+      expect(find(undefined, { FLUTTER_ROOT: '/sdk' }, false)).toBe(exe);
+    }
   });
 
   it('network profiles', () => {

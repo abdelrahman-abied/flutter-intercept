@@ -10,8 +10,9 @@ import * as zlib from 'zlib';
 import type { AddressInfo } from 'net';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { Exchange, InterceptProxy } from '../src';
-import { SseParser, type SseEvent } from '../src/sse';
+import { SseParser, SseRecorder, type SseEvent } from '../src/sse';
 import { nextExchange, sleep, startProxy, viaProxy, notesOf } from './helpers';
+import { TIME_SCALE } from './timing';
 
 function parseAll(chunks: Array<string | Buffer>): SseEvent[] {
   const out: SseEvent[] = [];
@@ -178,6 +179,22 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   await proxy.stop();
+});
+
+describe('SseRecorder', () => {
+  // Seen on Windows first: the whole compressed stream was in before the cap was reached, and the exchange stayed pending for good.
+  it('ends when the cap is reached after the stream ended', async () => {
+    const block = Buffer.from(`data: ${'x'.repeat(1000)}\n\n`.repeat(1024));
+    const wire = zlib.gzipSync(Buffer.concat(Array.from({ length: 70 }, () => block)), { level: 1 });
+    const notes: string[] = [];
+    let events = 0;
+    const recorder = new SseRecorder('gzip', () => events++, (m) => notes.push(m));
+    recorder.push(wire);
+    const ended = await Promise.race([recorder.end().then(() => 'ended'), new Promise((r) => setTimeout(() => r('still open'), 5_000 * TIME_SCALE))]);
+    expect(ended).toBe('ended');
+    expect(notes).toEqual(['Events not recorded past 64 MB of decoded stream.']);
+    expect(events).toBeGreaterThan(60 * 1024);
+  }, 60_000);
 });
 
 const sseDone = (urlPart: string) => (e: Exchange) => e.kind === 'sse' && e.state !== 'pending' && e.url.includes(urlPart);

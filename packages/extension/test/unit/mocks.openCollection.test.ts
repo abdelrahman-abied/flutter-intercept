@@ -19,8 +19,8 @@ function readFolder(dir: string): BrunoFile[] {
     .readdirSync(dir, { recursive: true, withFileTypes: true })
     .filter((e) => e.isFile())
     .map((e) => path.join(e.parentPath, e.name))
-    .sort()
-    .map((p) => ({ path: path.relative(fixtures, p), text: fs.readFileSync(p, 'utf8') }));
+    .map((p) => ({ path: path.relative(fixtures, p).split(path.sep).join('/'), text: fs.readFileSync(p, 'utf8') }))
+    .sort((a, b) => (a.path < b.path ? -1 : 1));
 }
 const load = (text: string): unknown => parseYaml(text, 'x').value;
 const shopFiles = readFolder(path.join(fixtures, 'shop-opencollection'));

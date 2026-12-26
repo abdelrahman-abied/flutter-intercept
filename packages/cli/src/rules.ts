@@ -11,6 +11,7 @@ import type { RulesFs } from '../../extension/src/rules/bodyFile';
 import { SHARED_FILE } from '../../extension/src/rules/file';
 import { ruleLabel } from '../../extension/src/rules/policy';
 import { validateRule } from '../../extension/src/ui/controller';
+import { realPathSync } from '../../extension/src/source/paths';
 
 export interface LoadedRules {
   /** Absolute path of the file used, or undefined when there is none. */
@@ -36,7 +37,7 @@ export const readOnlyRulesFs: RulesFs = {
   mkdir: () => Promise.reject(new Error('read-only')),
   stat: (p) => fs.promises.stat(p),
   readdir: (p) => fs.promises.readdir(p, { withFileTypes: true }),
-  realpathSync: (p) => fs.realpathSync.native(p),
+  realpathSync: (p) => realPathSync(p),
 };
 
 class MemoryMemento implements MementoLike {

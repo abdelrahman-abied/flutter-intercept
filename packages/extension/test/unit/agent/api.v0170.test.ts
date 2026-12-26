@@ -9,6 +9,7 @@ import { AGENT_SECTION } from '../../../src/agent/instructions';
 import { invocationMessage } from '../../../src/agent/lmTools';
 import { ALL_TOOLS, parseToolInput, TOOL_DOCS } from '../../../src/agent/schema';
 import type { AgentAccess, AppLauncher } from '../../../src/agent/types';
+import { fileUri } from '../platform';
 import { expectWithin } from '../timing';
 
 const API = 'https://api.example.com';
@@ -140,9 +141,9 @@ describe('list_requests issue', () => {
       expect(JSON.stringify(r)).not.toMatch(/file:|alice|secret-client/);
       return r.issues[0].source;
     };
-    expect(await site('file:///Users/alice/secret-client/bin/main.dart')).toEqual({ fn: 'main', uri: '<outside project>', line: 3, column: 18 });
-    expect(await site('file:///proj/bin/tool.dart')).toEqual({ fn: 'main', uri: '<project>/bin/tool.dart', path: 'bin/tool.dart', line: 3, column: 18 });
-    expect(await site('file:///Users/alice/x.dart', { resolveFrames: () => Promise.reject(new Error('/Users/alice')) })).toEqual({ fn: 'main', uri: '<outside project>', line: 3, column: 18 });
+    expect(await site(fileUri('/Users/alice/secret-client/bin/main.dart'))).toEqual({ fn: 'main', uri: '<outside project>', line: 3, column: 18 });
+    expect(await site(fileUri('/proj/bin/tool.dart'))).toEqual({ fn: 'main', uri: '<project>/bin/tool.dart', path: 'bin/tool.dart', line: 3, column: 18 });
+    expect(await site(fileUri('/Users/alice/x.dart'), { resolveFrames: () => Promise.reject(new Error('/Users/alice')) })).toEqual({ fn: 'main', uri: '<outside project>', line: 3, column: 18 });
   });
 
   it('gives an issue without a common call site no source, and others their own', async () => {

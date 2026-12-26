@@ -1,4 +1,5 @@
 /** CONTRACTS §13.4: script files, the approval gate for shared scripts, secret checks and the template (src/rules/**). */
+import * as path from 'path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { Rule } from '@flutter-intercept/proxy';
 import { APPROVALS_KEY, MAX_REVIEW_CODE_CHARS, ruleApprovalHash, SCRIPT_APPROVALS_KEY, SharedRulesCore, WorkspaceFolderInfo } from '../../src/rules/core';
@@ -106,7 +107,7 @@ describe('approval of shared scripts', () => {
     // REVIEW-7 #5: the items carry the code to review
     expect(core.pendingSnapshot().items.map((i) => [i.id, i.script])).toEqual([
       ['shared:inline', { code: 'function onRequest() {}' }],
-      ['shared:f', { file: 'scripts/a.js', path: SCRIPT, code: 'function onRequest() {}' }],
+      ['shared:f', { file: 'scripts/a.js', path: path.resolve(SCRIPT), code: 'function onRequest() {}' }],
     ]);
   });
 
@@ -333,7 +334,7 @@ describe('personal script files need approval (REVIEW-7 #1)', () => {
         name: '"Login"',
         match: 'any method https://api.example.com/p1',
         reason: `runs a script file you haven't approved yet, or that changed outside VS Code (${REL})`,
-        script: { file: REL, path: PLANTED, code: EVIL },
+        script: { file: REL, path: path.resolve(PLANTED), code: EVIL },
       },
     ]);
     expect(core.pendingReasons()).toEqual([
@@ -419,8 +420,8 @@ describe('personal script files need approval (REVIEW-7 #1)', () => {
     fs.put(FILE, fileJson([{ id: 'f', match: { url: '*' }, action: { kind: 'script', file: 'scripts/a.js' } }, { id: 'g', match: { url: '*' }, action: { kind: 'script', file: 'scripts/gone.js' } }]));
     await core.reload();
     const [f, g] = core.pendingSnapshot().items;
-    expect(f.script).toEqual({ file: 'scripts/a.js', path: SCRIPT, code: long.slice(0, MAX_REVIEW_CODE_CHARS), truncated: true });
-    expect(g.script).toEqual({ file: 'scripts/gone.js', path: `${ROOT}/scripts/gone.js`, code: '', error: 'script file scripts/gone.js not found' });
+    expect(f.script).toEqual({ file: 'scripts/a.js', path: path.resolve(SCRIPT), code: long.slice(0, MAX_REVIEW_CODE_CHARS), truncated: true });
+    expect(g.script).toEqual({ file: 'scripts/gone.js', path: path.resolve(`${ROOT}/scripts/gone.js`), code: '', error: 'script file scripts/gone.js not found' });
     // saving the shared rule's script in VS Code approves the file contents; the rule still needs its own approval
     expect(await core.noteScriptFileSaved(SCRIPT)).toBe(true);
     expect(core.state().pendingApproval.map((r) => r.id)).toEqual(['shared:f', 'shared:g']);

@@ -45,7 +45,7 @@ describe('SidecarHost with two apps', () => {
   const me = (id: string, app: string): Exchange => ({ id, app, startedAt: Date.now() - 50, durationMs: 5, method: 'GET', url: 'https://api.example.com/v1/me', requestHeaders: {}, state: 'completed', status: 200, responseHeaders: { 'content-type': 'application/json' }, responseBody: { text: '{"name":null}', encoding: 'utf8' } });
 
   beforeAll(async () => {
-    tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fi-sidecar19-')));
+    tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'fi-sidecar19-')));
     const project = path.join(tmp, 'shop');
     fs.mkdirSync(path.join(project, 'lib'), { recursive: true });
     fs.writeFileSync(path.join(project, 'pubspec.yaml'), 'name: shop\ndependencies:\n  flutter:\n    sdk: flutter\n');

@@ -150,7 +150,7 @@ describe('SidecarHost with a plugin that can restart apps', () => {
   };
 
   beforeAll(() => {
-    tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'fi-restart-')));
+    tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'fi-restart-')));
     project = path.join(tmp, 'demo_app');
     fs.mkdirSync(path.join(project, 'lib'), { recursive: true });
     fs.writeFileSync(path.join(project, 'pubspec.yaml'), 'name: demo_app\ndependencies:\n  flutter:\n    sdk: flutter\n');
