@@ -101,14 +101,14 @@ function LearnedHostBanner({ lp }: { lp: LearnedRef }) {
 const FOCUSABLE = 'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
 
 /** Tab / Shift+Tab stay inside `root`. */
-function trapTab(e: KeyboardEvent, root: HTMLElement | null) {
+export function trapTab(e: KeyboardEvent, root: HTMLElement | null) {
   if (e.key !== 'Tab' || !root) return;
   const list = Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE));
   if (!list.length) { e.preventDefault(); return; }
   const first = list[0];
   const last = list[list.length - 1];
   const active = document.activeElement as HTMLElement | null;
-  if (e.shiftKey && (active === first || !root.contains(active))) { e.preventDefault(); last.focus(); }
+  if (e.shiftKey && (active === first || !active || !list.includes(active))) { e.preventDefault(); last.focus(); }
   else if (!e.shiftKey && (active === last || !root.contains(active))) { e.preventDefault(); first.focus(); }
 }
 

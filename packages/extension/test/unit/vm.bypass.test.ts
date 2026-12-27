@@ -79,6 +79,7 @@ describe('bypassVerdict (CONTRACTS §14.7)', () => {
   it('matchesProxyExchange: same method + URL from the proxy itself, within the clock window', () => {
     const q = { method: 'GET', url: 'http://api.example.com/a?b=1', startedAt: 1_000_000 };
     expect(matchesProxyExchange({ method: 'GET', url: 'http://api.example.com:80/a?b=1', startedAt: 1_030_000 }, q)).toBe(true);
+    expect(matchesProxyExchange({ method: 'GET', url: 'http://api.example.com/a?b=1', startedAt: 1_000_000 }, { ...q, url: 'http://joe:p%40w@api.example.com/a?b=1' })).toBe(true);
     expect(matchesProxyExchange({ method: 'POST', url: q.url, startedAt: 1_000_000 }, q)).toBe(false);
     expect(matchesProxyExchange({ method: 'GET', url: q.url, startedAt: 1_000_000, captured: 'vm-profile' }, q)).toBe(false);
     expect(matchesProxyExchange({ method: 'GET', url: q.url, startedAt: 1_000_000 + 10 * 60_000 }, q)).toBe(false);

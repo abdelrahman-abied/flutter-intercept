@@ -134,7 +134,7 @@ describe('SidecarHost', () => {
     expect(link.events).toContainEqual({ event: 'settingsChanged', data: { enabled: false } });
     expect(link.events.filter((e) => e.event === 'status').at(-1)?.data).toMatchObject({ enabled: false });
     const r = (await host.handle('prepareLaunch', launch('android-emulator', 'emulator-5554'))) as PrepareLaunchResult;
-    expect(r).toEqual({ kind: 'skip', reason: 'Flutter Intercept is turned off' });
+    expect(r).toEqual({ kind: 'skip', code: 'off', reason: 'Flutter Intercept is turned off' });
     await host.handle('command', { name: 'toggle' });
   });
 
@@ -238,12 +238,12 @@ describe('SidecarHost', () => {
   });
 
   it('prepareLaunch skips release, web-server, tests, and strips our old defines', async () => {
-    expect(await host.handle('prepareLaunch', launch('android-emulator', 'emulator-5554', 'release'))).toEqual({ kind: 'skip', reason: 'release build: never intercepted' });
+    expect(await host.handle('prepareLaunch', launch('android-emulator', 'emulator-5554', 'release'))).toEqual({ kind: 'skip', code: 'release', reason: 'release build: never intercepted' });
     const ws = (await host.handle('prepareLaunch', launch('web', 'web-server'))) as PrepareLaunchResult;
     expect(ws.kind).toBe('skip');
     fs.mkdirSync(path.join(project, 'test'), { recursive: true });
     fs.writeFileSync(path.join(project, 'test', 'a_test.dart'), 'void main() {}\n');
-    expect(await host.handle('prepareLaunch', { ...launch('macos', 'macos'), program: path.join(project, 'test', 'a_test.dart') })).toEqual({ kind: 'skip', reason: 'test entry point' });
+    expect(await host.handle('prepareLaunch', { ...launch('macos', 'macos'), program: path.join(project, 'test', 'a_test.dart') })).toEqual({ kind: 'skip', code: 'test', reason: 'test entry point' });
     const again = (await host.handle('prepareLaunch', launch('macos', 'macos', 'profile', ['--dart-define=FLUTTER_INTERCEPT_PROXY=1.2.3.4:1', '--dart-define', 'FLUTTER_INTERCEPT_ENTRY_SHA=x', '--dart-define=OTHER=1']))) as { additionalArgs: string[] };
     expect(again.additionalArgs.filter((a) => a.includes('FLUTTER_INTERCEPT_PROXY'))).toHaveLength(1);
     expect(again.additionalArgs).not.toContain('FLUTTER_INTERCEPT_ENTRY_SHA=x');

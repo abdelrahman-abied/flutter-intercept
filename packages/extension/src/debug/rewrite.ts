@@ -19,6 +19,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { spkiPin } from '../ca';
+import type { LaunchCode } from '../doctor/facts';
 import { kindFromId } from '../iosDevices';
 import { EntryPlan, findPubspecRoot, FsLike, GRPC_DEFINE, grpcDefines, isGeneratedEntry, isWithin, planEntry, PROXY_DEFINE, readPubspec } from '../entry/generator';
 
@@ -284,7 +285,9 @@ export interface RewriteContext {
 export type RewriteResult =
   | {
       kind: 'skip';
+      /** For the log and the user. What to do about it is decided by `code` (CONTRACTS §28.1), never by reading this. */
       reason: string;
+      code: LaunchCode;
       noLan?: boolean;
       /** The `web-server` device (or another browser flutter does not launch): show the reason once. */
       webServer?: boolean;
@@ -304,7 +307,7 @@ export type RewriteResult =
       flags: string[];
     }
   /** Interception does not apply but the config points at our entry (e.g. Dart-Code's "rerun last session"): put the original back. */
-  | { kind: 'restore'; reason: string; config: DebugConfig }
+  | { kind: 'restore'; reason: string; code: LaunchCode; config: DebugConfig }
   | {
       kind: 'rewrite';
       config: DebugConfig;
@@ -439,7 +442,7 @@ export function rewriteDebugConfig(input: DebugConfig, ctx: RewriteContext): Rew
   const ourEntry = isGeneratedEntry(input.program) && typeof input[ORIGINAL_PROGRAM_KEY] === 'string';
   const ourWeb = input[WEB_KEY] === true || Array.isArray(input[WEB_FLAGS_KEY]);
   // A web launch that only waits for the CA keeps everything: it is resolved again right away.
-  if ((ourEntry || ourWeb) && !result.needsCa) return { kind: 'restore', reason: result.reason, config: withoutInterception(input) };
+  if ((ourEntry || ourWeb) && !result.needsCa) return { kind: 'restore', reason: result.reason, code: result.code, config: withoutInterception(input) };
   return result;
 }
 
@@ -454,20 +457,20 @@ export function withoutInterception(input: DebugConfig): DebugConfig {
 
 function rewriteOrSkip(input: DebugConfig, ctx: RewriteContext): RewriteResult {
   const f = ctx.fs ?? (fs as FsLike);
-  if (!ctx.enabled) return { kind: 'skip', reason: 'flutterIntercept.enabled is false' };
-  if (!input || input.type !== 'dart') return { kind: 'skip', reason: 'not a dart debug configuration' };
-  if (input.request === 'attach') return { kind: 'skip', reason: 'attach request' };
+  if (!ctx.enabled) return { kind: 'skip', code: 'off', reason: 'flutterIntercept.enabled is false' };
+  if (!input || input.type !== 'dart') return { kind: 'skip', code: 'launch-skipped', reason: 'not a dart debug configuration' };
+  if (input.request === 'attach') return { kind: 'skip', code: 'attached', reason: 'attach request' };
   if (isReleaseLaunch(input, ctx.settingsToolArgs)) {
     // Never silently intercept a release build: the entry trusts this machine's CA and ignores app findProxy.
-    return { kind: 'skip', reason: 'release build (flutterMode "release" / --release): never intercepted' };
+    return { kind: 'skip', code: 'release', reason: 'release build (flutterMode "release" / --release): never intercepted' };
   }
-  if (input.omitTargetFlag === true) return { kind: 'skip', reason: 'omitTargetFlag: program is not passed to the tool' };
+  if (input.omitTargetFlag === true) return { kind: 'skip', code: 'launch-skipped', reason: 'omitTargetFlag: program is not passed to the tool' };
   const explicitType = debuggerTypeName(input.debuggerType);
   if (explicitType && explicitType !== 'Dart' && explicitType !== 'Flutter') {
-    return { kind: 'skip', reason: `debuggerType ${explicitType}` };
+    return { kind: 'skip', code: explicitType === 'Web' ? 'launch-skipped' : 'test', reason: `debuggerType ${explicitType}` };
   }
-  if (typeof input.program === 'string' && input.program.includes('?')) return { kind: 'skip', reason: 'program has a test query' };
-  if (hasTestFilter(input)) return { kind: 'skip', reason: 'test name filter in args' };
+  if (typeof input.program === 'string' && input.program.includes('?')) return { kind: 'skip', code: 'test', reason: 'program has a test query' };
+  if (hasTestFilter(input)) return { kind: 'skip', code: 'test', reason: 'test name filter in args' };
 
   const config: DebugConfig = { ...input };
   let mode: 'after' | 'before' | 'already';
@@ -478,7 +481,7 @@ function rewriteOrSkip(input: DebugConfig, ctx: RewriteContext): RewriteResult {
     // Idempotency: already ours (rerun, or a provider ran twice). Regenerate from the original.
     mode = 'already';
     original = config[ORIGINAL_PROGRAM_KEY];
-    if (!original) return { kind: 'skip', reason: 'program is a generated entry but the original program is unknown' };
+    if (!original) return { kind: 'skip', code: 'launch-skipped', reason: 'program is a generated entry but the original program is unknown' };
     cwd = config.cwd;
   } else if (isResolvedByDartCode(config)) {
     mode = 'after';
@@ -491,19 +494,19 @@ function rewriteOrSkip(input: DebugConfig, ctx: RewriteContext): RewriteResult {
     cwd = resolved.cwd;
   }
 
-  if (!original) return { kind: 'skip', reason: 'no program could be determined (Dart-Code will report it)' };
+  if (!original) return { kind: 'skip', code: 'launch-skipped', reason: 'no program could be determined (Dart-Code will report it)' };
   original = path.resolve(original);
-  if (isTestProgram(original, ctx.workspaceFolders, f)) return { kind: 'skip', reason: 'test entry point' };
+  if (isTestProgram(original, ctx.workspaceFolders, f)) return { kind: 'skip', code: 'test', reason: 'test entry point' };
   try {
-    if (!f.statSync(original).isFile()) return { kind: 'skip', reason: 'program is not a file' };
+    if (!f.statSync(original).isFile()) return { kind: 'skip', code: 'launch-skipped', reason: 'program is not a file' };
   } catch {
-    return { kind: 'skip', reason: `program does not exist: ${original}` };
+    return { kind: 'skip', code: 'launch-skipped', reason: `program does not exist: ${original}` };
   }
 
   const root = findPubspecRoot(original, f) ?? cwd ?? ctx.folder;
   const isFlutter = root ? readPubspec(root, f).isFlutter : false;
   const effectiveType = explicitType ?? selectDebuggerType(original, root, isFlutter);
-  if (effectiveType === 'Web') return { kind: 'skip', reason: 'Dart web program (no dart:io)' };
+  if (effectiveType === 'Web') return { kind: 'skip', code: 'launch-skipped', reason: 'Dart web program (no dart:io)' };
   const flutter = effectiveType === 'Flutter';
 
   // Host depends on the device (CONTRACTS §2). Plain Dart runs on the host VM: always localhost.
@@ -511,13 +514,13 @@ function rewriteOrSkip(input: DebugConfig, ctx: RewriteContext): RewriteResult {
   if (isWebDevice(deviceId)) return webSession(config, ctx, original, mode, deviceId!);
   const lan = flutter && ctx.physicalIos ? ctx.lan : undefined;
   if (flutter && ctx.physicalIos && !lan) {
-    return { kind: 'skip', noLan: true, reason: 'physical iOS device, but this Mac has no LAN (Wi-Fi/Ethernet) IPv4 address the iPhone could reach' };
+    return { kind: 'skip', code: 'no-lan', noLan: true, reason: 'physical iOS device, but this Mac has no LAN (Wi-Fi/Ethernet) IPv4 address the iPhone could reach' };
   }
   const proxyHost = lan ? lan.host : flutter ? proxyHostFor(deviceId, ctx.proxyHost) : ctx.proxyHost ?? 'localhost';
   const proxyPort = lan ? lan.port : ctx.proxyPort;
 
   const plan = planEntry({ program: original, fallbackRoot: cwd ?? ctx.folder, proxyPort: ctx.proxyPort, caCertPem: ctx.caCertPem }, f);
-  if (!plan) return { kind: 'skip', reason: 'no project root' };
+  if (!plan) return { kind: 'skip', code: 'launch-skipped', reason: 'no project root' };
 
   if (config[WEB_KEY] !== undefined || config[WEB_FLAGS_KEY] !== undefined) {
     // Re-resolved for a non-web device after a web resolve: drop the browser flags.
@@ -571,30 +574,32 @@ function webSession(config: DebugConfig, ctx: RewriteContext, original: string, 
   if (!isFlutterLaunchedBrowser(deviceId)) {
     return {
       kind: 'skip',
+      code: 'web-server',
       webServer: true,
       reason: `${deviceId} device: Flutter does not start the browser, so its proxy can't be set. Use the Chrome (or Edge) device to intercept Flutter Web`,
     };
   }
-  if (!ctx.webEnabled) return { kind: 'skip', reason: 'flutterIntercept.web.enabled is false' };
+  if (!ctx.webEnabled) return { kind: 'skip', code: 'web-off', reason: 'flutterIntercept.web.enabled is false' };
   const base = stripDefines(stripWebFlags(config.toolArgs, config[WEB_FLAGS_KEY]));
   const own = [...webBrowserFlags(base), ...webBrowserFlags(ctx.settingsToolArgs)].find(isBrowserProxyFlag);
-  if (own) return { kind: 'skip', reason: `the launch already sets the browser's proxy (--web-browser-flag=${own})` };
+  if (own) return { kind: 'skip', code: 'launch-skipped', reason: `the launch already sets the browser's proxy (--web-browser-flag=${own})` };
   // REVIEW-5 #10: never put our proxy + CA pin into a real, persistent browser profile.
   if ([...webBrowserFlags(base), ...webBrowserFlags(ctx.settingsToolArgs)].some(isUserProfileFlag)) {
     return {
       kind: 'skip',
+      code: 'own-browser-profile',
       webUserProfile: true,
       reason:
         'this web launch opens Chrome on your own profile (--web-browser-flag=--user-data-dir=…), so Flutter Intercept does not ' +
         'intercept it: everything browsed in that profile would go through the proxy. Remove --user-data-dir to intercept',
     };
   }
-  if (!ctx.caCertPem) return { kind: 'skip', needsCa: true, reason: 'web session: the CA certificate is not loaded yet' };
+  if (!ctx.caCertPem) return { kind: 'skip', code: 'launch-failed', needsCa: true, reason: 'web session: the CA certificate is not loaded yet' };
   let pin: string;
   try {
     pin = spkiPin(ctx.caCertPem);
   } catch (e) {
-    return { kind: 'skip', reason: `web session: unreadable CA certificate (${(e as Error).message})` };
+    return { kind: 'skip', code: 'launch-failed', reason: `web session: unreadable CA certificate (${(e as Error).message})` };
   }
   const flags = webInterceptFlags(ctx.proxyPort, pin, { pacUrl: isOurPacUrl(ctx.webPacUrl) ? ctx.webPacUrl : undefined });
   if (isGeneratedEntry(config.program)) config.program = original; // e.g. rerun of a mobile session on Chrome

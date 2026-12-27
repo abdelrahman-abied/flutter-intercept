@@ -140,6 +140,27 @@ class PluginPlatformTest : BasePlatformTestCase() {
         }
     }
 
+    /** CONTRACTS §28.1: "Turn On Flutter Web" in the panel is kept, and the on/off switch stays as it is. */
+    fun testFlutterWebTurnedOnInThePanelIsKept() {
+        val settings = InterceptSettings.getInstance()
+        val before = settings.snapshot()
+        try {
+            settings.update(settings.snapshot().apply { webEnabled = false; enabled = false })
+            settings.recordFromSidecar(null, null, true)
+            assertTrue(settings.state.webEnabled)
+            assertFalse(settings.state.enabled)
+            settings.recordFromSidecar(true, null)
+            assertTrue(settings.state.webEnabled)
+        } finally {
+            settings.update(before)
+        }
+    }
+
+    /** CONTRACTS §28.3: the report's "Save…" asks with `ui.save`, like the exports. */
+    fun testTheFilterOfAReportIsUnderstood() {
+        assertEquals(listOf("md"), UiRequestHandler.extensionsOf(JsonParser.parseString("""{"Markdown":["md"]}""").asJsonObject))
+    }
+
     fun testSidecarSecretsRoundTrip() {
         handle("secrets.set", """{"key":"flutterIntercept.testSecret","value":"s3cret"}""")
         assertEquals("s3cret", handle("secrets.get", """{"key":"flutterIntercept.testSecret"}"""))

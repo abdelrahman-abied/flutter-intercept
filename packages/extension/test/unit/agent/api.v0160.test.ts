@@ -128,11 +128,11 @@ const secretFree = (v: unknown) => {
 };
 
 describe('store tools: registration and schemas', () => {
-  it('get_store reads; set_store and store_snapshot write; 57 tools in all (§23.5, §26.12, §27)', () => {
+  it('get_store reads; set_store and store_snapshot write; 58 tools in all (§23.5, §26.12, §27, §28.1)', () => {
     expect(READ_TOOLS).toContain('get_store');
     expect(WRITE_TOOLS).toContain('set_store');
     expect(WRITE_TOOLS).toContain('store_snapshot');
-    expect(ALL_TOOLS).toHaveLength(57);
+    expect(ALL_TOOLS).toHaveLength(58);
     for (const t of ['get_store', 'set_store', 'store_snapshot'] as const) expect(TOOL_DOCS[t].model.length).toBeGreaterThan(40);
     expect(ALL_TOOLS.some((t) => /approve|remove_collection/.test(t))).toBe(false);
   });

@@ -22,9 +22,22 @@ data class LaunchRequest(
     val deviceName: String? = null,
 )
 
+/** Why a launch runs without us (extension/src/doctor/types.ts `NoTrafficReason`); the sidecar adds some of its own. */
+object LaunchCode {
+    const val OFF = "off"
+    const val ATTACHED = "attached"
+    const val RELEASE = "release"
+    const val TEST = "test"
+    const val FAILED = "launch-failed"
+    const val SKIPPED = "launch-skipped"
+    /** Only for an app of ours that outlived the sidecar. */
+    const val STARTED_BEFORE = "started-before"
+}
+
 sealed class LaunchPlan {
     data class Rewrite(val program: String, val additionalArgs: List<String>, val note: String?) : LaunchPlan()
-    data class Skip(val reason: String) : LaunchPlan()
+    /** [code]: one of [LaunchCode]'s, for "Why is there no traffic?" (CONTRACTS §28.1). */
+    data class Skip(val reason: String, val code: String = LaunchCode.FAILED) : LaunchPlan()
 }
 
 /** Project service implemented by the core (K); the run integration (R) only uses this. */

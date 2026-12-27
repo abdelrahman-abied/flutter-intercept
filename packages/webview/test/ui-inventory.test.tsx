@@ -138,7 +138,7 @@ const CHECK: Extract<HostMsg, { type: 'faultRun' }>['run'] = {
     },
   }],
 };
-const OPENED: HostMsg = {
+const OPENED: Extract<HostMsg, { type: 'openedTraffic' }> = {
   type: 'openedTraffic', file: { id: 'f1', name: 'bug.har', kind: 'har', count: 1, skipped: 2, problems: ['Entry 3: no request URL.'] },
   exchanges: [ex('open-f1-0', { matchedRuleId: 'old', url: 'https://staging.example.com/items/1' })],
 };
@@ -205,7 +205,7 @@ const facts = new Set<string>();
 const FACTS = '.badge, .statusline > *, .detail-facts, .source, .msg, .warning-text, .approval-list li, .approval-text, .replay-text, .host-error-text, .pause-banner, .list-head span, .row > span, .url, .section-title, .rule-sub, .hint, .upstream-chip, .c-host, .c-path, .c-state'
   + ', .file-main, .parts-count, .part-line > :not(.file-actions-inline, .seg), .jwt-note, .jwt-title, .jwt-times span, .issue-what, .issue-sub, .chip-text'
   + ', .err-link-text, .err-line-text, .run-divider, .file-bar-text, .file-notes, .check-sum, .check-cell, .check-table th, .ws-pause-what, .pe-summary'
-  + ', .ws-mock legend, .ws-reply-head, .check-apps legend, .err-app, .rule-notes li';
+  + ', .ws-mock legend, .nt-title, .nt-answer, .nt-changed, .report-note, .ws-reply-head, .check-apps legend, .err-app, .rule-notes li';
 
 function collect(): void {
   for (const el of root.querySelectorAll('button, [role=tab], [role=menuitem], input, select, textarea')) {
@@ -461,6 +461,27 @@ describe('UI inventory (CONTRACTS §25.1): nothing from 0.16.0 is lost', () => {
     await send({ type: 'faultRun', run: { ...CHECK!, app: V19_APPS[0].app, by: 'agent' } });
     collect();
     check('v19:check');
+  });
+
+  it('v0.20.0: why there is no traffic, sample traffic, the report', async () => {
+    await mount({ view: 'traffic' }, STATUS, {});
+    collect();
+    await press('Why is there no traffic?');
+    collect();
+    await send({ type: 'noTraffic', answers: [
+      { reason: 'no-reverse', certain: true, app: 'shop', text: 'The device has lost its connection.', fix: 'Connect it again.', action: 'reconnect' },
+      { reason: 'nothing-sent', certain: false, text: 'This app may not have sent a request yet.' },
+    ] });
+    await press('Connect again');
+    collect();
+    await send({ ...OPENED, file: { ...OPENED.file, name: 'x', kind: 'sample', skipped: 0, problems: [] } });
+    collect();
+    await click(root.querySelector('.row')!);
+    await press('Copy as');
+    await press('Report…');
+    await send({ type: 'report', id: 'open-f1-0', markdown: '# GET /items/1' });
+    collect();
+    check('v20:first-steps');
   });
 
   if (WRITE) it('writes the inventory', save);

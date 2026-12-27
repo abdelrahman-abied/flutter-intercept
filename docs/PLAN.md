@@ -720,9 +720,9 @@ Marketplace, Open VSX, JetBrains; CI green on Linux and macOS; tag `v0.19.0`.**
 **The owner decides:** publishing the CLI on npm; a Windows job in the CI (never tried there; needs a push); test runs on the phone, an iPhone and with real Claude Code
 (costs credit). No commit, push or publish without the owner.
 
-## v0.20.0 — Works for everyone, from the first minute (planned 2026-12-26, not started)
+## v0.20.0 — Works for everyone, from the first minute (planned 2026-12-26, started the same day)
 
-Owner request: a plan for 0.20.0 once 0.19.0 is in the three stores.
+Owner request: a plan for 0.20.0 once 0.19.0 is in the three stores. Contract: docs/CONTRACTS.md §28.
 
 **Why not more features.** Three releases in two days added a lot. The stores count 53 installs in VS Code (372 downloads), 444 downloads on Open VSX, 236 on
 JetBrains, no star and no issue on GitHub (2026-12-26). So nobody tells us what is missing, and the next feature would be a guess. What we do know from

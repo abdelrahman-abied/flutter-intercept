@@ -262,6 +262,7 @@ export function createSessionWatcher(deps: VmWatcherDeps): VmWatcher & SessionFe
       await maybeStart(info.sessionId);
     },
     detach,
+    httpRequests: async (sessionId, proxySaw) => entries.get(sessionId)?.core?.httpRequests(proxySaw),
     appErrorsChanged(): void {
       for (const id of [...entries.keys()]) maybeStartErrors(id);
     },

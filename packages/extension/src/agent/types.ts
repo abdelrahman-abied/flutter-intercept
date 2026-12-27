@@ -46,6 +46,8 @@ export const READ_TOOLS = [
   'list_app_errors',
   // CONTRACTS §27.3
   'get_resilience_check',
+  // CONTRACTS §28.1
+  'why_no_traffic',
 ] as const;
 
 export const WRITE_TOOLS = [

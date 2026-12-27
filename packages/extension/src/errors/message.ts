@@ -34,6 +34,8 @@ export interface ErrorFacts {
   /** The value the error shows, whole: an unknown enum value, a number that isn't one. */
   value?: string;
   quote?: FormatQuote;
+  /** `jsonDecode` of the bytes (Dio's default) shows no text, only that it ended too early: after this many bytes. */
+  endsAt?: number;
   /** `sure`: next to the word status or HTTP, or with its reason phrase. */
   status?: { code: number; sure: boolean };
   uri?: string;
@@ -74,6 +76,9 @@ const FORMAT = /FormatException(?:: ([^\n]{0,300}))?(?:\n([^\n]*))?/;
 const FORMAT_PLACE = / \(at (?:line (\d{1,9}), )?character (\d{1,9})\)$/;
 const SHOWN = /Invalid argument(?:\(s\)| \([^)\n]{1,60}\))?: (?:`([^`\n]{1,200})` is not one of the supported values|No enum value with that name: "([^"\n]{1,200})")/;
 
+/** A Map's `map` / `forEach` was given a function for the items of a List. */
+const FOR_MAP = /^\(String, dynamic\) => /;
+
 /** `message` as the console or the structured event gave it, cleaned. */
 export function readMessage(message: string): ErrorFacts {
   const facts: ErrorFacts = {};
@@ -92,6 +97,9 @@ export function readMessage(message: string): ErrorFacts {
   if (cast) {
     const actual = jsonType(cast[1]);
     if (cast[3] === 'index' && actual === 'String' && cast[2] === 'int') facts.listIndexed = true;
+    // `json['items'].map((e) => …)` with a Map there, `json['price'] + 1` with a String: Dart names the argument, not the value
+    else if ((cast[3] === 'transform' || cast[3] === 'action') && cast[1].startsWith('(') && FOR_MAP.test(cast[2])) facts.type = { actual: 'Map', expected: 'List' };
+    else if (cast[3] === 'other' && cast[2] === 'String' && (actual === 'int' || actual === 'double')) facts.type = { actual: 'String', expected: 'num' };
     else if (actual) facts.type = { actual, expected: cast[2] };
   } else if (on) {
     const actual = on[1] ? 'Null' : jsonType(on[2]);
@@ -116,6 +124,8 @@ export function readMessage(message: string): ErrorFacts {
       facts.quote = quote;
     }
   }
+  const ends = /FormatException: Unexpected end of input \(at offset (\d{1,9})\)/.exec(flat)?.[1];
+  if (ends) facts.endsAt = Number(ends);
 
   for (const re of STATUS_SURE) {
     const code = re.exec(flat)?.[1];

@@ -11,11 +11,11 @@
  */
 import * as path from 'path';
 import { withSoftTimeout, type ReverseTracker } from '../../extension/src/adb';
+import type { LaunchCode } from '../../extension/src/doctor/facts';
 import { isGeneratedEntry, writeEntry } from '../../extension/src/entry/generator';
 import { launchProblemText } from '../../extension/src/ui/launchProblem';
-import type { LanOpening } from '../../extension/src/proxyHost';
 import { usesGrpc } from '../../extension/src/source/resolve';
-import { newLanDefinesPath, prepareLan, writeLanDefines, type LanDeps } from '../../extension/src/debug/lanPrepare';
+import { newLanDefinesPath, prepareLan, writeLanDefines, type LanDeps, type LanPrepared } from '../../extension/src/debug/lanPrepare';
 import { LaunchTimer } from '../../extension/src/debug/launchTimer';
 import type { WebPacSource } from '../../extension/src/debug/pacServer';
 import {
@@ -73,8 +73,8 @@ export interface LaunchDeps {
 
 const ANDROID_EMULATOR_HOST = '10.0.2.2';
 
-function skip(reason: string): PrepareLaunchResult {
-  return { kind: 'skip', reason };
+function skip(code: LaunchCode, reason: string): PrepareLaunchResult {
+  return { kind: 'skip', reason, code };
 }
 
 /** The launch config `rewriteDebugConfig` expects, from the run configuration. */
@@ -100,18 +100,18 @@ export async function prepareLaunch(deps: LaunchDeps, p: PrepareLaunchParams): P
     const reason = `internal error, launching unmodified: ${(e as Error)?.message ?? e}`;
     deps.log(`[prepareLaunch] ${reason}`);
     deps.failed?.(launchProblemText(e));
-    return { result: skip(reason) };
+    return { result: skip('launch-failed', reason) };
   }
 }
 
 async function prepare(deps: LaunchDeps, p: PrepareLaunchParams): Promise<{ result: PrepareLaunchResult; record?: LaunchRecord }> {
   const timer = new LaunchTimer(); // CONTRACTS §25.7
-  if (p.flutterMode === 'release') return { result: skip('release build: never intercepted') };
-  if (typeof p.program !== 'string' || !path.isAbsolute(p.program)) return { result: skip('the run configuration has no absolute Dart entry file') };
+  if (p.flutterMode === 'release') return { result: skip('release', 'release build: never intercepted') };
+  if (typeof p.program !== 'string' || !path.isAbsolute(p.program)) return { result: skip('launch-skipped', 'the run configuration has no absolute Dart entry file') };
   const settings = deps.settings();
-  if (!settings.enabled) return { result: skip('Flutter Intercept is turned off') };
+  if (!settings.enabled) return { result: skip('off', 'Flutter Intercept is turned off') };
   const config = launchConfigFor(p);
-  if (isGeneratedEntry(config.program)) return { result: skip('the program is already a generated Flutter Intercept entry') };
+  if (isGeneratedEntry(config.program)) return { result: skip('launch-skipped', 'the program is already a generated Flutter Intercept entry') };
   const physicalIosKind = p.deviceKind === 'ios-device';
   const ctxBase = {
     enabled: settings.enabled,
@@ -128,7 +128,7 @@ async function prepare(deps: LaunchDeps, p: PrepareLaunchParams): Promise<{ resu
 
   // First pass: is this launch intercepted at all (no CA yet, nothing written)?
   let result: RewriteResult = rewriteDebugConfig(config, { ...ctxBase, proxyPort: settings.port || 1, caCertPem: '' });
-  let lanInfo: { physicalIos: boolean; lan?: LanOpening; problem?: string } = { physicalIos: false };
+  let lanInfo: LanPrepared = { physicalIos: false };
   if (result.kind === 'rewrite' || (result.kind === 'skip' && result.needsCa)) {
     timer.mark();
     const port = await deps.proxy.start(); // loads the CA itself: it is ready afterwards
@@ -157,14 +157,14 @@ async function prepare(deps: LaunchDeps, p: PrepareLaunchParams): Promise<{ resu
       const message = `Flutter Intercept: ${lanInfo.problem ?? result.reason}, so this iPhone session runs without interception.`;
       deps.log(message);
       deps.lan?.unavailable?.(message);
-      return { result: skip(lanInfo.problem ?? result.reason) };
+      return { result: skip(lanInfo.failed ? 'launch-failed' : result.code, lanInfo.problem ?? result.reason) };
     }
   }
-  if (result.kind === 'restore') return { result: skip(result.reason) };
+  if (result.kind === 'restore') return { result: skip(result.code, result.reason) };
   if (result.kind === 'skip') {
     deps.log(`[prepareLaunch] not intercepting: ${result.reason}`);
     if (result.webServer || result.webUserProfile) deps.webSkipped?.(`Flutter Intercept: ${result.reason}.`);
-    return { result: skip(result.reason) };
+    return { result: skip(result.code, result.reason) };
   }
   const base = { launchId: p.launchId, projectRoot: p.projectRoot, deviceId: p.deviceId, deviceKind: p.deviceKind, ...(typeof p.deviceName === 'string' ? { deviceName: p.deviceName } : {}), flutterMode: p.flutterMode as 'debug' | 'profile' };
   if (result.kind === 'web') {
@@ -176,7 +176,7 @@ async function prepare(deps: LaunchDeps, p: PrepareLaunchParams): Promise<{ resu
       record: { ...base, program: result.config[ORIGINAL_PROGRAM_KEY], port: result.config[MARKER_KEY], host: result.config[HOST_KEY], lan: false, web: true, webFlags: result.config[WEB_FLAGS_KEY] },
     };
   }
-  if (result.kind !== 'rewrite') return { result: skip('unexpected rewrite result') };
+  if (result.kind !== 'rewrite') return { result: skip('launch-failed', 'unexpected rewrite result') };
   await writeEntry(result.plan);
   if (result.lanDefines) await writeLanDefines(result.lanDefines.path, result.lanDefines.content);
   timer.mark('entry');

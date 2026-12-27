@@ -24,6 +24,7 @@ import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.Key
 import com.intellij.util.concurrency.AppExecutorUtil
 import dev.flutterintercept.api.InterceptSidecar
+import dev.flutterintercept.api.LaunchCode
 import dev.flutterintercept.api.LaunchPlan
 import dev.flutterintercept.api.LaunchRequest
 import dev.flutterintercept.core.Notifications
@@ -50,12 +51,17 @@ import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** A launch we patched: carried on the patched [ExecutionEnvironment] so the process can be tied to the sidecar. */
-data class PreparedLaunch(val launchId: String, val deviceId: String?, val configName: String, val flutterMode: String)
+data class PreparedLaunch(
+    val launchId: String, val deviceId: String?, val configName: String, val flutterMode: String,
+    /** What the sidecar is told when it was restarted meanwhile, and how to start the app again (CONTRACTS §28.1). */
+    val outlived: SkippedLaunch? = null,
+)
 
 /** What [InterceptLaunchService.describe] decided before asking the sidecar. */
 sealed class LaunchInput {
     data class Ready(val request: LaunchRequest, val appDir: Path, val original: SdkRunConfig) : LaunchInput()
-    data class Unchanged(val reason: String) : LaunchInput()
+    /** [code]: one of [LaunchCode]'s. */
+    data class Unchanged(val reason: String, val code: String = LaunchCode.SKIPPED) : LaunchInput()
 }
 
 @Service(Service.Level.PROJECT)
@@ -70,7 +76,7 @@ class InterceptLaunchService(private val project: Project) : Disposable {
             override fun processStarted(executorId: String, env: ExecutionEnvironment, handler: ProcessHandler) {
                 val prepared = env.getUserData(PREPARED) ?: return
                 try {
-                    SessionWatcher(project, prepared, handler).attach()
+                    SessionWatcher(project, prepared, handler, IdeApp(env, handler)).attach()
                 } catch (e: Throwable) {
                     if (e is ProcessCanceledException) throw e
                     LOG.warn("Flutter Intercept: could not watch the session of ${prepared.configName}: ${e.javaClass.simpleName}")
@@ -110,6 +116,7 @@ class InterceptLaunchService(private val project: Project) : Disposable {
      */
     fun launch(env: ExecutionEnvironment, delegate: ProgramRunner<*>) {
         env.putUserData(PREPARED, null) // a rerun copies user data: never reuse an old launch id
+        env.putUserData(RunningApps.SKIPPED, null)
         val config = originalOf(env)
         if (config != null && isRunningAlready(env.executor.id, config, delegate)) {
             LOG.info("Flutter Intercept: ${config.name} is already starting or running in another mode; not starting it again")
@@ -123,10 +130,11 @@ class InterceptLaunchService(private val project: Project) : Disposable {
             describe(env, DeviceService.getInstance(project).selectedDevice)
         } catch (e: Throwable) {
             if (e is ProcessCanceledException) throw e
-            LaunchInput.Unchanged("could not read the run configuration (${e.javaClass.simpleName}: ${e.message})")
+            LaunchInput.Unchanged("could not read the run configuration (${e.javaClass.simpleName}: ${e.message})", LaunchCode.FAILED)
         }
         if (input !is LaunchInput.Ready) {
-            runUnchanged(env, delegate, (input as LaunchInput.Unchanged).reason)
+            input as LaunchInput.Unchanged
+            runUnchanged(env, delegate, input.reason, input.code)
             return
         }
         val key: Any = env.runnerAndConfigurationSettings ?: input.original
@@ -138,10 +146,10 @@ class InterceptLaunchService(private val project: Project) : Disposable {
             @Volatile private var plan: LaunchPlan = LaunchPlan.Skip("not prepared")
             override fun run(indicator: ProgressIndicator) { plan = prepare(input.request, indicator) }
             override fun onSuccess() { preparing.remove(key); applyAndRun(env, delegate, input, plan) }
-            override fun onCancel() { preparing.remove(key); runUnchanged(env, delegate, "launch preparation was cancelled") }
+            override fun onCancel() { preparing.remove(key); runUnchanged(env, delegate, "launch preparation was cancelled", LaunchCode.SKIPPED, input.request) }
             override fun onThrowable(error: Throwable) {
                 preparing.remove(key)
-                runUnchanged(env, delegate, "preparing the launch failed (${error.javaClass.simpleName}: ${error.message})")
+                runUnchanged(env, delegate, "preparing the launch failed (${error.javaClass.simpleName}: ${error.message})", LaunchCode.FAILED, input.request)
             }
         }.queue()
     }
@@ -152,12 +160,12 @@ class InterceptLaunchService(private val project: Project) : Disposable {
      */
     fun describe(env: ExecutionEnvironment, device: FlutterDevice?): LaunchInput {
         val original = originalOf(env) ?: return LaunchInput.Unchanged("not a Flutter run configuration")
-        if (original is SdkAttachConfig) return LaunchInput.Unchanged("attach configuration")
+        if (original is SdkAttachConfig) return LaunchInput.Unchanged("attach configuration", LaunchCode.ATTACHED)
         val fields = original.fields
         val userArgs = RunArgs.parse(fields.additionalArgs)
         val profiling = try { RunMode.fromEnv(env).isProfiling } catch (_: ExecutionException) { false }
         val mode = RunArgs.flutterMode(FlutterLaunchMode.fromEnv(env).name, profiling, userArgs)
-        if (mode == "release") return LaunchInput.Unchanged("release build: never intercepted")
+        if (mode == "release") return LaunchInput.Unchanged("release build: never intercepted", LaunchCode.RELEASE)
         val filePath = fields.filePath?.takeIf { it.isNotBlank() } ?: return LaunchInput.Unchanged("no Dart entrypoint set (Flutter will report it)")
         val entry = Path.of(filePath)
         val appDir = RunArgs.findPubspecRoot(entry) ?: return LaunchInput.Unchanged("the entrypoint is not inside a pub package")
@@ -185,7 +193,7 @@ class InterceptLaunchService(private val project: Project) : Disposable {
         }
         val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(PREPARE_BUDGET_MS)
         while (true) {
-            if (indicator?.isCanceled == true) { future.cancel(true); return LaunchPlan.Skip("launch preparation was cancelled") }
+            if (indicator?.isCanceled == true) { future.cancel(true); return LaunchPlan.Skip("launch preparation was cancelled", LaunchCode.SKIPPED) }
             val left = deadline - System.nanoTime()
             if (left <= 0) { future.cancel(true); return LaunchPlan.Skip("the sidecar did not answer within ${PREPARE_BUDGET_MS / 1000} s") }
             try {
@@ -207,14 +215,14 @@ class InterceptLaunchService(private val project: Project) : Disposable {
     fun applyAndRun(env: ExecutionEnvironment, delegate: ProgramRunner<*>, input: LaunchInput.Ready, plan: LaunchPlan) {
         if (project.isDisposed) return
         val rewrite = when (plan) {
-            is LaunchPlan.Skip -> { runUnchanged(env, delegate, plan.reason); return }
+            is LaunchPlan.Skip -> { runUnchanged(env, delegate, plan.reason, plan.code, input.request); return }
             is LaunchPlan.Rewrite -> plan
         }
         val patchedEnv = try {
             patchedEnvironment(env, input, rewrite)
         } catch (e: Throwable) {
             if (e is ProcessCanceledException) throw e
-            runUnchanged(env, delegate, "could not patch the launch (${e.javaClass.simpleName}: ${e.message})")
+            runUnchanged(env, delegate, "could not patch the launch (${e.javaClass.simpleName}: ${e.message})", LaunchCode.FAILED, input.request)
             return
         }
         try {
@@ -227,7 +235,7 @@ class InterceptLaunchService(private val project: Project) : Disposable {
             )
         } catch (e: Throwable) {
             if (e is ProcessCanceledException) throw e
-            runUnchanged(env, delegate, "the patched launch failed to start (${e.javaClass.simpleName}: ${e.message})")
+            runUnchanged(env, delegate, "the patched launch failed to start (${e.javaClass.simpleName}: ${e.message})", LaunchCode.FAILED, input.request)
         }
     }
 
@@ -238,7 +246,10 @@ class InterceptLaunchService(private val project: Project) : Disposable {
         val args = RunArgs.patchedArgs(rewrite.additionalArgs, program, Path.of(input.request.program), input.appDir)
         val clone = patchedClone(input.original, args)
         val patched = environmentFor(env, clone)
-        patched.putUserData(PREPARED, PreparedLaunch(input.request.launchId, input.request.deviceId, input.original.name, input.request.flutterMode))
+        patched.putUserData(PREPARED, PreparedLaunch(
+            input.request.launchId, input.request.deviceId, input.original.name, input.request.flutterMode,
+            SkippedLaunch.of(input.request, LaunchCode.STARTED_BEFORE, "the app was started before Flutter Intercept was restarted"),
+        ))
         return patched
     }
 
@@ -270,7 +281,7 @@ class InterceptLaunchService(private val project: Project) : Disposable {
     }
 
     /** EDT: what the user's configuration says, exactly as saved, with the reason logged once per change. */
-    fun runUnchanged(env: ExecutionEnvironment, delegate: ProgramRunner<*>, reason: String) {
+    fun runUnchanged(env: ExecutionEnvironment, delegate: ProgramRunner<*>, reason: String, code: String, request: LaunchRequest? = null) {
         if (project.isDisposed) return
         val original = originalOf(env)
         val name = original?.name ?: env.runProfile.name
@@ -284,6 +295,10 @@ class InterceptLaunchService(private val project: Project) : Disposable {
             if (original === env.runProfile) env else environmentFor(env, original)
         }
         target.putUserData(PREPARED, null)
+        val skipped = if (request != null) SkippedLaunch.of(request, code, reason)
+        else SkippedLaunch.of(original, try { DeviceService.getInstance(project).selectedDevice } catch (_: Exception) { null }, code, reason)
+        target.putUserData(RunningApps.SKIPPED, skipped)
+        RunningApps.getInstance().skipped(skipped)
         try {
             delegate.execute(target)
         } catch (e: ExecutionException) {
@@ -318,6 +333,7 @@ class SessionWatcher(
     private val project: Project,
     private val prepared: PreparedLaunch,
     private val handler: ProcessHandler,
+    private val app: StartedApp? = null,
 ) : ProcessListener {
     private val events = DaemonEvents()
     private val sessionId = UUID.randomUUID().toString()
@@ -362,7 +378,8 @@ class SessionWatcher(
         val uri = events.vmServiceUri ?: try { app?.connector?.webSocketUrl } catch (_: Throwable) { null }
         val web = events.webLaunchUrl
         restarts.started(sessionId, prepared.configName, prepared.flutterMode) { FlutterPluginApp.of(handler) }
-        if (ended.get()) restarts.ended(sessionId) // the process ended meanwhile
+        if (this.app != null && prepared.outlived != null) RunningApps.getInstance().intercepted(sessionId, prepared.outlived, this.app)
+        if (ended.get()) forget() // the process ended meanwhile
         call {
             it.sessionStarted(prepared.launchId, sessionId, prepared.deviceId, uri, web)
             output.open()
@@ -371,11 +388,16 @@ class SessionWatcher(
 
     private fun end() {
         if (!started.get() || !ended.compareAndSet(false, true)) return
-        restarts.ended(sessionId)
+        forget()
         call {
             output.close()
             it.sessionEnded(sessionId)
         }
+    }
+
+    private fun forget() {
+        restarts.ended(sessionId)
+        RunningApps.getInstance().ended(sessionId)
     }
 
     /** Off the process reader thread; failures are logged without URIs or tokens. */

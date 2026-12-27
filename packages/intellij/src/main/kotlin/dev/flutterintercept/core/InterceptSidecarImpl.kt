@@ -8,6 +8,7 @@ import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.Logger
 import com.intellij.openapi.project.Project
 import dev.flutterintercept.api.InterceptSidecar
+import dev.flutterintercept.api.LaunchCode
 import dev.flutterintercept.api.LaunchPlan
 import dev.flutterintercept.api.LaunchRequest
 import dev.flutterintercept.settings.InterceptSettings
@@ -38,8 +39,8 @@ class InterceptSidecarImpl(private val project: Project) : InterceptSidecar, Dis
     override fun prepareLaunch(request: LaunchRequest): LaunchPlan {
         val deadline = System.currentTimeMillis() + PREPARE_BUDGET_MS
         fun remaining() = (deadline - System.currentTimeMillis()).coerceAtLeast(1)
-        if (!InterceptSettings.getInstance().state.enabled) return LaunchPlan.Skip("Flutter Intercept is off")
-        if (request.flutterMode == "release") return LaunchPlan.Skip("Release builds aren't intercepted")
+        if (!InterceptSettings.getInstance().state.enabled) return LaunchPlan.Skip("Flutter Intercept is off", LaunchCode.OFF)
+        if (request.flutterMode == "release") return LaunchPlan.Skip("Release builds aren't intercepted", LaunchCode.RELEASE)
         val conn = sidecar.ensureStarted(remaining())
             ?: return LaunchPlan.Skip(sidecar.startProblem ?: "The Flutter Intercept sidecar didn't start in time")
         sidecar.workspaceChanged()
@@ -106,7 +107,7 @@ class InterceptSidecarImpl(private val project: Project) : InterceptSidecar, Dis
                         ?: return LaunchPlan.Skip("Flutter Intercept gave no launch arguments")
                     LaunchPlan.Rewrite(program, args, o.str("note"))
                 }
-                "skip" -> LaunchPlan.Skip(o.str("reason") ?: "Flutter Intercept skipped this launch")
+                "skip" -> LaunchPlan.Skip(o.str("reason") ?: "Flutter Intercept skipped this launch", o.str("code") ?: LaunchCode.SKIPPED)
                 else -> LaunchPlan.Skip("Flutter Intercept gave an unknown launch plan")
             }
         }

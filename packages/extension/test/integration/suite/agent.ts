@@ -857,11 +857,11 @@ export async function runAgentSuite(): Promise<RunOutcome[]> {
         const endpoint = (before.result.endpoints ?? []).find((x: any) => /\/users\//.test(x.route)) ?? before.result.endpoints?.[0];
         if (before.isError || !before.result.canRestart || !endpoint) f.push(`get_resilience_check: ${before.text.slice(0, 300)}`);
         else {
-          let run = await mcpCall('run_resilience_check', { endpoints: [endpoint.key], cases: ['error-500'], restart: true, waitMs: 30_000 });
-          for (let i = 0; i < 3 && !run.isError && (run.result.check ?? run.result).state === 'running'; i++) run = await mcpCall('get_resilience_check', { waitMs: 30_000 });
+          let run = await mcpCall('run_resilience_check', { endpoints: [endpoint.key], cases: ['error-500', 'wrong-types', 'broken-json'], restart: true, waitMs: 30_000 });
+          for (let i = 0; i < 8 && !run.isError && (run.result.check ?? run.result).state === 'running'; i++) run = await mcpCall('get_resilience_check', { waitMs: 30_000 });
           const check = run.result.check ?? run.result;
-          const tried = check.results?.[0]?.cases?.['error-500']?.state;
-          if (run.isError || check.state !== 'done' || !tried || tried === 'not-called') f.push(`run_resilience_check: ${run.text.slice(0, 500)}`);
+          const tried = ['error-500', 'wrong-types', 'broken-json'].map((c) => check.results?.[0]?.cases?.[c]?.state); // CONTRACTS §28.4
+          if (run.isError || check.state !== 'done' || tried.some((t) => !t || t === 'not-called')) f.push(`run_resilience_check: ${run.text.slice(0, 500)}`);
           notes.push(`check ${endpoint.method} ${endpoint.route}: ${tried}`);
         }
         const s2 = await mcpCall('stop_app', { sessionId });
@@ -1145,6 +1145,17 @@ export async function runAgentSuite(): Promise<RunOutcome[]> {
         const counted = (await mcpCall('get_status')).result.trafficIssues;
         if (typeof counted?.duplicates !== 'number' || typeof counted?.nPlusOne !== 'number') f.push(`get_status trafficIssues: ${JSON.stringify(counted)}`);
         notes.push(`issues ${JSON.stringify(counted)}`);
+
+        // CONTRACTS §28.1, §28.3: an app with traffic is not blamed for anything, and the report names no secret and no folder
+        const why = await mcpCall('why_no_traffic');
+        const reasons = (why.result?.answers ?? []) as any[];
+        if (why.isError || !reasons.length || reasons.some((a) => a.action !== undefined || (a.certain && a.reason !== 'filtered'))) f.push(`why_no_traffic: ${why.text.slice(0, 400)}`);
+        notes.push(`why: ${reasons.map((a) => `${a.reason}${a.certain ? '' : '?'}`)}`);
+        const withAuth = api.getExchanges().find((e: Exchange) => e.kind === undefined && e.status !== undefined && typeof e.requestHeaders.authorization === 'string');
+        const report = await mcpCall('get_request', { id: (withAuth ?? api.getExchanges().find((e: Exchange) => e.kind === undefined && e.status !== undefined))?.id, report: true });
+        const md = String(report.result?.report ?? '');
+        const auth = String(withAuth?.requestHeaders.authorization ?? '').split(' ').pop();
+        if (report.isError || !/^# `[A-Z]+ /.test(md) || namesHome(md) || (auth && md.includes(auth))) f.push(`get_request report: ${report.text.slice(0, 400)}`);
 
         // CONTRACTS §26.12: whatever errors the demo has (it catches its own), both doors give the same ones, project-relative, with recorded links.
         const errs = await mcpCall('list_app_errors', { limit: 100 });

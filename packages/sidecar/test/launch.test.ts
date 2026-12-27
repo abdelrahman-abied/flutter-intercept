@@ -62,7 +62,7 @@ describe('prepareLaunch', () => {
 
   it('a proxy that cannot start: launched unmodified, no launch-time line', async () => {
     const r = await run({}, { proxy: { start: async () => Promise.reject(new Error('no port')) } });
-    expect(r.result).toEqual({ kind: 'skip', reason: 'internal error, launching unmodified: no port' });
+    expect(r.result).toEqual({ kind: 'skip', code: 'launch-failed', reason: 'internal error, launching unmodified: no port' });
     expect(r.timing).toEqual([]);
   });
 

@@ -22,6 +22,8 @@ export interface Subject {
   parent?: string[];
   /** An item of the list at the key: `(json['tags'] as List).map((e) => e as String)`. */
   item: boolean;
+  /** With `item`: one item by its number, `json['tags'][0]`. Of a Map that is null. */
+  indexed?: true;
   /** Other keys read from the same object near that line. */
   siblings: string[];
 }
@@ -40,7 +42,7 @@ interface Token {
 
 type Operand =
   | { k: 'key'; name: string; literal: boolean; of?: Operand }
-  | { k: 'item'; of: Operand }
+  | { k: 'item'; of: Operand; indexed?: true }
   /** `param`: of a closure whose list or key is not in sight. */
   | { k: 'var'; name: string; param?: true }
   | { k: 'root' };
@@ -132,7 +134,7 @@ class Code {
         const name = this.tokens[i - 1].v;
         return name.includes('$') || !name ? undefined : { k: 'key', name, literal: true, ...(of ? { of } : {}) };
       }
-      return of && i - open === 2 && /^\d/.test(this.tokens[i - 1].v) ? { k: 'item', of } : undefined;
+      return of && i - open === 2 && /^\d/.test(this.tokens[i - 1].v) ? { k: 'item', of, indexed: true } : undefined;
     }
     if (this.is(i, ')')) {
       const open = this.match[i];
@@ -140,6 +142,7 @@ class Code {
       const callee = this.callee(open);
       if (callee >= 0 && !['return', 'await', 'in', 'as', 'is', 'case', 'throw', 'yield'].includes(this.tokens[callee].v)) {
         const name = this.tokens[callee].v;
+        if (name === 'toString' && open === i - 1 && this.dot(callee - 1)) return this.operand(callee - 2, depth + 1);
         return name === 'jsonDecode' || (name === 'decode' && this.dot(callee - 1) && this.is(callee - 2, 'json')) ? { k: 'root' } : undefined;
       }
       return this.expression(open + 1, i, depth + 1);
@@ -190,11 +193,29 @@ class Code {
     return { k: 'var', name };
   }
 
+  private endsValue(i: number): boolean {
+    return this.is(i, ')') || this.is(i, ']') || (this.isId(i) && !['return', 'await', 'in', 'case', 'when', 'yield'].includes(this.tokens[i].v));
+  }
+
+  /** The last token of the value that starts at `i`: `json['a']['b']`, `(json['a'] as Map)['b']`. */
+  private valueEnd(i: number): number {
+    let end = this.match[i] ?? i;
+    for (;;) {
+      if (this.is(end + 1, '[') || this.is(end + 1, '(')) {
+        const close = this.match[end + 1];
+        if (close === undefined) return end;
+        end = close;
+      } else if (this.dot(end + 1)) end += 2;
+      else return end;
+    }
+  }
+
   /** What the error at character `c` is about. */
   at(c: number, kind: SubjectKind): Operand | undefined {
     const i = this.tokens.findIndex((t) => t.at === c);
     if (i < 0) return undefined;
     if (this.is(i, '[')) return kind === 'receiver' ? this.operand(i - 1) : this.match[i] !== undefined ? this.operand(this.match[i]) : undefined;
+    if (this.is(i, '!') && !this.endsValue(i - 1)) return this.operand(this.valueEnd(i + 1)); // `!json['active']`
     if (!this.isId(i) || this.is(i, 'as')) return this.operand(i - 1); // `as`, `!`, an operator
     if (this.is(i + 1, '=')) {
       let end = i + 2;
@@ -254,8 +275,10 @@ const namesOf = (o: Operand & { k: 'key' }): string[] => (o.literal ? [o.name] :
 
 function toSubject(o: Operand | undefined, siblings: (receiver: string) => string[]): Subject | undefined {
   let item = false;
+  let indexed = false;
   while (o?.k === 'item') {
     item = true;
+    indexed = o.indexed === true; // the one next to the key
     o = o.of;
   }
   if (!o) return undefined;
@@ -273,6 +296,7 @@ function toSubject(o: Operand | undefined, siblings: (receiver: string) => strin
     names: namesOf(o),
     literal: o.literal,
     item,
+    ...(indexed ? { indexed: true as const } : {}),
     ...(!o.literal && GENERIC.has(o.name) ? { generic: true as const } : {}),
     ...(!o.literal && (o.name === 'data' || o.name === 'body') ? { document: 'maybe' as const } : {}),
     ...(o.literal && up?.k === 'key' && up.literal ? { parent: namesOf(up) } : {}),

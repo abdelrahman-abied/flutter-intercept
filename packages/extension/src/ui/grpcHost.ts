@@ -6,6 +6,7 @@ import * as path from 'path';
 import type { Exchange, GrpcEdit, Rule, RuleAction } from '@flutter-intercept/proxy';
 import { decodeGrpcMessages, decodeHeldMessage, grpcMethodOf, grpcMethodPath, grpcProxyCodec, hexOf, type GrpcDeps } from '../grpc/service';
 import type { GrpcDecoded } from './protocol';
+import { insidePath } from '../source/paths';
 import { tunnelReason, uiExchange } from './views';
 import { grpcEditProblem } from '@flutter-intercept/proxy/rules';
 import { GRPC_MOCK_RESERVED, GRPC_SEND_MAX_BYTES } from '@flutter-intercept/proxy/grpc-meta';
@@ -211,8 +212,8 @@ function pausedView(ex: Exchange, g: GrpcDeps | undefined): Pick<GrpcDecoded, 'p
 /** A schema source file for the panel: project-relative when inside the project, else its name. */
 function fileLabel(file: string, root: string | undefined): string {
   if (root) {
-    const rel = path.relative(root, file);
-    if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) return rel.split(path.sep).join('/');
+    const rel = insidePath(file, root);
+    if (rel) return rel;
   }
   return path.basename(file);
 }

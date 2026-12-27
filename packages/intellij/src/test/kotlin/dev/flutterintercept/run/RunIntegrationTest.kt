@@ -112,8 +112,8 @@ class RunIntegrationTest : BasePlatformTestCase() {
     fun testReleaseAndMissingDeviceAreNeverIntercepted() {
         val release = env(config())
         FlutterLaunchMode.addToEnvironment(release, FlutterLaunchMode.RELEASE)
-        assertEquals(LaunchInput.Unchanged("release build: never intercepted"), service().describe(release, emulator))
-        assertEquals(LaunchInput.Unchanged("release build: never intercepted"), service().describe(env(config(args = "--release")), emulator))
+        assertEquals(LaunchInput.Unchanged("release build: never intercepted", "release"), service().describe(release, emulator))
+        assertEquals(LaunchInput.Unchanged("release build: never intercepted", "release"), service().describe(env(config(args = "--release")), emulator))
         assertTrue(service().describe(env(config()), null) is LaunchInput.Unchanged)
     }
 
@@ -348,8 +348,118 @@ class RunIntegrationTest : BasePlatformTestCase() {
 
     fun testTheSidecarIsToldThatThisPluginCanRestart() {
         val params = SidecarProcess.initParams(app.toFile(), listOf(app.toString()), InterceptSettingsState())
-        assertEquals(mapOf("restart" to true), params["capabilities"])
+        assertEquals(
+            mapOf("restart" to true, "allSessions" to true, "noTrafficActions" to listOf("turn-on-web", "start-app", "restart-app", "show-log", "guide")),
+            params["capabilities"],
+        )
         assertEquals(setOf("dataDir", "workspaceFolders", "settings", "theme", "ide", "capabilities"), params.keys)
+    }
+
+    // ── CONTRACTS §28.1: "Why is there no traffic?" ──────────────────────────────────────────────────────────────
+
+    /** Collects what the sidecar would be told. */
+    private fun recordingApps(told: MutableList<String>): RunningApps = RunningApps(
+        { method, params -> told.add("$method $params") }, { "sidecar" }, { it.run() }, { it.run() },
+        { _, _ -> CompletableFuture<Unit>() },
+    ).also { com.intellij.openapi.application.ApplicationManager.getApplication().replaceService(RunningApps::class.java, it, testRootDisposable) }
+
+    /** A launch left alone says why, also when no app comes of it; its app is the same launch. A rerun starts afresh. */
+    fun testALaunchWithoutUsIsReportedWithItsReason() {
+        val told = CopyOnWriteArrayList<String>()
+        recordingApps(told)
+        val delegate = FakeFlutterRunner()
+        val original = config()
+        val release = env(original).also { FlutterLaunchMode.addToEnvironment(it, FlutterLaunchMode.RELEASE) }
+        service().launch(release, delegate)
+        assertEquals(1, told.size)
+        assertTrue(told[0], told[0].startsWith("launchSkipped ") && told[0].contains("code=release") && told[0].contains("program=${app.resolve("lib/main.dart")}"))
+        val launched = delegate.environments.single()
+        val id = launched.getUserData(RunningApps.SKIPPED)!!.launchId
+
+        val handler = NopProcessHandler()
+        SkippedRunListener(project).processStarted(DefaultRunExecutor.EXECUTOR_ID, launched, handler)
+        handler.startNotify()
+        assertTrue(told.last(), told.last().startsWith("sessionStarted {launchId=$id, sessionId="))
+        handler.destroyProcess()
+        waitFor { told.last().startsWith("sessionEnded ") }
+        assertTrue(told.last(), told.last().startsWith("sessionEnded "))
+
+        // no device: the Flutter plugin says so itself, and nothing starts
+        told.clear()
+        service().launch(env(original), delegate)
+        assertTrue(told.single(), told.single().contains("code=launch-skipped") && told.single().contains("no Flutter device selected"))
+        // the sidecar's own words and code, and its launch id
+        told.clear()
+        val input = service().describe(env(original), emulator) as LaunchInput.Ready
+        service().applyAndRun(env(original), delegate, input, LaunchPlan.Skip("Flutter Intercept is off", "off"))
+        assertTrue(told.single(), told.single().contains("launchId=${input.request.launchId}, code=off") && told.single().contains("deviceKind=android-emulator"))
+        // intercepted: SessionWatcher's
+        told.clear()
+        val entry = app.resolve(".dart_tool/flutter_intercept/entry_lib__main.dart").toString()
+        val ours = service().patchedEnvironment(delegate.environments.last(), input, LaunchPlan.Rewrite(entry, emptyList(), null))
+        SkippedRunListener(project).processStarted(DefaultRunExecutor.EXECUTOR_ID, ours, NopProcessHandler())
+        assertEquals(emptyList<String>(), told.toList())
+    }
+
+    /** Launches that never come to our runner, by the real classes of the Flutter and Dart plugins. */
+    fun testLaunchesOfOthersAreKnownByTheirClass() {
+        fun code(profile: Class<*>) = SkippedRunListener.reasonFor(profile)?.first
+        assertEquals("attached", code(io.flutter.run.SdkAttachConfig::class.java))
+        assertEquals("launch-skipped", code(SdkRunConfig::class.java))
+        assertEquals("test", code(io.flutter.run.test.TestConfig::class.java))
+        assertEquals("test", code(Class.forName("com.jetbrains.lang.dart.ide.runner.test.DartTestRunConfiguration", false, SdkRunConfig::class.java.classLoader)))
+        assertEquals("launch-skipped", code(Class.forName("com.jetbrains.lang.dart.ide.runner.server.DartCommandLineRunConfiguration", false, SdkRunConfig::class.java.classLoader)))
+        assertNull(code(FakeFlutterRunner::class.java))
+    }
+
+    /** An app of ours: "stop and start again" waits for the end of its process. */
+    fun testAnInterceptedAppCanBeStoppedAndStartedAgain() {
+        val told = CopyOnWriteArrayList<String>()
+        val apps = recordingApps(told)
+        val calls = CopyOnWriteArrayList<String>()
+        project.replaceService(InterceptSidecar::class.java, recordingSidecar(calls), testRootDisposable)
+        val handler = NopProcessHandler()
+        val outlived = SkippedLaunch("L1", "started-before", "r")
+        var starts = 0
+        val started = object : StartedApp {
+            private val real = IdeApp(env(config()), handler)
+            override fun stop() = real.stop()
+            override fun start() { starts++ }
+        }
+        SessionWatcher(project, PreparedLaunch("L1", "macos", "main.dart", "debug", outlived), handler, started).attach()
+        handler.startNotify()
+        handler.notifyTextAvailable("[{\"event\":\"app.started\",\"params\":{}}]\n", ProcessOutputTypes.STDOUT)
+        waitFor { calls.isNotEmpty() }
+        val id = calls[0].split(" ")[2]
+        assertEquals("told by the watcher", emptyList<String>(), told.toList())
+        val f = UiRequestHandler.handle("noTrafficAction", com.google.gson.JsonParser.parseString("""{"action":"restart-app","sessionId":"$id"}"""))
+        waitFor { f.isDone }
+        assertNull(f.get())
+        assertTrue(handler.isProcessTerminated)
+        assertEquals(1, starts)
+        waitFor { calls.last().startsWith("ended") }
+        assertTrue(apps.startAgain(id).isCompletedExceptionally)
+    }
+
+    fun testStartAppNeedsAConfigurationAndADevice() {
+        fun problem(json: String): String? {
+            val f = try { UiRequestHandler.handle("noTrafficAction", com.google.gson.JsonParser.parseString(json)) } catch (e: RpcException) { return e.message }
+            waitFor { f.isDone }
+            return try { f.get(); null } catch (e: java.util.concurrent.ExecutionException) { (e.cause as RpcException).message }
+        }
+        val start = """{"action":"start-app"}"""
+        assertEquals("Choose a Flutter run configuration in the toolbar first, then press Run.", problem(start))
+        val manager = com.intellij.execution.RunManager.getInstance(project)
+        val settings = manager.createConfiguration(config(), FlutterRunConfigurationType.getInstance().factory)
+        manager.addConfiguration(settings)
+        try {
+            assertEquals("Choose a device in the toolbar first, then press Run.", problem(start))
+        } finally {
+            manager.removeConfiguration(settings)
+        }
+        assertEquals("Unknown action format-disk", problem("""{"action":"format-disk"}"""))
+        assertEquals("action is required", problem("{}"))
+        assertEquals("sessionId is required", problem("""{"action":"restart-app"}"""))
     }
 
     /** Real device: the Flutter plugin's own command line for the patched copy, run with flutter, root library checked. */

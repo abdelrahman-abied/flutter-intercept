@@ -76,7 +76,7 @@ describe('copy as code (WP2)', () => {
     await click(trigger);
     expect(trigger.getAttribute('aria-expanded')).toBe('true');
     const items = $$('[role="menu"] [role="menuitem"]').map((b) => b.textContent);
-    expect(items).toEqual(['Copy as cURL', 'Copy as Dart (http)', 'Copy as Dio']);
+    expect(items).toEqual(['Copy as cURL', 'Copy as Dart (http)', 'Copy as Dio', 'Report…']);
     expect(document.activeElement?.textContent).toBe('Copy as cURL'); // first item focused
     await click(button('Copy as Dio'));
     expect(sent()).toEqual([{ type: 'copySnippet', id: 'cart1', format: 'dio' }]);
@@ -92,7 +92,7 @@ describe('copy as code (WP2)', () => {
     expect(menu).not.toBeNull();
     expect($('.row.selected')!.id).toBe('ex-x2');
     expect(Array.from(menu.querySelectorAll('[role="menuitem"]')).map((b) => b.textContent)).toEqual([
-      'Copy as cURL', 'Copy as Dart (http)', 'Copy as Dio', 'Resend', 'Edit and resend…', 'Mock this', 'Block this', 'Break on this',
+      'Copy as cURL', 'Copy as Dart (http)', 'Copy as Dio', 'Report…', 'Resend', 'Edit and resend…', 'Mock this', 'Block this', 'Break on this',
       'Rewrite this…', 'Script for this…', 'Map this to another server…', 'Select for compare', // CONTRACTS §25.5
       'Generate Dart model', 'Generate test fixture',
     ]);

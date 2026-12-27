@@ -1,6 +1,6 @@
-/** CONTRACTS §26.9: the resilience check. No vscode, no Node APIs. */
+/** CONTRACTS §26.9, §28.4: the resilience check. No vscode, no Node APIs. */
 
-export const FAULT_CASES = ['error-500', 'unauthorized', 'timeout', 'offline', 'empty', 'null-fields'] as const;
+export const FAULT_CASES = ['error-500', 'unauthorized', 'timeout', 'offline', 'empty', 'null-fields', 'wrong-types', 'broken-json'] as const;
 export type FaultCase = (typeof FAULT_CASES)[number];
 export type FaultState = 'waiting' | 'testing' | 'ok' | 'error' | 'not-applicable' | 'not-called';
 

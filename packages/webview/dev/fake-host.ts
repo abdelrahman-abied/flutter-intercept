@@ -78,6 +78,7 @@
  * itself after so many), and bodies over 2 KB left out until asked for (?bodies=whole sends them all, ?bodyMs=10 is how long
  * an answer takes). Fixed ids: v18_me, v18_feed, v18_orders, v18_long, v18_chat. ?v18=0 turns the samples off.
  *
+ * v0.20.0 (CONTRACTS §28, dev/fake-v20.ts): the empty panel is ?empty=1&stream=0&coverage=0&v8=0&v14=0&v17=0&v18=0&grpc=0.
  * v0.19.0 (CONTRACTS §27, dev/fake-v19.ts), only when asked for: ?apps=2 (to 6) apps, ?wsMock=1 a WebSocket mock with its rule
  * and connections (v19_prices, v19_prices_over, v19_track; "Mock this" on v19_busy leaves out a lot), ?check=agent a resilience
  * check that an agent started. With ?apps the second app has an error without a request.
@@ -94,6 +95,7 @@ import { SCRIPT_TEMPLATE } from '../src/scripts';
 import { bodySecretHint, isRecordable, needsApproval, recordingCounts, SHARED_FILE, type RecordingRowSummary, type StepAction } from '../src/scenarios';
 import { createV18, forPanel } from './fake-v18';
 import { createV19 } from './fake-v19';
+import { createV20 } from './fake-v20';
 import { matches, ruleFromExchange } from '@flutter-intercept/proxy/rules';
 import { describeProfile, presetProfile, type NetworkPresetId } from '@flutter-intercept/proxy/network';
 
@@ -291,7 +293,7 @@ function onViewMsg(msg: ViewMsg) {
   const el = lastEl();
   if (el) el.textContent = JSON.stringify(msg).slice(0, 160);
   console.info('[fake-host] ←', msg);
-  if (v18.handle(msg)) return;
+  if (v20.handle(msg) || v18.handle(msg)) return;
   switch (msg.type) {
     case 'ready':
       exchanges = [...exchanges].sort((a, b) => a.startedAt - b.startedAt); // samples are added in any order, a proxy lists them by time
@@ -1893,3 +1895,7 @@ const v19 = createV19({
   add: (ex) => { record(ex, true); send({ type: 'exchange', exchange: ex }); },
   addRule: (r) => { rules = [r, ...rules]; send({ type: 'rules', rules }); },
 });
+
+// ---------------------------------------------------------------- v0.20.0 (CONTRACTS §28; its URL params are in fake-v20.ts)
+
+const v20 = createV20({ params, send, find: (id) => find(id) ?? v18.opened(id), openFile: v18.openFile });

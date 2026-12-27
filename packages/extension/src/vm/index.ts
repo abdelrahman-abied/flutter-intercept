@@ -69,6 +69,7 @@ export function createVmWatcher(deps: CreateVmWatcherDeps): VmWatcherHandle {
     attach: (info) => watcher.attach(info),
     detach: (id) => watcher.detach(id),
     appErrorsChanged: () => watcher.appErrorsChanged(),
+    httpRequests: (id, proxySaw) => watcher.httpRequests(id, proxySaw),
     callService: (id, method, params) => watcher.callService(id, method, params),
     dispose: () => {
       for (const s of subs.splice(0)) s.dispose();

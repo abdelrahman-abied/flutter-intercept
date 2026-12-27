@@ -17,7 +17,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import type { Exchange, InterceptProxy, Rule, StackFrame } from '@flutter-intercept/proxy';
-import { AndroidGlobalProxy, ReverseTracker, type Exec as AdbExec } from '../../extension/src/adb';
+import { adbReverseState, AndroidGlobalProxy, ReverseTracker, type Exec as AdbExec } from '../../extension/src/adb';
 import { IosSimTrust } from '../../extension/src/iosSimTrust';
 import { createAgentApi } from '../../extension/src/agent/api';
 import { connectSnippet, type AgentClient } from '../../extension/src/agent/mcp/connect';
@@ -31,6 +31,8 @@ import { createCodegenService } from '../../extension/src/codegen/service';
 import type { GeneratedFile } from '../../extension/src/codegen/types';
 import { cleanupLanDefines, removeLanDefines } from '../../extension/src/debug/lanPrepare';
 import { FirstRequestTimer } from '../../extension/src/debug/launchTimer';
+import { createNoTraffic, type LaunchEvent, type NoTraffic } from '../../extension/src/debug/noTraffic';
+import type { LaunchCode } from '../../extension/src/doctor/facts';
 import { PacServer } from '../../extension/src/debug/pacServer';
 import { createWebServerNotice } from '../../extension/src/debug/webServerNotice';
 import { toOpenApi, toPostman } from '../../extension/src/export';
@@ -66,7 +68,7 @@ import { RpcFailure } from './rpc';
 import { normalizeSettings, normalizeTheme, type EffectiveSidecarSettings } from './settings';
 import { createNodeSharedRules, type NodeSharedRules } from './sharedRules';
 import { JsonStateStore } from './state';
-import type { InitParams, InitResult, PluginCapabilities, PrepareLaunchParams, SessionEndedParams, SessionStartedParams } from './types';
+import type { DeviceKind, InitParams, InitResult, PluginAction, PluginCapabilities, PrepareLaunchParams, SessionEndedParams, SessionStartedParams } from './types';
 import { UiServer } from './uiServer';
 import { createSidecarVm, type SidecarVm } from './vm';
 
@@ -102,6 +104,8 @@ export interface SidecarHostOptions {
   version: string;
   /** Folder with webview.js / webview.css. */
   webviewDir: string;
+  /** CONTRACTS §28.2: the text of `media/sample.har`; absent = no sample traffic. */
+  readSample?: () => Promise<string>;
   // ---- test seams
   proxyFactory?: ProxyFactory;
   caGenerate?: CaGenerator;
@@ -117,6 +121,17 @@ type SessionInfo = { record: LaunchRecord; deviceId?: string; vmServiceUri?: str
 
 const AGENT_CLIENTS: readonly AgentClient[] = ['claude', 'cursor', 'gemini', 'windsurf', 'other'];
 const MAX_LAUNCHES = 50;
+/** CONTRACTS §28.1: decisions about launches that are remembered for "why is there no traffic?". */
+const MAX_DECISIONS = 20;
+const PLUGIN_ACTIONS: readonly PluginAction[] = ['turn-on-web', 'start-app', 'restart-app', 'show-log', 'guide'];
+const LAUNCH_CODES: readonly LaunchCode[] = ['off', 'web-off', 'attached', 'release', 'test', 'web-server', 'own-browser-profile', 'no-lan', 'launch-failed', 'launch-skipped'];
+const DEVICE_KINDS: readonly DeviceKind[] = ['android-emulator', 'android-device', 'ios-simulator', 'ios-device', 'macos', 'linux', 'windows', 'web', 'other'];
+const MAX_REASON = 500;
+type Decision = LaunchEvent & {
+  launchId: string;
+  startedBefore?: boolean;
+  launch: { program?: string } & Pick<PrepareLaunchParams, 'deviceId' | 'deviceKind' | 'deviceName'>;
+};
 
 function asObject(v: unknown, what: string): Record<string, unknown> {
   if (!v || typeof v !== 'object' || Array.isArray(v)) throw new RpcFailure(`${what}: params must be an object`, 'invalid');
@@ -250,6 +265,9 @@ export class SidecarHost {
   /** CONTRACTS §25.7: launches whose first request is not logged yet. */
   private readonly firstRequest = new FirstRequestTimer();
   private readonly sessions = new Map<string, SessionInfo>();
+  /** CONTRACTS §28.1, oldest first: what was decided about the last launches. */
+  private readonly decisions: Decision[] = [];
+  private noTraffic!: NoTraffic;
   private readonly webSessions = new Set<string>();
   private revealed = false;
   private lastStatus = '';
@@ -322,6 +340,9 @@ export class SidecarHost {
         return null;
       case 'prepareLaunch':
         return this.prepareLaunch(asObject(params, 'prepareLaunch') as unknown as PrepareLaunchParams);
+      case 'launchSkipped':
+        this.launchSkipped(asObject(params, 'launchSkipped'));
+        return null;
       case 'sessionStarted':
         return this.sessionStarted(asObject(params, 'sessionStarted') as unknown as SessionStartedParams);
       case 'sessionEnded':
@@ -401,7 +422,11 @@ export class SidecarHost {
     const ide = p.ide && typeof p.ide === 'object' ? (p.ide as Record<string, unknown>) : {};
     this.ide = { name: String(ide.name ?? '').slice(0, 100), version: String(ide.version ?? '').slice(0, 100), pluginVersion: String(ide.pluginVersion ?? '').slice(0, 100) };
     const can = p.capabilities && typeof p.capabilities === 'object' ? (p.capabilities as Record<string, unknown>) : {};
-    this.capabilities = { restart: can.restart === true };
+    this.capabilities = {
+      restart: can.restart === true,
+      allSessions: can.allSessions === true,
+      noTrafficActions: PLUGIN_ACTIONS.filter((a) => Array.isArray(can.noTrafficActions) && can.noTrafficActions.includes(a)),
+    };
     this.initialized = true;
     this.compose();
     const uiUrl = await this.ui.start();
@@ -591,6 +616,33 @@ export class SidecarHost {
       appOf: (sessionId) => this.apps.appOf(sessionId),
       request: (sessionId) => this.ask('restartApp', { sessionId }),
     });
+    this.noTraffic = createNoTraffic({
+      ide: 'other',
+      knowsAll: this.capabilities.allSessions === true, // an older plugin tells only about the sessions that we prepared
+      settings: () => ({ enabled: this.settings.enabled, webEnabled: this.settings.webEnabled }),
+      launches: () => this.decisions,
+      proxy: this.proxyHost,
+      appOf: (id) => this.apps.appOf(id),
+      httpRequests: (id, saw) => this.vm.httpRequests(id, saw),
+      reverseState: (port, deviceId) => (this.reverses.pending ? Promise.resolve(undefined) : adbReverseState(port, deviceId, { exec: this.o.adbExec, adbPath: this.o.adbPath })),
+      actions: {
+        ...this.pluginActions(),
+        'turn-on': async () => {
+          await this.setEnabled(true);
+          this.controller.broadcastStatus();
+        },
+        reconnect: async (list) => {
+          for (const { id } of list) {
+            const s = this.sessions.get(id);
+            const deviceId = s?.deviceId ?? s?.record.deviceId;
+            if (!s || !deviceId) continue;
+            const r = await this.reverses.reverse(s.record.port, deviceId);
+            if (!r.reversed.length && !r.userManaged.length) throw new Error('The device could not be connected again. The log of Flutter Intercept says why.');
+          }
+        },
+      },
+      log,
+    });
     this.controller = new InterceptController({
       host: this.proxyHost,
       grpc,
@@ -610,6 +662,7 @@ export class SidecarHost {
       // CONTRACTS §26
       appErrors: this.appErrors,
       apps: this.apps, // CONTRACTS §27.2
+      noTraffic: this.noTraffic, // CONTRACTS §28.1
       // CONTRACTS §27.3: a plugin that can't restart an app gets no "Restart the app between tests".
       ...(this.capabilities.restart ? { restartApp: (app?: string) => this.restarter.restartAll(app), canRestartApp: (app?: string) => this.restarter.canRestart(app) } : {}),
       openStackFrame: (frame) => this.openStackFrame(frame),
@@ -646,6 +699,7 @@ export class SidecarHost {
         return typeof v === 'string' && path.isAbsolute(v) ? v : undefined;
       },
       confirmWarning,
+      readSample: this.o.readSample,
       // CONTRACTS §25.3
       saveBytes: (name, bytes) =>
         saveBytesAs(name, bytes, {
@@ -695,12 +749,15 @@ export class SidecarHost {
       nativeClients: () => this.settings.nativeClients,
       nativeRouted: (sid) => this.nativeRoutes.isRouted(sid),
       nativeRouteFailed: (sid) => void this.nativeRoutes.release(sid),
-      proxySaw: (q) => this.proxyHost.getExchanges().some((x) => matchesProxyExchange(x, q)),
+      proxySaw: (q) => this.proxyHost.getExchanges().some((x) => matchesProxyExchange(this.proxyHost.asAppSent(x), q)),
       backgroundIsolates: () => this.settings.backgroundIsolates,
       isOurProxy: (_host, port) => port === this.proxyHost.port || port === this.proxyHost.lan?.port,
       onFlutterError: (id, data) => this.appErrors.flutterError(id, data),
       onStructuredErrors: (id, on) => this.appErrors.structured(id, on),
-      onStopped: (id, why) => this.appErrors.stopped(id, why),
+      onStopped: (id, why) => {
+        this.appErrors.stopped(id, why);
+        this.noTraffic.stopped(id, why !== undefined);
+      },
       appErrors: () => this.settings.appErrors,
       // CONTRACTS §27.2
       onApp: (id, app) => {
@@ -727,6 +784,7 @@ export class SidecarHost {
       collections: this.collections, // CONTRACTS §21.10
       ...this.appErrors.forAgents, // CONTRACTS §26.12
       apps: () => this.apps.list(), // CONTRACTS §27.2
+      whyNoTraffic: () => this.controller.whyNoTraffic(), // CONTRACTS §28.1
       ...(this.controller.agentCheck ? { check: this.controller.agentCheck } : {}), // CONTRACTS §27.3
       analyzeAuth: (ex) => analyzeAuth(ex),
       contract: this.contract,
@@ -880,6 +938,32 @@ export class SidecarHost {
     // The plugin owns the stored settings: it persists this (status.enabled reflects it too).
     this.o.link.event('settingsChanged', { enabled });
     this.emitStatus();
+  }
+
+  private setWebEnabled(): void {
+    if (this.settings.webEnabled) return;
+    this.settings = { ...this.settings, webEnabled: true };
+    this.o.link.event('settingsChanged', { webEnabled: true });
+  }
+
+  /** CONTRACTS §28.1: what the plugin says it can do. */
+  private pluginActions(): NonNullable<Parameters<typeof createNoTraffic>[0]['actions']> {
+    const can = this.capabilities.noTrafficActions ?? [];
+    const ask = (action: PluginAction, sessionId?: string) => this.ask('noTrafficAction', { action, ...(sessionId ? { sessionId } : {}) });
+    return {
+      ...(can.includes('turn-on-web') ? { 'turn-on-web': () => this.setWebEnabled() } : {}),
+      ...(can.includes('start-app') ? { 'start-app': () => ask('start-app') } : {}),
+      ...(can.includes('restart-app')
+        ? {
+            'restart-app': async (list: { id: string; name: string }[]) => {
+              const id = list.length < 2 ? list[0]?.id : await this.pick(list.map((a) => ({ label: a.name, value: a.id })), { placeholder: 'Which app should be stopped and started again?' });
+              if (id !== undefined && list.some((a) => a.id === id)) await ask('restart-app', id);
+            },
+          }
+        : {}),
+      ...(can.includes('show-log') ? { 'show-log': () => ask('show-log') } : {}),
+      ...(can.includes('guide') ? { guide: () => ask('guide') } : {}),
+    };
   }
 
   private applyUpstreamProxy(): void {
@@ -1195,6 +1279,18 @@ export class SidecarHost {
       },
       { ...p, projectRoot: root },
     );
+    this.decide({
+      time: Date.now(),
+      result: result.kind,
+      ...(result.kind === 'skip' ? { reason: result.reason, code: result.code } : {}),
+      launchId: p.launchId,
+      launch: {
+        program: String(p.program),
+        deviceKind: p.deviceKind,
+        ...(typeof p.deviceId === 'string' ? { deviceId: p.deviceId } : {}),
+        ...(typeof p.deviceName === 'string' ? { deviceName: p.deviceName } : {}),
+      },
+    });
     if (record) {
       if (this.sessions.size) this.firstRequest.ambiguous();
       else this.firstRequest.launched(record.launchId);
@@ -1203,6 +1299,39 @@ export class SidecarHost {
     }
     this.emitStatus();
     return result;
+  }
+
+  private decide(d: Decision): void {
+    const known = this.decisions.findIndex((x) => x.launchId === d.launchId);
+    if (known >= 0) this.decisions[known] = { ...d, time: this.decisions[known].time };
+    else this.decisions.push(d);
+    while (this.decisions.length > MAX_DECISIONS) this.decisions.shift();
+  }
+
+  /** CONTRACTS §28.1: the plugin left a launch alone, or didn't wait for our plan. */
+  private launchSkipped(p: Record<string, unknown>): void {
+    const text = (v: unknown, max = MAX_REASON) => (typeof v === 'string' && v ? v.slice(0, max) : undefined);
+    const launchId = text(p.launchId, 201);
+    if (!launchId || launchId.length > 200) throw new RpcFailure('launchSkipped: launchId is required', 'invalid');
+    this.launches.delete(launchId); // a plan that came too late: the app runs without us
+    const code = LAUNCH_CODES.find((c) => c === p.code);
+    const reason = text(p.reason);
+    const deviceId = text(p.deviceId, 200);
+    const deviceName = text(p.deviceName, 200);
+    this.decide({
+      time: Date.now(),
+      result: 'skip',
+      ...(code ? { code } : {}),
+      ...(reason ? { reason } : {}),
+      ...(p.code === 'started-before' ? { startedBefore: true } : {}),
+      launchId,
+      launch: {
+        program: typeof p.program === 'string' && path.isAbsolute(p.program) ? p.program : undefined,
+        deviceKind: DEVICE_KINDS.find((k) => k === p.deviceKind) ?? 'other',
+        ...(deviceId ? { deviceId } : {}),
+        ...(deviceName ? { deviceName } : {}),
+      },
+    });
   }
 
   private showLanNotice(): void {
@@ -1216,13 +1345,32 @@ export class SidecarHost {
   private sessionStarted(p: SessionStartedParams): { intercepted: boolean } {
     if (typeof p.sessionId !== 'string' || !p.sessionId || p.sessionId.length > 200) throw new RpcFailure('sessionStarted: sessionId is required', 'invalid');
     const record = typeof p.launchId === 'string' ? this.launches.get(p.launchId) : undefined;
+    const event = this.decisions.find((d) => d.launchId === p.launchId);
     if (!record) {
       this.log(`session started without a prepared launch: not intercepted`);
+      this.noTraffic.sessionStarted(p.sessionId, {
+        program: event?.launch.program,
+        deviceId: event?.launch.deviceId,
+        deviceName: event?.launch.deviceName,
+        device: event?.launch.deviceKind ?? 'other',
+        ...(event ? { event } : {}),
+        skipped: { ...(event?.startedBefore ? { code: 'started-before' as const } : event?.code ? { code: event.code } : {}), ...(event?.reason ? { reason: event.reason } : {}) },
+      });
       return { intercepted: false };
     }
     this.launches.delete(record.launchId);
     void this.grpc.load();
     const deviceId = typeof p.deviceId === 'string' && p.deviceId ? p.deviceId : record.deviceId;
+    this.noTraffic.sessionStarted(p.sessionId, {
+      program: record.program,
+      deviceId,
+      deviceName: record.deviceName,
+      device: record.deviceKind,
+      ...(event ? { event } : {}),
+      host: record.host,
+      port: record.port,
+      ...(record.lan ? { lan: true } : {}),
+    });
     const vmServiceUri = typeof p.vmServiceUri === 'string' && p.vmServiceUri ? p.vmServiceUri : undefined;
     const web = (p as { webLaunchUrl?: unknown }).webLaunchUrl;
     const webLaunchUrl = typeof web === 'string' && /^https?:\/\//.test(web) && web.length <= 2048 ? web : undefined;
@@ -1230,6 +1378,7 @@ export class SidecarHost {
     this.refreshAppPackages();
     this.appErrors.sessionStarted(p.sessionId); // CONTRACTS §26.2: before its output and the VM service, which may have an error at once
     this.controller.setSessions(this.sessions.size);
+    this.controller.closeSample(); // CONTRACTS §28.2
     this.emitStatus();
     if (!this.revealed) {
       this.revealed = true;
@@ -1279,7 +1428,9 @@ export class SidecarHost {
     if (typeof sessionId !== 'string' || !sessionId || sessionId.length > 200) throw new RpcFailure('sessionOutput: sessionId is required', 'invalid');
     if (typeof text !== 'string') throw new RpcFailure('sessionOutput: text must be a string', 'invalid');
     if (text.length > MAX_OUTPUT_BYTES || Buffer.byteLength(text, 'utf8') > MAX_OUTPUT_BYTES) throw new RpcFailure('sessionOutput: text must be at most 64 KB', 'invalid');
-    if (this.sessions.has(sessionId)) this.appErrors.console(sessionId, text); // one that is over: its last lines may come late
+    if (!this.sessions.has(sessionId)) return; // one that is over: its last lines may come late
+    this.appErrors.console(sessionId, text);
+    this.noTraffic.output(sessionId, text);
   }
 
   private simTrustOn(): boolean {
@@ -1307,6 +1458,7 @@ export class SidecarHost {
     void removeLanDefines(this.sessions.get(id)?.record.lanDefinesFile);
     if (this.webSessions.delete(id) && this.webSessions.size === 0) this.proxyHost.setWebSessionActive(false);
     this.vm.detach(id);
+    this.noTraffic.sessionEnded(id);
     this.apps.sessionEnded(id);
     this.appErrors.sessionEnded(id);
     this.proxyHost.setWarnings(id, []);

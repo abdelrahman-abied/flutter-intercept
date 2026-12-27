@@ -7,6 +7,11 @@
                        implementation="dev.flutterintercept.run.InterceptFlutterRunner"/>
     </extensions>
 
+    <projectListeners>
+        <!-- CONTRACTS §28.1: apps and tests that are started without us, for "Why is there no traffic?". -->
+        <listener class="dev.flutterintercept.run.SkippedRunListener" topic="com.intellij.execution.ExecutionListener"/>
+    </projectListeners>
+
     <actions>
         <!-- Manual path: the selected Flutter configuration through our runner, whatever runner wins automatically. -->
         <action id="FlutterIntercept.RunWithIntercept" class="dev.flutterintercept.run.RunWithInterceptAction"

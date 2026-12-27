@@ -92,7 +92,7 @@ export function createV19(host: FakeHost19) {
         host.send({ type: 'apps', apps });
       }
       if (host.params.get('check') === 'agent') {
-        host.check(['GET api.shop.example.com /v1/me', 'GET api.shop.example.com /v1/products'], ['error-500', 'timeout', 'null-fields'], true, { by: 'agent', ...(n > 1 ? { app: APPS[0].app } : {}) });
+        host.check(['GET api.shop.example.com /v1/me', 'GET api.shop.example.com /v1/products'], ['error-500', 'timeout', 'null-fields', 'wrong-types'], true, { by: 'agent', ...(n > 1 ? { app: APPS[0].app } : {}) });
       }
     },
     /** An error that no request explains: only the host can say whose it is. */

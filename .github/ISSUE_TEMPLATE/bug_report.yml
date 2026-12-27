@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for reporting! Please check the [Limitations](https://github.com/abdelrahman-abied/flutter-intercept/blob/main/packages/extension/README.md#limitations) first: Flutter web, native HTTP stacks (cronet/cupertino), background isolates and apps with their own `HttpOverrides` zone aren't intercepted by design.
+        Thanks for reporting! Please check the [Limitations](https://github.com/abdelrahman-abied/flutter-intercept/blob/main/docs/guide/limitations.md) first: native HTTP stacks (cronet/cupertino), background isolates, Flutter Web on the `web-server` device and code with its own `HttpOverrides` zone aren't intercepted, or only in part.
 
         **Security problem?** Don't file it here: use [private vulnerability reporting](https://github.com/abdelrahman-abied/flutter-intercept/security/advisories/new).
 

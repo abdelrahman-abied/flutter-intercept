@@ -20,16 +20,24 @@ function Bar({ view }: { view: NonNullable<ReturnType<typeof shownFile>> }) {
   const { state, dispatch, post } = useApp();
   const [details, setDetails] = useState(false);
   const { file, loading } = view;
+  const sample = file.kind === 'sample'; // CONTRACTS §28.2: made up, and said so in our words, not the host's
+  const name = sample ? 'Sample traffic, made up' : file.name;
   const arrived = state.insight.live?.arrived ?? 0;
   const notes = file.skipped > 0 || file.problems.length > 0;
-  const about = `${loading ? `loading ${view.exchanges.length.toLocaleString('en-US')} of ${requests(file.count)}…` : requests(file.count)}, ${file.kind === 'har' ? 'HAR file' : 'recording'}`;
+  const about = `${loading ? `loading ${view.exchanges.length.toLocaleString('en-US')} of ${requests(file.count)}…` : requests(file.count)}${sample ? '' : file.kind === 'har' ? ', HAR file' : ', recording'}`;
+  const close = () => {
+    // Closed by the user: what the host closes later is news (state/insight.ts).
+    if (sample) dispatch({ type: 'showFile' });
+    post({ type: 'closeTrafficFile', id: file.id });
+    focusFilter();
+  };
   return (
-    <div class="file-bar" role="group" aria-label="Opened file">
+    <div class={`file-bar${sample ? ' sample' : ''}`} role="group" aria-label={sample ? 'Sample traffic' : 'Opened file'}>
       <div class="file-bar-line">
         <Icon name="folder" />
-        <span class="file-bar-text" title={`${file.name} · ${about}`}>
-          <span class="sr-only" role="status">An opened file is shown, not live traffic.</span>
-          <strong><bdi>{file.name}</bdi></strong>
+        <span class="file-bar-text" title={sample ? 'Requests of an app that doesn\'t exist, to look around in. Filter, mock and compare work as on your own.' : `${name} · ${about}`}>
+          <span class="sr-only" role="status">{sample ? 'Sample traffic is shown: made up, not from your app.' : 'An opened file is shown, not live traffic.'}</span>
+          <strong><bdi>{name}</bdi></strong>
           <span class="muted"> · {about}</span>
         </span>
         {notes && (
@@ -38,13 +46,14 @@ function Bar({ view }: { view: NonNullable<ReturnType<typeof shownFile>> }) {
             {file.skipped > 0 ? `${file.skipped.toLocaleString('en-US')} skipped` : 'Notes'} <Icon name="chevronDown" />
           </button>
         )}
-        <Button kind="primary" onClick={() => { dispatch({ type: 'showFile' }); focusFilter(); }}
-          title="Show the app's live traffic again; the file stays open">
-          Back to live{arrived > 0 && <span class="file-new"> · {arrived.toLocaleString('en-US')} new</span>}
-        </Button>
-        <Button kind="icon" title="Close this file" onClick={() => { post({ type: 'closeTrafficFile', id: file.id }); focusFilter(); }}>
-          <Icon name="close" />
-        </Button>
+        {(!sample || state.exchanges.length > 0) && (
+          <Button kind="primary" onClick={() => { dispatch({ type: 'showFile' }); focusFilter(); }}
+            title={`Show the app's live traffic again; the ${sample ? 'sample' : 'file'} stays open`}>
+            Back to live{arrived > 0 && <span class="file-new"> · {arrived.toLocaleString('en-US')} new</span>}
+          </Button>
+        )}
+        {sample ? <Button onClick={close} title="Close the sample traffic"><Icon name="close" /> Close sample</Button>
+          : <Button kind="icon" title="Close this file" onClick={close}><Icon name="close" /></Button>}
       </div>
       {notes && details && (
         <div class="file-notes">

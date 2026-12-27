@@ -1,5 +1,5 @@
 /**
- * The resilience check in the panel (CONTRACTS §26.9): the words for its tests and results, and the report. Pure. Names and
+ * The resilience check in the panel (CONTRACTS §26.9, §28.4): the words for its tests and results, and the report. Pure. Names and
  * the report read like packages/extension/src/faults/{plan,report}.ts (test/faults.test.ts compares them).
  */
 import { FAULT_CASES, type FaultCase, type FaultResult, type FaultRun, type FaultState } from './protocol';
@@ -12,6 +12,8 @@ export const CASE_NAMES: Readonly<Record<FaultCase, string>> = {
   offline: 'offline',
   empty: 'empty answer',
   'null-fields': 'null fields',
+  'wrong-types': 'wrong types',
+  'broken-json': 'broken JSON',
 };
 export const CASE_TITLE: Readonly<Record<FaultCase, string>> = {
   'error-500': 'The answer is 500 Internal Server Error; the server is not asked',
@@ -20,6 +22,8 @@ export const CASE_TITLE: Readonly<Record<FaultCase, string>> = {
   offline: 'The connection closes without an answer, as without a network',
   empty: 'The server\'s real answer with its lists emptied, or without any field',
   'null-fields': 'The server\'s real answer with every top-level field (or every field of each item) null',
+  'wrong-types': 'The server\'s real answer with every top-level field (or every field of each item) in another type: a number instead of a text, a text instead of a number',
+  'broken-json': 'The answer is 200 with JSON that ends too early; the server is not asked',
 };
 export const caseLabel = (c: FaultCase): string => CASE_NAMES[c][0].toUpperCase() + CASE_NAMES[c].slice(1);
 
@@ -58,6 +62,10 @@ export function faultCurrent(run: FaultRun): string | undefined {
   for (const e of run.endpoints) for (const c of FAULT_CASES) if (e.cases[c]?.state === 'testing') return `${e.method} ${e.route} · ${CASE_NAMES[c]}`;
   return undefined;
 }
+
+/** Before Start (CONTRACTS §28.4): `at most`, because not every bad answer fits every endpoint. */
+export const testCount = (endpoints: number, cases: number): string =>
+  `At most ${count(endpoints * cases, 'test')}: ${count(endpoints, 'endpoint')} × ${count(cases, 'bad answer')}.`;
 
 const tests = (n: number) => `${n} bad answer${n === 1 ? '' : 's'}`;
 

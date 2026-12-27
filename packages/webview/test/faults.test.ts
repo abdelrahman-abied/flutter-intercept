@@ -1,7 +1,7 @@
 // CONTRACTS §26.9: the words of the resilience check. Its report and names must read like the host's own
 // (packages/extension/src/faults), which the panel can't import.
 import { describe, expect, it } from 'vitest';
-import { CASE_NAMES, caseLabel, cellView, faultCurrent, faultProgress, faultReport, faultSummary, isCheckRuleId } from '../src/faults';
+import { CASE_NAMES, CASE_TITLE, caseLabel, cellView, faultCurrent, faultProgress, faultReport, faultSummary, isCheckRuleId, testCount } from '../src/faults';
 import { FAULT_CASES, type FaultCase, type FaultEndpoint, type FaultRun, type FaultState } from '../src/protocol';
 
 // By path, not as an import: the extension's sources aren't part of this package's typecheck.
@@ -57,7 +57,13 @@ describe('what the panel says', () => {
     expect(faultSummary(run({ state: 'stopped', endpoints: [endpoint('/me', ['waiting'])], problem: 'It ended.' }))).toBe('Resilience check stopped: the app got no bad answer. It ended.');
   });
 
+  it('how many tests a choice makes, at most (CONTRACTS §28.4)', () => {
+    expect(testCount(1, 1)).toBe('At most 1 test: 1 endpoint × 1 bad answer.');
+    expect(testCount(3, 8)).toBe('At most 24 tests: 3 endpoints × 8 bad answers.');
+  });
+
   it('a label for every case', () => {
-    expect(FAULT_CASES.map((c: FaultCase) => caseLabel(c))).toEqual(['500 error', '401 unauthorized', 'Timeout', 'Offline', 'Empty answer', 'Null fields']);
+    expect(FAULT_CASES.every((c) => CASE_TITLE[c].length > 10)).toBe(true);
+    expect(FAULT_CASES.map((c: FaultCase) => caseLabel(c))).toEqual(['500 error', '401 unauthorized', 'Timeout', 'Offline', 'Empty answer', 'Null fields', 'Wrong types', 'Broken JSON']);
   });
 });

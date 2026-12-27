@@ -1,10 +1,12 @@
 /** CONTRACTS §4, verbatim. */
 import type { Body, Exchange, GrpcEdit, LearnedPassthroughReason, RequestEdit, ResponseEdit, Rule, RuleAction, WsEdit } from '@flutter-intercept/proxy';
 import type { NetworkProfile } from '@flutter-intercept/proxy/network';
+import type { NoTrafficAction, NoTrafficAnswer } from '../doctor/types';
 import type { AppError } from '../errors/types';
 import type { FaultCandidate, FaultCase, FaultRun } from '../faults/types';
 import type { OpenedFile } from '../opened/types';
 
+export type { NoTrafficAction, NoTrafficAnswer, NoTrafficReason } from '../doctor/types';
 export type { AppError, ErrorEvidence, ErrorLink } from '../errors/types';
 export type { FaultCandidate, FaultCase, FaultEndpoint, FaultResult, FaultRun, FaultState } from '../faults/types';
 export type { OpenedFile } from '../opened/types';
@@ -67,7 +69,7 @@ export type HostMsg =
   | { type: 'recordings'; recordings: RecordingSummary[] }
   | { type: 'authFlows'; flows: AuthFlowSummary[] }
   // CONTRACTS §25.9
-  | { type: 'bodySaved'; name: string } // base name only
+  | { type: 'bodySaved'; name?: string } // base name only; absent: `saveReport` was cancelled
   | { type: 'trafficIssues'; issues: TrafficIssue[] }
   // CONTRACTS §26.13 (v0.18.0)
   | { type: 'appErrors'; errors: AppError[] }                          // all of them, oldest first
@@ -77,6 +79,9 @@ export type HostMsg =
   | { type: 'bodyMatches'; seq: number; ids: string[] }                // all matches so far
   | { type: 'faultEndpoints'; endpoints: FaultCandidate[]; canRestart: boolean }
   | { type: 'faultRun'; run?: FaultRun }
+  // CONTRACTS §28.8 (v0.20.0)
+  | { type: 'noTraffic'; answers: NoTrafficAnswer[] }                  // answer to 'explainNoTraffic'
+  | { type: 'report'; id: string; markdown: string }                   // answer to 'makeReport'
   // CONTRACTS §27.9 (v0.19.0)
   | { type: 'apps'; apps: AppInfo[] }                                  // all of them, oldest first
   // CONTRACTS §13.7
@@ -110,6 +115,12 @@ export type ViewMsg =
   | { type: 'getFaultEndpoints' }                                      // host answers 'faultEndpoints'
   | { type: 'startFaultRun'; endpoints: string[]; cases: FaultCase[]; restart: boolean; app?: string }
   | { type: 'stopFaultRun' }
+  // CONTRACTS §28.8 (v0.20.0)
+  | { type: 'explainNoTraffic' }                                       // host answers 'noTraffic'
+  | { type: 'noTrafficAction'; action: NoTrafficAction }
+  | { type: 'openSample' }                                             // made-up traffic, as an opened file
+  | { type: 'makeReport'; id: string }                                 // host answers 'report'
+  | { type: 'saveReport'; id: string }                                 // the host makes the text again
   | { type: 'ready' }
   | { type: 'resume'; id: string; edit?: RequestEdit | ResponseEdit | GrpcEdit | WsEdit } // GrpcEdit: CONTRACTS §17.2, WsEdit: §26.6
   | { type: 'abort'; id: string }

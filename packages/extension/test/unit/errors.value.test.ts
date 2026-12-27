@@ -48,9 +48,20 @@ describe('the key an error points at', () => {
     expect(at("  (json['tags'] as List).map((e) => e ▲as String).toList()")).toEqual(item);
     expect(at("  (json['tags'] as List<dynamic>?)?.map<String>((e) => e ▲as String)")).toEqual(item);
     expect(at("  print(▲List<String>.from(json['tags']));")).toEqual(item);
-    expect(at("  json['tags'][0] ▲as String")).toEqual(item);
+    expect(at("  json['tags'][0] ▲as String")).toEqual({ ...item, indexed: true });
+    expect(at("  print(json['tags'][0]▲['x']);", 'receiver')).toEqual({ ...item, indexed: true });
+    expect(at("  json['tags'].first ▲as String")).toEqual(item);
     expect(at("  for (final e in (json['tags'] as List)) { final String ▲s = e; }")).toEqual(item);
     expect(at("      tags: (json['tags'] as List<dynamic>)\n          .map((e) => e ▲as String)\n          .toList(),")).toEqual(item);
+  });
+
+  it("reads what stands after a `!` in front, and what `toString()` was called on", () => {
+    for (const code of ["  if (▲!json['on']) return;", "  return ▲!json['on'];", "  final x = a && ▲!json['on'];", "  f(() => ▲!json['on'], json['b']);", "  return ▲!(json['on']);"]) expect([code, at(code)?.names]).toEqual([code, ['on']]);
+    expect(at("  if (▲!json['flags']['on']) return;")).toEqual(key('on', { parent: ['flags'] }));
+    expect(at("  if (▲!(json['flags'] as Map)['on']) return;")).toEqual(key('on', { parent: ['flags'] }));
+    expect(at("  f(json['n']▲!.length, json['on']);")).toEqual(key('n', { siblings: ['on'] })); // behind it: a null check
+    expect(at("  num.▲parse(json['n'].toString());")).toEqual(key('n'));
+    for (const code of ["  num.▲parse(json['n'].toString(2));", '  num.▲parse(toString());', '  ▲!', '  if (▲!', '  if (▲![', '  if (▲!(']) expect([code, at(code)?.names ?? []]).toEqual([code, []]);
   });
 
   it('reads generated code of json_serializable and freezed', () => {
@@ -94,7 +105,7 @@ describe('the key an error points at', () => {
 
   it('is fast on long and odd lines', async () => {
     await expectWithin(() => {
-      for (const unit of ['(', ')', '[', "'", '"', "json['a']", '((e) => e', '.map((e) => ', 'e as ', '<', '>', '$checkedConvert(', 'x.', '? ']) {
+      for (const unit of ['!', '!(', '!a[0]', '.toString()', '(', ')', '[', "'", '"', "json['a']", '((e) => e', '.map((e) => ', 'e as ', '<', '>', '$checkedConvert(', 'x.', '? ']) {
         const line = unit.repeat(1000).slice(0, 990);
         for (const c of [1, 500, 989]) subjectAt(() => line, c);
       }
@@ -120,6 +131,11 @@ describe('a key in a JSON body', () => {
     expect(ask({ tags: [['a'], {}] }, { names: ['tags'], item: true, wrong: is('Map') }).wrong?.path).toBe('tags[1]');
     expect(ask({ tags: ['a'] }, { names: ['tags'], item: true, wrong: is('int') })).toEqual({ present: true, end: 'complete' });
     expect(ask({ created_at: null }, { names: spellings('createdAt') }).wrong?.path).toBe('created_at');
+    // `json['tags'][0]` of a Map is null; `for (final t in json['tags'])` of a Map is another error
+    expect(ask({ tags: {} }, { names: ['tags'], item: true, indexed: true }).wrong).toEqual({ path: 'tags', type: 'Map', shape: true, notList: true });
+    expect(ask({ tags: {} }, { names: ['tags'], item: true }).wrong).toBeUndefined();
+    expect(ask({ tags: {} }, { names: ['tags'], item: true, indexed: true, wrong: is('int') }).wrong).toBeUndefined();
+    expect(ask({ tags: [null] }, { names: ['tags'], item: true, indexed: true }).wrong).toEqual({ path: 'tags[0]', type: 'Null', shape: true });
   });
 
   it('tells int from double as Dart does', () => {

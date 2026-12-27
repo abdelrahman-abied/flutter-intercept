@@ -4,7 +4,7 @@ import type { Exchange, RuleAction } from '@flutter-intercept/proxy';
 import { applyOps } from '@flutter-intercept/proxy/jsonpath';
 import { compileRules, findRule, matches } from '@flutter-intercept/proxy/rules';
 import { isIdSegment, routeTemplate } from '../../src/codegen/route';
-import { caseApplies, checkRule, endpointKeyOf, faultCandidates, planEndpoints } from '../../src/faults/plan';
+import { BROKEN_JSON, caseApplies, changedFromRecorded, checkRule, endpointKeyOf, faultCandidates, planEndpoints } from '../../src/faults/plan';
 import { FAULT_CASES, isCheckRuleId, report, type FaultRun } from '../../src/faults';
 import { expectWithin } from './timing';
 
@@ -179,9 +179,11 @@ describe('the bad answers', () => {
     expect(a.unauthorized).toMatchObject({ kind: 'mock', status: 401 });
     expect(a.timeout).toMatchObject({ kind: 'mock', status: 504, delayMs: 35_000 });
     expect(a.offline).toEqual({ kind: 'fault', fault: 'dns' });
+    expect(a['broken-json']).toEqual({ kind: 'mock', status: 200, headers: { 'content-type': 'application/json; charset=utf-8' }, body: '{"resilienceCheck": [1, 2,' });
+    expect(() => JSON.parse(BROKEN_JSON)).toThrow(); // it ends in the middle; what Dart says of it: errors.link.test.ts
     const rule = checkRule(plan([body('{"a":1}')])[0], 'offline', 'x')!;
     expect(rule).toMatchObject({ enabled: true, times: 2, name: 'Resilience check: offline' }); // once more for a browser that resends
-    for (const c of ['error-500', 'unauthorized', 'timeout', 'empty', 'null-fields'] as const) expect(checkRule(plan([body('{"a":1}')])[0], c, 'x')!.times).toBe(1);
+    for (const c of ['error-500', 'unauthorized', 'timeout', 'empty', 'null-fields', 'wrong-types', 'broken-json'] as const) expect(checkRule(plan([body('{"a":1}')])[0], c, 'x')!.times).toBe(1);
     expect(isCheckRuleId(rule.id)).toBe(true);
     expect(isCheckRuleId('r1')).toBe(false);
   });
@@ -205,7 +207,7 @@ describe('the bad answers', () => {
   it('text that is no object or list, or broken, has neither', () => {
     for (const text of ['"ok"', '5', 'null', '{"a":']) {
       const a = actions(get('https://api.example.com/x', { responseBody: { text, encoding: 'utf8' } }));
-      expect([a.empty, a['null-fields']]).toEqual([undefined, undefined]);
+      expect([a.empty, a['null-fields'], a['wrong-types']]).toEqual([undefined, undefined, undefined]);
       expect(a['error-500']).toBeDefined();
     }
   });
@@ -238,6 +240,107 @@ describe('the bad answers', () => {
     expect(text(mocked('[{"id":1,"p":1.0},2.0]')['null-fields'])).toBe('[{"id":null,"p":null},2.0]');
     expect(text(mocked('{"a":1}').empty)).toBe('{}');
     expect(text(mocked('{"__proto__":1,"a":2}')['null-fields'])).toBe('{"__proto__":null,"a":null}');
+  });
+});
+
+describe('wrong types (CONTRACTS §28.4)', () => {
+  const action = (...newestLast: Exchange[]) => plan(newestLast)[0].changed['wrong-types'];
+  /** The real answer `text` as the app gets it. */
+  const change = (text: string, a: RuleAction | undefined) => (a?.kind === 'mutate' ? applyOps(JSON.parse(text), a.ops).value : a);
+  const wrong = (text: string) => change(text, action(body(text)));
+  const mock = (text: string, over: Partial<Exchange> = {}) => body(text, { state: 'mocked', matchedRuleId: 'r1', ...over });
+  const textOf = (a: RuleAction | undefined) => (a?.kind === 'mock' ? a.body : a);
+
+  it.each<[string, unknown]>([
+    ['{"s":"a","i":1,"d":1.5,"t":true,"f":false,"l":["x"],"o":{"a":1},"n":null}', { s: 1, i: 'text', d: 'text', t: 'text', f: 'text', l: {}, o: [], n: null }],
+    ['[{"id":1,"o":{"b":"x"}},{"id":2,"o":{}}]', [{ id: 'text', o: [] }, { id: 'text', o: [] }]],
+    ['{"items":[{"id":1}],"total":1}', { items: {}, total: 'text' }], // the scope of `null-fields`: not the items inside
+    ['{"odd key.[*]":"x","":2,"it\'s":"y"}', { 'odd key.[*]': 1, '': 'text', "it's": 1 }],
+    ['[{"id":1},"x",7]', [{ id: 'text' }, 'x', 7]],
+    ['{"a":null}', undefined],
+    ['{}', undefined],
+    ['[]', undefined],
+    ['[1,"x",[{"a":1}]]', undefined],
+    ['[null,{}]', undefined],
+  ])('%s', (text, want) => {
+    expect(wrong(text)).toEqual(want);
+    expect(caseApplies(plan([body(text)])[0], 'wrong-types')).toBe(want !== undefined);
+  });
+
+  it('a field that is a text in one answer and a number in another is left alone; 1 and 1.5 are both numbers', () => {
+    const a = action(body('{"id":1,"code":"A1","price":2}'), body('{"id":2,"code":7,"price":2.5}'));
+    expect(change('{"id":3,"code":"B","price":1}', a)).toEqual({ id: 'text', code: 'B', price: 'text' });
+    expect(wrong('[{"id":1,"v":"x"},{"id":2,"v":3},{"id":3,"v":"y"}]')).toEqual([{ id: 'text', v: 'x' }, { id: 'text', v: 3 }, { id: 'text', v: 'y' }]);
+    expect(action(body('{"v":1}'), body('{"v":"x"}'))).toBeUndefined(); // nothing is left
+  });
+
+  it('null stays: a real answer keeps the fields that are null or missing in one of the seen ones', () => {
+    // the proxy's `set` would also write where there is null or no such field
+    expect(wrong('[{"id":1,"nick":null},{"id":2,"nick":"x","at":"y"}]')).toEqual([{ id: 'text', nick: null }, { id: 'text', nick: 'x', at: 'y' }]);
+    expect(change('{"id":1,"nick":null}', action(body('{"id":1,"nick":null}'), body('{"id":2,"nick":"x"}')))).toEqual({ id: 'text', nick: null });
+    // in a recorded one the nulls are seen, so there every value is changed
+    const recorded = action(mock('[{"id":1,"nick":null},{"id":2,"nick":"x","at":"y"}]'));
+    expect(textOf(recorded)).toBe('[{"id":"text","nick":null},{"id":"text","nick":1,"at":1}]');
+  });
+
+  it('at most 20 fields, the first ones: a rule has no more operations', () => {
+    const many = JSON.stringify(Object.fromEntries(Array.from({ length: 50 }, (_, i) => [`f${i}`, i])));
+    const real = action(body(many));
+    expect(real).toMatchObject({ kind: 'mutate' });
+    expect((real as { ops: unknown[] }).ops).toHaveLength(20);
+    expect((real as { ops: { path: string }[] }).ops[19].path).toBe('$.f19');
+    expect(Object.values(JSON.parse(textOf(action(mock(many))) as string)).filter((v) => v === 'text')).toHaveLength(20);
+  });
+
+  it('a recorded answer is changed as it is written: spaces, numbers, order and escapes stay', () => {
+    const a = action(mock('{ "big": 12345678901234567890,\n  "price": 1.0, "name" : "A\\u00e9",\r\n "none": null, "on": true, "l": [ 1, 2 ], "o": { "p": 1.50 } }', { status: 203 }));
+    expect(a).toMatchObject({ kind: 'mock', status: 203, headers: { 'content-type': 'application/json' } });
+    expect(textOf(a)).toBe('{ "big": "text",\n  "price": "text", "name" : 1,\r\n "none": null, "on": "text", "l": {}, "o": [] }');
+    const mixed = plan([mock('{"id": 1.0, "code": 7}'), mock('{"id": 2.0, "code": "x", "n": 3.10}')])[0].changed['wrong-types'];
+    expect(textOf(mixed)).toBe('{"id": "text", "code": "x", "n": "text"}'); // `code` differs: as written
+  });
+
+  it('a rule of the user answers: from what is recorded, no server is asked', () => {
+    const list = [body('{"id":1,"nick":null}'), body('{"id":2}', { matchedRuleId: 'staging' })];
+    expect(action(...list)).toMatchObject({ kind: 'mock', body: '{"id":"text"}' });
+    const real = [body('{"id":1,"nick":null}')];
+    expect(action(...real)).toMatchObject({ kind: 'mutate' });
+    expect(changedFromRecorded(real, plan(real)[0].key)['wrong-types']).toMatchObject({ kind: 'mock', body: '{"id":"text","nick":null}' });
+    expect(changedFromRecorded([], plan(real)[0].key)).toEqual({});
+  });
+
+  it('an answer that was only kept in part, or a very long one: as far as it goes', () => {
+    const cut = (text: string, over: Partial<Exchange> = {}) => body(text, { responseBody: { text, encoding: 'utf8', truncated: true }, ...over });
+    expect(change('[{"id":1,"name":"a"}]', action(cut('[{"id":1,"name":"a"},{"id":2,"na')))).toEqual([{ id: 'text', name: 1 }]);
+    expect(change('{"a":1,"b":"x","c":[],"d":1}', action(cut('{"a":1,"b":"x","c":[1,')))).toEqual({ a: 'text', b: 1, c: {}, d: 1 });
+    expect(change('[{"id":1}]', action(cut('[{"id":1,"na')))).toEqual([{ id: 'text' }]);
+    expect(action(cut('{"a":1,"b', { state: 'mocked', matchedRuleId: 'r1' }))).toBeUndefined(); // no whole text to change
+    const long = JSON.stringify(Array.from({ length: 40_000 }, (_, i) => ({ id: i, name: 'x'.repeat(20) })));
+    expect(long.length).toBeGreaterThan(1024 * 1024);
+    expect(action(body(long))).toEqual({ kind: 'mutate', ops: [{ path: '$[*].id', op: 'set', valueJson: '"text"' }, { path: '$[*].name', op: 'set', valueJson: '1' }] });
+  });
+
+  it('object and list from one endpoint: as the newest answer', () => {
+    expect(action(body('[{"id":1}]'), body('{"error":"x"}'))).toEqual({ kind: 'mutate', ops: [{ path: '$.error', op: 'set', valueJson: '1' }] });
+    expect(action(body('{"error":"x"}'), body('[{"id":1}]'))).toEqual({ kind: 'mutate', ops: [{ path: '$[*].id', op: 'set', valueJson: '"text"' }] });
+    expect(action(body('{"id":1}'), body('[]'))).toEqual({ kind: 'mutate', ops: [{ path: '$.id', op: 'set', valueJson: '"text"' }] });
+  });
+
+  it('names a server made to confuse: nothing but fields', () => {
+    const text = '{"__proto__":1,"constructor":"x","a":1,"a":"y"}';
+    const changed = applyOps(JSON.parse(text), (action(body(text)) as { ops: Parameters<typeof applyOps>[1] }).ops).value as object;
+    expect(JSON.stringify(changed)).toBe('{"__proto__":"text","constructor":1,"a":1}'); // given twice: the last one counts
+    expect(({} as Record<string, unknown>).text).toBeUndefined();
+    expect(textOf(action(mock(text)))).toBe('{"__proto__":"text","constructor":1,"a":1,"a":1}');
+    expect(wrong(`{"${'k'.repeat(5000)}":1,"id":2}`)).toMatchObject({ id: 'text', ['k'.repeat(5000)]: 1 }); // no path that long
+  });
+
+  it('30 endpoints with long answers take a moment', async () => {
+    const text = JSON.stringify(Array.from({ length: 1500 }, (_, i) => ({ id: i, name: 'x'.repeat(60), on: true, tags: ['a'], o: {} })));
+    const list = Array.from({ length: 150 }, (_, i) => get(`https://a.example.com/r${i % 30}/x`, { responseBody: { text, encoding: 'utf8' }, ...(i % 2 ? { state: 'mocked' as const } : {}) }));
+    const keys = faultCandidates(list).map((c) => c.key);
+    expect(keys).toHaveLength(30);
+    await expectWithin(() => planEndpoints(list, keys), 600);
   });
 });
 

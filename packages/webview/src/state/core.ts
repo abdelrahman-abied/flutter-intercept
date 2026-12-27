@@ -1,5 +1,6 @@
 /** Core state types, the initial state, persistence and the Action union. Split out of ../state.ts (QUALITY-1 Q6). */
 import { NO_BODIES, type BodiesState } from './bodies';
+import { type HelpAction, type HelpState, NO_HELP } from './help';
 import { type InsightState, liveView, NO_INSIGHT } from './insight';
 import type { CollectionExampleView } from '../collections';
 import type { GrpcDecodeEntry } from '../grpc';
@@ -133,6 +134,8 @@ export interface State {
   trafficIssues: TrafficIssue[];
   /** CONTRACTS §26: app errors, opened files, resilience check (state/insight.ts). */
   insight: InsightState;
+  /** CONTRACTS §28.1, §28.3: "Why is there no traffic?" and the report dialog (state/help.ts). */
+  help: HelpState;
   /** CONTRACTS §26.10: bodies on demand (state/bodies.ts). */
   bodies: BodiesState;
   /** Issue ids the user hid (remembered: an id stays the same across runs). */
@@ -185,6 +188,7 @@ export function initialState(): State {
     authFlows: [],
     trafficIssues: [],
     insight: NO_INSIGHT,
+    help: NO_HELP,
     bodies: NO_BODIES,
     hiddenIssues: [],
     showWaterfall: true,
@@ -212,6 +216,7 @@ export function toPersisted(s: State): Persisted {
 }
 
 export type Action =
+  | HelpAction
   | { type: 'host'; msgs: HostMsg[] }
   | { type: 'restore'; persisted: Partial<Persisted> }
   | { type: 'select'; id?: string }

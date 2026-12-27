@@ -1,9 +1,9 @@
-// CONTRACTS §26.9: the resilience check. A button next to Issues opens it: first what to test, then the results. While it runs
+// CONTRACTS §26.9, §28.4: the resilience check. A button next to Issues opens it: first what to test, then the results. While it runs
 // a bar in every tab says so and can stop it.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { useApp } from '../context';
 import { FAULT_CASES, type FaultCase, type FaultEndpoint, type FaultRun } from '../protocol';
-import { APP_STOPPED, CASE_TITLE, caseLabel, cellView, faultCurrent, faultProgress, faultReport } from '../faults';
+import { APP_STOPPED, CASE_TITLE, caseLabel, cellView, faultCurrent, faultProgress, faultReport, testCount } from '../faults';
 import { clipName } from '../collections';
 import { appLabel, endpointsOf, likelyApp, runningApps } from '../apps';
 import { checkedApp, exchangeById } from '../state';
@@ -57,7 +57,7 @@ export function CheckControl() {
   return (
     <>
       <button ref={btn} type="button" class="toggle panel-toggle check-toggle" aria-haspopup="dialog" aria-expanded={open}
-        title="Resilience check: give the app bad answers on purpose (500, 401, no answer, offline, empty, null) and see which ones end in an app error"
+        title="Resilience check: give the app bad answers on purpose (500, 401, no answer, offline, empty, null, wrong types, broken JSON) and see which ones end in an app error"
         onClick={() => dispatch({ type: 'openPanel', panel: open ? undefined : { kind: 'check' } })}>
         <Icon name="shield" /> <span class="tb-word">Resilience check</span>
         {errors > 0 && <span class="count err-count" aria-label={`${errors} app error${errors === 1 ? '' : 's'}`}>{errors}</span>}
@@ -179,10 +179,10 @@ function CheckSetup({ onBack }: { onBack?: () => void }) {
           ? 'Every test starts with a hot restart: what you typed in the app is lost.'
           : 'Use the app meanwhile: a test runs the next time the app asks for that endpoint.'}
       </div>
-      <div class="re-actions">
-        <Button kind="primary" type="submit" disabled={!!why} title={why}>
-          Start{chosen.length > 0 && cases.size > 0 ? ` (${plural(chosen.length * cases.size, 'test')})` : ''}
-        </Button>
+      <div class="re-actions check-actions">
+        {/* before the button, for who hears the page; next to it for who sees it */}
+        <span class="check-total" role="status">{why ? `${why}.` : testCount(chosen.length, cases.size)}</span>
+        <Button kind="primary" type="submit" disabled={!!why} title={why}>Start</Button>
         {onBack && <Button onClick={onBack}>Back to the results</Button>}
       </div>
     </form>
@@ -219,7 +219,7 @@ function CheckResults({ run, onAgain }: { run: FaultRun; onAgain: () => void }) 
           <tbody>
             {run.endpoints.map((e) => (
               <tr key={e.key}>
-                <th scope="row" title={`${e.method} ${e.host} ${e.route}`}><span class="method">{e.method}</span> <code dir="auto">{e.route}</code><span class="muted check-host" dir="auto">{e.host}</span></th>
+                <th scope="row" title={`${e.method} ${e.host} ${e.route}`}><span class="check-name"><span class="method">{e.method}</span> <code dir="auto">{e.route}</code></span><span class="muted check-host" dir="auto">{e.host}</span></th>
                 {columns.map((c) => <td key={c}><Cell endpoint={e} kase={c} running={running} /></td>)}
               </tr>
             ))}

@@ -1,10 +1,11 @@
 // Workspace roots for the sidecar (types.ts InitParams.workspaceFolders) and the roots `ui.openFile` may open from.
 package dev.flutterintercept.core
 
-import com.intellij.openapi.application.ReadAction
+import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.ProjectManager
 import com.intellij.openapi.roots.ProjectRootManager
+import com.intellij.openapi.util.Computable
 import java.io.File
 
 object ProjectRoots {
@@ -12,10 +13,11 @@ object ProjectRoots {
     fun workspaceFolders(project: Project): List<String> {
         if (project.isDisposed) return emptyList()
         val roots = try {
-            ReadAction.computeBlocking<List<String>, RuntimeException> {
+            // Not ReadAction.computeBlocking (newer than build 253) nor ReadAction.compute (deprecated in 262).
+            ApplicationManager.getApplication().runReadAction(Computable {
                 if (project.isDisposed) emptyList()
                 else ProjectRootManager.getInstance(project).contentRoots.filter { it.isInLocalFileSystem }.map { File(it.path).absolutePath }
-            }
+            })
         } catch (_: Exception) {
             emptyList()
         }

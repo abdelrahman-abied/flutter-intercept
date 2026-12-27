@@ -4,6 +4,8 @@
  * WebSocket from the `dart.debuggerUris` event).
  */
 import type { Exchange } from '@flutter-intercept/proxy';
+import type { AppHttpList } from '../doctor/facts';
+import type { BypassQuery } from './profile';
 
 /** CONTRACTS §26.2: the debugger has stopped the app: at an error (by default at every uncaught one), or for another reason. */
 export type AppStop = 'exception' | 'other';
@@ -57,5 +59,11 @@ export interface VmWatcher {
   detach(sessionId: string): void;
   /** `appErrors()` changed: sessions that run already get their connection for errors and stops when it was turned on. */
   appErrorsChanged(): void;
+  /**
+   * CONTRACTS §28.1, only when somebody asks why there is no traffic: the app's own list of HTTP requests, compared with what the
+   * proxy had. Where the list is off it is turned on for the next minute (not with `nativeClients: "off"`), so that asking again can
+   * say more. Undefined: nobody can tell (no VM service, or no answer in time). Never rejects.
+   */
+  httpRequests(sessionId: string, proxySaw?: (q: BypassQuery) => boolean | undefined): Promise<AppHttpList | undefined>;
   dispose(): void;
 }

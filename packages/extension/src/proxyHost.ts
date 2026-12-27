@@ -64,7 +64,7 @@ export interface ProxyHost {
  */
 export type ProxyLike = Pick<
   InterceptProxy,
-  | 'start' | 'stop' | 'port' | 'setRules' | 'getExchanges' | 'getExchange' | 'hasExchange' | 'clear' | 'resume' | 'abort' | 'on'
+  | 'start' | 'stop' | 'port' | 'setRules' | 'getExchanges' | 'getExchange' | 'hasExchange' | 'asAppSent' | 'clear' | 'resume' | 'abort' | 'on'
   | 'openLan' | 'closeLan' | 'lan' | 'lanPeer'
   | 'send' | 'setNetworkProfile' | 'setAppPackages' | 'record' | 'update' | 'setWebSessionActive'
   | 'setReplay' | 'resetSequences' | 'setUpstreamProxy' | 'upstreamProxy'
@@ -1421,6 +1421,11 @@ export class InterceptProxyHost extends EventEmitter implements ProxyHost {
   /** CONTRACTS §25.6: one exchange as getExchanges() returns it, O(1); undefined when it is gone. */
   getExchange(id: string): Exchange | undefined {
     return this.proxy?.getExchange(id);
+  }
+
+  /** With the method and URL that the app sent, also after an edit changed them. */
+  asAppSent<T extends Pick<Exchange, 'id' | 'method' | 'url'>>(e: T): T {
+    return this.proxy?.asAppSent(e) ?? e;
   }
 
   /** CONTRACTS §25.6: is it in getExchanges()? O(1), no snapshot. */

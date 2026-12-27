@@ -110,8 +110,8 @@ Never commit any of these:
 - Commit messages: an imperative summary line (for example `Proxy: refuse LAN targets routed via utun`), then a
   body that explains *why* when it isn't obvious.
 - Prefix the summary with the area when it helps: `Proxy:`, `Webview:`, `Extension:`, `Docs:`, `e2e:`.
-- Describe user-visible changes in the PR, and update `packages/extension/README.md` or `CHANGELOG.md` when
-  behaviour or settings change.
+- Describe user-visible changes in the PR, and update `docs/guide/` and `packages/extension/CHANGELOG.md`
+  when behaviour or settings change.
 - Fill in the pull request template. In particular, list what you tested and on which devices.
 - Don't run `npm install` to add dependencies casually. Keep the extension bundle small, and explain any new
   dependency in the PR.

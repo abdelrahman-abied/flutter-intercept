@@ -1,5 +1,48 @@
 # Changelog
 
+## 0.20.0
+
+### When no request shows up
+
+- **Why is there no traffic?** in the empty panel looks for the reason, for example an app that was started before Flutter
+  Intercept, a lost USB connection, a native HTTP client, or filters that hide everything. It says whether it found the reason
+  or only suspects it, and most reasons have a button that helps.
+
+### First steps
+
+- **Try with sample traffic** fills the panel with made-up requests, so you can look around without an app. It closes when your
+  app starts.
+- A walkthrough in four steps: run the app, look at a request, answer it yourself, find what broke the app.
+
+### Tell a colleague about a request
+
+- **Copy → Report…** writes a request, its answer and the app error it caused as text for an issue or a chat. Secrets that are
+  recognised are removed; read it before you send it.
+
+### Resilience check
+
+- Two more bad answers: **wrong types** (a text where the app expects a number, and so on) and **broken JSON**.
+
+### Windows and Linux
+
+- Tested in VS Code on both for the first time, on GitHub's machines. Rules, recordings and source links now work with the way
+  Windows writes paths.
+
+### AI agents
+
+- New tool `why_no_traffic`, and `get_request` can give the report of a request.
+- Secrets are recognised in more places: GraphQL variables, addresses inside addresses, name and value pairs, private keys.
+
+### Fixes
+
+- An app that calls `http://user:password@host/` got an error while it was intercepted.
+- A request changed at a breakpoint was reported as going around the proxy.
+- A compressed event stream of more than 64 MB could stay "pending" for ever.
+
+### README
+
+- One page now. Everything else moved to the [guide](../../docs/guide/README.md).
+
 ## 0.19.0
 
 ### WebSockets without a server

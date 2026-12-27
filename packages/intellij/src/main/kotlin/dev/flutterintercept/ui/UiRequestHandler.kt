@@ -42,6 +42,7 @@ import dev.flutterintercept.core.PathGuard
 import dev.flutterintercept.core.PathRefusedException
 import dev.flutterintercept.core.ProjectRoots
 import dev.flutterintercept.run.AppRestarts
+import dev.flutterintercept.run.RunningApps
 import dev.flutterintercept.settings.ClientCertificates
 import dev.flutterintercept.settings.InterceptSettings
 import dev.flutterintercept.sidecar.RpcException
@@ -77,6 +78,8 @@ object UiRequestHandler {
             }
             // CONTRACTS §27.3: the resilience check's "Restart the app between tests", the agent tool `hot_restart`.
             "restartApp" -> AppRestarts.getInstance().restart(p.requireString("sessionId"))
+            // CONTRACTS §28.1: the buttons under "Why is there no traffic?".
+            "noTrafficAction" -> noTrafficAction(p)
             "secrets.clientCertPassphrase" -> clientCertPassphrase(p)
             // CONTRACTS §20.3: "Add client certificate…" in the panel (the shared ClientCertUi's platform in the sidecar).
             "ui.chooseClientCertificateFile" -> chooseClientCertificateFile(p)
@@ -125,6 +128,21 @@ object UiRequestHandler {
             OpenFileDescriptor(project, vf, ((line ?: 1) - 1).coerceAtLeast(0), ((column ?: 1) - 1).coerceAtLeast(0)).navigate(true)
             null
         }
+    }
+
+    private fun noTrafficAction(p: JsonObject): CompletableFuture<Any?> = when (val action = p.requireString("action")) {
+        "start-app" -> onEdt { NoTrafficActions.startApp(activeProject()); null }
+        "restart-app" -> RunningApps.getInstance().startAgain(p.requireString("sessionId"))
+        "show-log" -> CompletableFuture.supplyAsync({ NoTrafficActions.log() }, AppExecutorUtil.getAppExecutorService()).thenCompose { text ->
+            onEdt {
+                val project = focusActiveProject() ?: throw RpcException("No project window is open")
+                val file = LightVirtualFile(NoTrafficActions.LOG_NAME, PlainTextFileType.INSTANCE, text).also { it.isWritable = false }
+                OpenFileDescriptor(project, file, text.length).navigate(true) // the end: the last launch
+                null
+            }
+        }
+        "guide" -> onEdt(ModalityState.any()) { NoTrafficActions.openGuide(); null }
+        else -> CompletableFuture.failedFuture(RpcException("Unknown action ${action.take(60)}", "invalid"))
     }
 
     // ── ui.openUntitled / ui.diff ────────────────────────────────────────────────────────────────────────────────

@@ -199,7 +199,10 @@ export function applyInsightMsg(state: State, msg: InsightMsg): State {
       return addPart(state, msg);
 
     case 'trafficFileClosed': {
-      const next = insight.shownFile === msg.id ? showFile(state, undefined) : state;
+      const shown = insight.shownFile === msg.id;
+      let next = shown ? showFile(state, undefined) : state;
+      // CONTRACTS §28.2: the sample goes when the first app starts, maybe while somebody reads it.
+      if (shown && insight.files.find((f) => f.file.id === msg.id)?.file.kind === 'sample') next = { ...next, notice: notice('The sample traffic was closed. This is your app\'s live traffic now.') };
       const files = next.insight.files.filter((f) => f.file.id !== msg.id);
       if (files.length === next.insight.files.length) return next;
       const s = { ...next, insight: { ...next.insight, files } };

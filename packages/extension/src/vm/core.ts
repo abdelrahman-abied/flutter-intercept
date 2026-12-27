@@ -18,6 +18,7 @@
  * Everything degrades to nothing when a call fails or answers in an unexpected shape.
  */
 import type { Exchange } from '@flutter-intercept/proxy';
+import type { AppHttpList } from '../doctor/facts';
 import type { SessionWarning } from '../ui/protocol';
 import type { VmHostDeps } from './types';
 import type { VmTransport, VmTransportEvent } from './transport';
@@ -39,6 +40,7 @@ import {
   isTrustError,
   moreBypassText,
   toExchange,
+  TRACE_HOST,
   type BypassQuery,
   type IsOurProxy,
   type ProfileEntry,
@@ -91,6 +93,10 @@ export const BYPASS_WINDOW_MS = 60_000;
 const DRAIN_MS = 10_000;
 const MAX_BYPASS_WARNINGS = 10;
 const MAX_BYPASS_HOSTS = 1000;
+/** CONTRACTS §28.1: how long the app may take to give its list of requests when somebody asks. */
+export const HTTP_LIST_MS = 2500;
+const MAX_ASKED_ISOLATES = 20;
+const MAX_AROUND = 3;
 
 interface IsolateState {
   id: string;
@@ -103,6 +109,8 @@ interface IsolateState {
   /** dart:io registered its extensions (we can enable logging / poll). */
   hasIo: boolean;
   logging: 'off' | 'enabling' | 'on';
+  /** Since when it is on (`now()`). */
+  loggedSince?: number;
   /** Main isolate: end of the bypass-detection logging window (epoch ms). */
   bypassUntil?: number;
   /** Logging was turned off again (window over); polled until then. */
@@ -122,6 +130,8 @@ export interface VmSessionCore {
   start(transport: VmTransport): Promise<void>;
   /** Asks again which process the app is, e.g. after Dart-Code named another VM service. Never rejects. */
   askApp(): Promise<void>;
+  /** `VmWatcher.httpRequests` (types.ts). */
+  httpRequests(proxySaw?: (q: BypassQuery) => boolean | undefined): Promise<AppHttpList | undefined>;
   stop(): void;
   /** For tests / diagnostics. */
   readonly stats: { polls: number; imported: number; intervalMs: number };
@@ -164,6 +174,14 @@ export function appOf(vm: unknown): string | undefined {
   const { operatingSystem: os, pid } = (vm && typeof vm === 'object' ? vm : {}) as { operatingSystem?: unknown; pid?: unknown };
   if (typeof os !== 'string' || !/^[a-z]{1,20}$/.test(os)) return undefined;
   return typeof pid === 'number' && Number.isInteger(pid) && pid >= 1 && pid <= 0x7fffffff ? `${os}:${pid}` : undefined;
+}
+
+function hostOf(uri: unknown): string | undefined {
+  try {
+    return typeof uri === 'string' ? new URL(uri).hostname.toLowerCase() || undefined : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Sentinel / unknown-isolate errors: the isolate is gone (exited, or replaced by a hot restart). */
@@ -373,6 +391,7 @@ export function createVmSessionCore(sessionId: string, deps: VmCoreDeps): VmSess
     try {
       await call(LOGGING_RPC, { isolateId: iso.id, enabled: 'true' });
       iso.logging = 'on';
+      iso.loggedSince = now();
       if (iso.main && iso.httpProfile === false && iso.bypassUntil === undefined) iso.bypassUntil = now() + bypassWindowMs;
       emptyPolls = 0;
       reschedule(0);
@@ -683,6 +702,77 @@ export function createVmSessionCore(sessionId: string, deps: VmCoreDeps): VmSess
     return true;
   }
 
+  // ---- CONTRACTS §28.1: "why is there no traffic?"
+
+  /** What one isolate says about its requests; 'gone': it is over. */
+  async function listOf(iso: IsolateState): Promise<{ requests: ProfileEntry[]; keptMs: number } | 'gone' | undefined> {
+    try {
+      // without a value it only tells whether the list is on: somebody else (DevTools) may have turned it off
+      const [state, profile] = await Promise.all([call(LOGGING_RPC, { isolateId: iso.id }), call('ext.dart.io.getHttpProfile', { isolateId: iso.id }).then(asHttpProfile)]);
+      const on = (state as { enabled?: unknown } | undefined)?.enabled === true;
+      const ours = iso.logging === 'on' && iso.drainUntil === undefined && iso.loggedSince !== undefined;
+      const keptMs = on && ours ? Math.max(0, now() - iso.loggedSince!) : 0;
+      if (!on && iso.logging !== 'enabling') {
+        iso.logging = 'off';
+        iso.drainUntil = undefined;
+        iso.bypassUntil = undefined;
+        void enableLogging(iso); // for the next question
+      }
+      return profile && { requests: profile.requests, keptMs };
+    } catch (e) {
+      return isGoneError(e) ? 'gone' : undefined;
+    }
+  }
+
+  async function httpRequests(proxySaw = deps.proxySaw): Promise<AppHttpList | undefined> {
+    const live = [...isolates.values()].filter((i) => i.hasIo && !i.dead).sort((a, b) => Number(b.main) - Number(a.main));
+    if (stopped || !live.some((i) => i.main)) return undefined;
+    let timer: unknown;
+    const late = new Promise<undefined>((resolve) => (timer = setT(() => resolve(undefined), HTTP_LIST_MS)));
+    const lists = await Promise.all(live.slice(0, MAX_ASKED_ISOLATES).map(async (iso) => ({ iso, list: await Promise.race([listOf(iso), late]) })));
+    clearT(timer);
+    if (lists.some((l) => l.iso.main && typeof l.list !== 'object')) return undefined;
+    const out: AppHttpList = { keptMs: live.length > MAX_ASKED_ISOLATES ? 0 : Infinity, around: [], native: [], failed: 0, pending: 0, through: 0 };
+    const marked = traced || lists.some((l) => typeof l.list === 'object' && l.list.requests.some(hasTraceHeader));
+    const saw = (e: ProfileEntry): boolean => {
+      const ex = toExchange(e, now);
+      try {
+        return !!ex && proxySaw?.({ method: ex.method, url: ex.url, startedAt: ex.startedAt }) === true;
+      } catch {
+        return false;
+      }
+    };
+    for (const { iso, list } of lists) {
+      if (list === 'gone') continue;
+      out.keptMs = Math.min(out.keptMs, list?.keptMs ?? 0); // one that doesn't answer may have sent something
+      for (const e of list ? [...list.requests].reverse() : []) {
+        const host = hostOf(e.uri);
+        if (!host || host === TRACE_HOST || typeof e.method !== 'string' || e.method.toUpperCase() === 'CONNECT') continue;
+        if (isPackageEntry(e)) {
+          const name = clientName(e) ?? '';
+          const add = (to: string[]) => void (to.length < MAX_AROUND && !to.includes(name) && to.push(name));
+          if (saw(e)) out.through++;
+          else if (isTrustError(e)) add((out.untrusted ??= []));
+          // CONTRACTS §14.7: on an emulator it may be routed through the proxy
+          else if (!routed()) add(out.native);
+          else if (entryError(e)) out.failed++;
+          else if (isFinished(e)) out.through++;
+          else out.pending++;
+          continue;
+        }
+        const b = bypassVerdict(e, { isOurProxy: deps.isOurProxy, proxySaw, traced: marked });
+        if (b.verdict === 'bypass') {
+          // Without the marks nobody can tell whose client it was; with them, ours has one.
+          const own = b.cause === 'other-proxy' || (b.cause === 'no-overrides' && marked);
+          if (out.around.length < MAX_AROUND && !out.around.some((x) => x.host === b.host)) out.around.push({ host: b.host, own, ...(iso.main || iso.installed ? {} : { isolate: true as const }) });
+        } else if (b.verdict === 'wait' && !saw(e)) out.pending++;
+        else if (entryError(e) && !e.request?.proxyDetails && !saw(e)) out.failed++;
+        else out.through++;
+      }
+    }
+    return out;
+  }
+
   /** Hard-capped LRU (pending entries are evicted too; an evicted pending exchange simply stays pending). */
   function remember(key: string, t: Tracked): void {
     tracked.delete(key);
@@ -700,6 +790,7 @@ export function createVmSessionCore(sessionId: string, deps: VmCoreDeps): VmSess
 
   return {
     stats,
+    httpRequests: (proxySaw) => httpRequests(proxySaw).catch(() => undefined),
     async start(t: VmTransport): Promise<void> {
       if (transport || stopped) return;
       transport = t;

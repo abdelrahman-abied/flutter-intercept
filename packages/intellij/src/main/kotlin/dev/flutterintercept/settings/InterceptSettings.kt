@@ -164,11 +164,12 @@ class InterceptSettings : PersistentStateComponent<InterceptSettingsState> {
 
     /**
      * Persists what the user changed in the sidecar's UI (types.ts `settingsChanged`: the on/off switch, a balloon's
-     * "Turn off" for notifications, or Toggle's `{enabled}` answer) without echoing it back to the sidecar.
+     * "Turn off" for notifications, "Turn On Flutter Web" of CONTRACTS §28.1, or Toggle's `{enabled}` answer) without echoing it back to the sidecar.
      */
-    fun recordFromSidecar(enabled: Boolean?, notifications: String?) {
+    fun recordFromSidecar(enabled: Boolean?, notifications: String?, webEnabled: Boolean? = null) {
         val next = state.copy()
         if (enabled != null) next.enabled = enabled
+        if (webEnabled != null) next.webEnabled = webEnabled
         if (notifications != null && notifications in InterceptSettingsState.NOTIFICATIONS) next.notifications = notifications
         if (next != state) state = next
     }

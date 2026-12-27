@@ -183,6 +183,14 @@ export function useExchangeActions(ex: Exchange): ExchangeActions {
   const copyItems: MenuItem[] = snippetFormatsFor(ex).map((f) => ({
     label: `Copy as ${SNIPPET_LABEL[f]}`, onSelect: () => copy(f), ...(off.copy ? { disabled: true, title: off.copy } : {}),
   }));
+  // CONTRACTS §28.3: shown first, copied from there.
+  copyItems.push({
+    label: 'Report…', separatorBefore: copyItems.length > 0, disabled: isTunnel(ex), title: isTunnel(ex) ? off.copy : 'A text for a colleague: the request, its answer and the app errors it caused. You read it first.',
+    onSelect: () => {
+      dispatch({ type: 'reportAsked', id: ex.id, label: shortRouteLabel(ex), at: Date.now() });
+      post({ type: 'makeReport', id: ex.id });
+    },
+  });
   const generateItems: MenuItem[] = [
     { label: 'Generate Dart model', onSelect: generateModel, disabled: !!modelOff, title: modelOff ?? 'Dart model classes from every recorded response of this route' },
     { label: 'Generate test fixture', onSelect: generateFixture, disabled: !!fixtureOff, title: fixtureOff ?? 'A JSON fixture and a test that mocks this request' },

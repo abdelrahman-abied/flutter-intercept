@@ -29,6 +29,7 @@ export function createSidecarVm(deps: Omit<VmWatcherDeps, 'webSocket'> & { webSo
       watcher.sessionEnded(id);
     },
     appErrorsChanged: () => watcher.appErrorsChanged(),
+    httpRequests: (id, proxySaw) => watcher.httpRequests(id, proxySaw),
     dispose() {
       uris.clear();
       watcher.dispose();

@@ -8,6 +8,7 @@ import type { Exchange, Rule, SendRequest, WsEdit } from '@flutter-intercept/pro
 import { learnedKeyOf } from '@flutter-intercept/proxy/learned-meta';
 import { ruleFromExchange, wsEditProblem } from '@flutter-intercept/proxy/rules';
 import { SNIPPET_FORMATS } from '../codegen/snippets';
+import { HOST_ACTIONS } from '../debug/noTraffic';
 import { scriptFileOf, scriptTemplate } from '../rules/scriptFile';
 import type { InterceptController, Sink } from './controller';
 import {
@@ -550,6 +551,31 @@ export function createViewHandlers(c: InterceptController): ViewHandlers {
       if (ex.kind !== 'websocket') throw new Error('Messages can only be sent on a WebSocket connection.');
       if (!c.deps.host.sendWsMessage) throw new Error('This proxy build cannot send WebSocket messages.');
       c.deps.host.sendWsMessage(id, message);
+    },
+    // CONTRACTS §28.8: filled in by the work packages of 0.20.0.
+    explainNoTraffic: async (msg, reply) => {
+      onlyKeys(msg as unknown as Record<string, unknown>, ['type'], 'explainNoTraffic');
+      c.send(reply, { type: 'noTraffic', answers: await c.whyNoTraffic('panel', reply) });
+    },
+    noTrafficAction: async (msg, reply) => {
+      onlyKeys(msg as unknown as Record<string, unknown>, ['type', 'action'], 'noTrafficAction');
+      const action = HOST_ACTIONS.find((a) => a === msg.action);
+      if (!action) fail('noTrafficAction', `action must be one of ${HOST_ACTIONS.join(', ')}`);
+      await c.noTrafficAction(action, 'panel', reply);
+    },
+    openSample: async (msg, reply) => {
+      onlyKeys(msg as unknown as Record<string, unknown>, ['type'], 'openSample');
+      await c.openSample(reply);
+    },
+    makeReport: (msg, reply) => {
+      onlyKeys(msg as unknown as Record<string, unknown>, ['type', 'id'], 'makeReport');
+      const id = checkId(msg.id, 'makeReport');
+      c.send(reply, { type: 'report', id, markdown: c.reportOf(id) });
+    },
+    saveReport: async (msg, reply) => {
+      onlyKeys(msg as unknown as Record<string, unknown>, ['type', 'id'], 'saveReport');
+      const name = await c.saveReport(checkId(msg.id, 'saveReport'));
+      c.send(reply, name ? { type: 'bodySaved', name } : { type: 'bodySaved' }); // the dialog waits for either
     },
     openTrafficFile: async (msg) => {
       onlyKeys(msg as unknown as Record<string, unknown>, ['type'], 'openTrafficFile');

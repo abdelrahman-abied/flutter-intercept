@@ -9,6 +9,8 @@
  * ids are negative, so they never collide. An unknown method answers error code `unknown_method`.
  */
 
+import type { LaunchCode } from '../../extension/src/doctor/facts';
+
 /** User-level settings the plugin stores (application scope) and passes on `init` / `settings`. */
 export interface SidecarSettings {
   enabled: boolean;
@@ -44,7 +46,12 @@ export type DeviceKind = 'android-emulator' | 'android-device' | 'ios-simulator'
 export interface PluginCapabilities {
   /** CONTRACTS §27.3: it answers `restartApp`. */
   restart?: boolean;
+  /** CONTRACTS §28.1: the buttons under "Why is there no traffic?" that it does (`noTrafficAction`; `turn-on-web`: it keeps `settingsChanged.webEnabled`). */
+  noTrafficActions?: PluginAction[];
+  /** CONTRACTS §28.1: it tells about every app and test it starts, also those that aren't intercepted (`launchSkipped`, `sessionStarted`). */
+  allSessions?: boolean;
 }
+export type PluginAction = 'turn-on-web' | 'start-app' | 'restart-app' | 'show-log' | 'guide';
 export interface InitParams {
   /** Plugin-owned directory for the CA, recordings index, approvals (like VS Code globalStorage / workspaceState). */
   dataDir: string;
@@ -77,7 +84,22 @@ export interface PrepareLaunchParams {
 }
 export type PrepareLaunchResult =
   | { kind: 'rewrite'; program: string; additionalArgs: string[]; note?: string }   // run this entry with these args
-  | { kind: 'skip'; reason: string };                                              // run unchanged
+  | { kind: 'skip'; reason: string; code: LaunchCode };                            // run unchanged; `code`: CONTRACTS §28.1
+/**
+ * CONTRACTS §28.1: this launch runs without us, as the plugin decided (or after `prepareLaunch` said so): sent with or without an app
+ * that comes of it, before its `sessionStarted`. The same `launchId` again replaces what was known. `started-before`: the app runs
+ * since before this sidecar was started.
+ */
+export interface LaunchSkippedParams {
+  launchId: string;
+  code?: LaunchCode | 'started-before';
+  /** For the log and the answer, which cuts paths. */
+  reason?: string;
+  program?: string;
+  deviceId?: string;
+  deviceKind?: DeviceKind;
+  deviceName?: string;
+}
 export interface SessionStartedParams {
   launchId: string;
   sessionId: string;
@@ -94,6 +116,7 @@ export type PluginRequest =
   | { method: 'settings'; params: { settings: SidecarSettings } }
   | { method: 'theme'; params: { theme: InitParams['theme'] } }
   | { method: 'prepareLaunch'; params: PrepareLaunchParams }   // → PrepareLaunchResult
+  | { method: 'launchSkipped'; params: LaunchSkippedParams }    // → null
   | { method: 'sessionStarted'; params: SessionStartedParams }  // → { intercepted: boolean }
   | { method: 'sessionEnded'; params: SessionEndedParams }
   | { method: 'connectAgent'; params: { client: 'claude' | 'cursor' | 'gemini' | 'windsurf' | 'other' } } // → { text: string } to copy; error code `unavailable` when agent access is off
@@ -126,6 +149,11 @@ export type SidecarRequest =
    * after ≤ 90 s with an error to show as it is: `not_found` (no such session), `state` (not possible now, or it failed), `timeout`.
    */
   | { method: 'restartApp'; params: { sessionId: string } }                                                                                 // → null
+  /**
+   * CONTRACTS §28.1, only the actions in `capabilities.noTrafficActions` (without `turn-on-web`). `sessionId`: with `restart-app`, the app to stop and
+   * start again; answered when it is being started. An error's message is shown as it is.
+   */
+  | { method: 'noTrafficAction'; params: { action: Exclude<PluginAction, 'turn-on-web'>; sessionId?: string } }                            // → null
   /** A client-certificate passphrase from the IDE's password store, without prompting; error / null = none (also read before the panel replaces it, REVIEW-14 #4). */
   | { method: 'secrets.clientCertPassphrase'; params: { host: string } }                                                                   // → string | null
   /** REVIEW-9: the MCP token in the IDE's password store (key `flutterIntercept.mcpToken`); error code `unavailable` = no store. */
@@ -158,4 +186,4 @@ export type SidecarEvent =
   | { event: 'status'; data: { proxyRunning: boolean; port?: number; enabled: boolean; sessions: number; paused: number; lan?: boolean } }
   | { event: 'log'; data: { line: string } }  // the same lines also go to stderr: the plugin logs one of the two
   /** The user changed a setting from the UI (toggle, a notification's "Turn off"): persist it in the plugin's settings. */
-  | { event: 'settingsChanged'; data: Partial<Pick<SidecarSettings, 'enabled' | 'notifications'>> };
+  | { event: 'settingsChanged'; data: Partial<Pick<SidecarSettings, 'enabled' | 'webEnabled' | 'notifications'>> };

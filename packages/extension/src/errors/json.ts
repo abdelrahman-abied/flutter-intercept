@@ -199,6 +199,8 @@ export interface KeyQuery {
   parent?: readonly string[];
   /** Look at the items of the list at the key, not at its value. */
   item?: boolean;
+  /** With `item`: read by its number, so a Map at the key gives null. */
+  indexed?: boolean;
   /** Other keys the app reads from the same object (≤ 30): what the object must look like. */
   siblings: readonly string[];
   wrong(type: JsonType, text: string, start: number, end: number): boolean;
@@ -209,6 +211,8 @@ export interface KeyQuery {
 export interface KeyHit {
   path: string;
   type: JsonType;
+  /** `indexed`, and a Map stands there. */
+  notList?: true;
 }
 
 export interface KeyResult {
@@ -280,8 +284,8 @@ export function scanKey(text: string, q: KeyQuery, budget: Budget): KeyResult {
           o.wrongItem = l.index;
         }
       }
-    } else if (l.isKey && !q.item) {
-      const wrong = q.wrong(type, text, start, end);
+    } else if (l.isKey && (!q.item || (q.indexed && type === 'Map' && q.wrong('Null', text, 0, 0)))) {
+      const wrong = q.item || q.wrong(type, text, start, end);
       l.state = wrong ? 2 : 1; // a key given twice: Dart keeps the last one
       l.wrongType = wrong ? type : undefined;
     }
@@ -314,7 +318,7 @@ export function scanKey(text: string, q: KeyQuery, budget: Budget): KeyResult {
             const shape = n * 2 >= all;
             if (l.state === 1) result.present ||= shape;
             else if (!result.wrong || (shape && !result.wrong.shape)) {
-              result.wrong = { path: path(`.${shownKey(l.name)}${l.wrongItem >= 0 ? `[${l.wrongItem}]` : ''}`), type: l.wrongType as JsonType, shape };
+              result.wrong = { path: path(`.${shownKey(l.name)}${l.wrongItem >= 0 ? `[${l.wrongItem}]` : ''}`), type: l.wrongType as JsonType, shape, ...(q.item && l.wrongItem < 0 ? { notList: true as const } : {}) };
             }
           } else if (!l.state && q.missing && underParent()) {
             const sure = most ? 3 : n > 0 && n === all ? 2 : all === 0 ? 1 : 0;

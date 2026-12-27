@@ -4,7 +4,8 @@
  * default); store_snapshot saves / loads / deletes a named snapshot file. Agents still can't approve or remove a
  * collection.
  */
-import { isSensitiveField, REDACTED, redactSecretValues } from '../redact';
+import { holdsRedacted, setOwn } from '../redact';
+import { redactJsonValue } from '../samples';
 import { restoreRedactedJson, type AgentApiDeps } from '../shared';
 import { shapeOf } from '../shape';
 import type { ToolInput } from '../schema';
@@ -64,19 +65,18 @@ function resourceOf(st: StoreStatus | undefined, id: string, resource: string): 
   );
 }
 
-/** A record as agents see it: secret-like field names and credential-looking values redacted (null-prototype safe). */
-export function redactRecord(v: unknown, depth = 0): unknown {
+/** A record as agents see it: as any other JSON (`redactJsonValue`), and not deeper than anyone reads. */
+export function redactRecord(v: unknown): unknown {
+  return redactJsonValue(cutDepth(v, 0));
+}
+
+function cutDepth(v: unknown, depth: number): unknown {
+  if (v === null || typeof v !== 'object') return v;
   if (depth > MAX_DEPTH) return '[…]';
-  if (Array.isArray(v)) return v.map((x) => redactRecord(x, depth + 1));
-  if (v && typeof v === 'object') {
-    const out: Record<string, unknown> = {};
-    for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
-      Object.defineProperty(out, k, { value: isSensitiveField(k) ? REDACTED : redactRecord(x, depth + 1), enumerable: true, writable: true, configurable: true });
-    }
-    return out;
-  }
-  if (typeof v === 'string') return redactSecretValues(v, true);
-  return v;
+  if (Array.isArray(v)) return v.map((x) => cutDepth(x, depth + 1));
+  const out: Record<string, unknown> = {};
+  for (const [k, x] of Object.entries(v as Record<string, unknown>)) setOwn(out, k, cutDepth(x, depth + 1));
+  return out;
 }
 
 /** Only `fields` (and the id field, first) of each record object. */
@@ -206,7 +206,7 @@ export function getStore(ag: AgentViews, i: ToolInput<'get_store'>): ToolResult 
 
 /** `[redacted]` values the agent sends back get the stored value of the record with the same id (never revealed). */
 function restoreRecords(ag: AgentViews, svc: StoreSvc, id: string, resource: string, idField: string, recs: Record<string, unknown>[]): Record<string, unknown>[] {
-  if (!ag.redact || !recs.some((r) => JSON.stringify(r).includes(REDACTED))) return recs;
+  if (!ag.redact || !recs.some((r) => holdsRedacted(JSON.stringify(r)))) return recs;
   const byId = new Map<string, unknown>();
   for (const r of scan(svc, id, resource, undefined).items) {
     if (r && typeof r === 'object' && Object.prototype.hasOwnProperty.call(r, idField)) byId.set(String((r as Record<string, unknown>)[idField]), r);

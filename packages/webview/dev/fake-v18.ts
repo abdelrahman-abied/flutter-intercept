@@ -73,7 +73,7 @@ const CANDIDATES: FaultCandidate[] = [
   { key: 'GET cdn.shop.example.com /config/feature-flags.json', method: 'GET', host: 'cdn.shop.example.com', route: '/config/feature-flags.json', count: 1 },
 ];
 
-export interface V18 { /** True when the message was one of §26.13 or about a held WebSocket message. */ handle(msg: ViewMsg): boolean; ready(): void; opened(id: string): Exchange | undefined; startRun(keys: string[], cases: FaultCase[], restart: boolean, over?: Pick<FaultRun, 'app' | 'by'>): void }
+export interface V18 { /** True when the message was one of §26.13 or about a held WebSocket message. */ handle(msg: ViewMsg): boolean; ready(): void; opened(id: string): Exchange | undefined; openFile(file: OpenedFile, exchanges: Exchange[]): void; startRun(keys: string[], cases: FaultCase[], restart: boolean, over?: Pick<FaultRun, 'app' | 'by'>): void }
 
 export function createV18(host: FakeHost): V18 {
   const { send, find, update } = host;
@@ -201,8 +201,8 @@ export function createV18(host: FakeHost): V18 {
   // ---------------------------------------------------------------- resilience check
 
   const OUTCOME: Partial<Record<string, Partial<Record<FaultCase, FaultState>>>> = {
-    '/v1/me': { unauthorized: 'error', 'null-fields': 'error' }, '/v1/products': { empty: 'ok', timeout: 'error' },
-    '/config/feature-flags.json': { empty: 'not-applicable' },
+    '/v1/me': { unauthorized: 'error', 'null-fields': 'error', 'wrong-types': 'error' }, '/v1/products': { empty: 'ok', timeout: 'error', 'broken-json': 'error' },
+    '/config/feature-flags.json': { empty: 'not-applicable', 'wrong-types': 'not-applicable' },
   };
   function startRun(keys: string[], cases: FaultCase[], restart: boolean, over: Pick<FaultRun, 'app' | 'by'> = {}) {
     run = {
@@ -240,6 +240,7 @@ export function createV18(host: FakeHost): V18 {
   const opened = (id: string) => [...open.values()].flat().find((e) => e.id === id);
   return {
     opened,
+    openFile,
     startRun,
     ready() {
       if (!errors.length && host.params.get('v18') !== '0') traffic();

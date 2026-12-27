@@ -420,24 +420,27 @@ export function bypassVerdict(e: ProfileEntry, opts: BypassOptions = {}): Bypass
 /** How far apart the device's and the proxy's clocks may be when matching a request (ms). */
 export const PROXY_MATCH_WINDOW_MS = 120_000;
 
-function sameUrl(a: string, b: string): boolean {
+/** For comparing. The app's list has the name and password of an address, the proxy's hasn't (they came as `Authorization`). */
+export function plainUrl(url: string): string {
   try {
-    return new URL(a).href === new URL(b).href;
+    const u = new URL(url);
+    u.username = u.password = u.hash = '';
+    return u.href;
   } catch {
-    return a === b;
+    return url;
   }
 }
 
 /**
  * Host helper for `proxySaw`: whether a proxy exchange is this request (same method and URL, recorded by the proxy
  * itself — not imported from the profile — within `PROXY_MATCH_WINDOW_MS`). Wire as
- * `proxySaw: (q) => proxyHost.getExchanges().some((x) => matchesProxyExchange(x, q))`.
+ * `proxySaw: (q) => proxyHost.getExchanges().some((x) => matchesProxyExchange(proxyHost.asAppSent(x), q))`.
  */
 export function matchesProxyExchange(x: Pick<Exchange, 'method' | 'url' | 'startedAt' | 'captured'>, q: BypassQuery): boolean {
   if (!x || x.captured === 'vm-profile') return false;
   if (String(x.method).toUpperCase() !== q.method.toUpperCase()) return false;
   if (Math.abs(x.startedAt - q.startedAt) > PROXY_MATCH_WINDOW_MS) return false;
-  return sameUrl(x.url, q.url);
+  return plainUrl(x.url) === plainUrl(q.url);
 }
 
 const BYPASS_CAUSES: Record<BypassCause, string> = {

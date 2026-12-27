@@ -9,6 +9,7 @@ import { currentDraft } from './drafts';
 import { filterExchanges, findExchange } from './filtering';
 import { applyBesideFile, exchangeById, isOpenedId, showFile, shownExchanges } from './insight';
 import { applyHostMsg } from './hostMsg';
+import { applyHelpAction, helpAfterMsg } from './help';
 import { hideComposer, notice, omit, tabFor, tabForSelect } from './internal';
 import { framesSeen, heldKey, tooLateText } from './wsDecision';
 
@@ -20,7 +21,7 @@ const closePanel = (insight: State['insight']): State['insight'] => (insight.pan
 export function reducer(state: State, action: Action): State {
   switch (action.type) {
     case 'host':
-      return action.msgs.reduce((s, m) => applyBesideFile(s, m, applyHostMsg), state);
+      return action.msgs.reduce((s, m) => helpAfterMsg(s, applyBesideFile(s, m, applyHostMsg), m), state);
 
     case 'restore': {
       const p = action.persisted;
@@ -74,6 +75,22 @@ export function reducer(state: State, action: Action): State {
     case 'clearFilters':
       // "Show browser traffic" is a view preference, not a filter: it survives clearing.
       return { ...state, filters: { ...EMPTY_FILTERS, showBrowser: state.filters.showBrowser } };
+
+    case 'showTunnels': {
+      const s = showFile(state, undefined);
+      if (!s.exchanges.some((e) => e.kind === 'tunnel')) return { ...s, notice: notice('These connections are no longer in the list.') };
+      return { ...s, view: 'traffic', filters: { ...EMPTY_FILTERS, showBrowser: s.filters.showBrowser, text: 'kind:tunnel' } };
+    }
+
+    case 'noTrafficAsked':
+    case 'noTrafficLate':
+    case 'noTrafficActed':
+    case 'noTrafficDone':
+    case 'reportAsked':
+    case 'reportLate':
+    case 'reportSaving':
+    case 'closeReport':
+      return applyHelpAction(state, action);
 
     case 'showPaused': {
       // Jump to the next paused exchange after the current selection (wrapping).

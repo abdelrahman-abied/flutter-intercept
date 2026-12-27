@@ -199,6 +199,66 @@ describe('what the error quotes', () => {
   });
 });
 
+// The two answers of the resilience check (CONTRACTS §28.4). Lines, columns and texts as Dart 3.14.4 and dio 5.11 give them.
+describe('wrong types and a text that ends too early', () => {
+  const WRONG = '{"id":"text","name":1,"at":1,"price":"text","active":"text","level":1,"items":{},"tags":{},"owner":[]}';
+  const GOOD = '{"id":7,"name":"Mona","at":"2026-01-01","price":2.5,"active":true,"level":"gold","items":[{"id":1}],"tags":["a"],"owner":{"id":1,"name":"x"}}';
+  const isNot = (a: string, b: string, more = '') => `type '${a}' is not a subtype of type '${b}'${more}`;
+  const noMember = (type: string, member: string) => `NoSuchMethodError: Class '${type}' has no instance ${member}.`;
+  const MAP = '_Map<String, dynamic>';
+  it.each<[string, string, string, string | undefined, string]>([
+    ["  return json['name'] ▲as String;", isNot('int', 'String', ' in type cast'), 'name', 'String', 'int'],
+    ["  final String ▲name = json['name'];", isNot('int', 'String'), 'name', 'String', 'int'],
+    ["  return json['name'].▲toUpperCase();", noMember('int', "method 'toUpperCase'"), 'name', undefined, 'int'],
+    ["  return DateTime.parse(json▲['at']);", isNot('int', 'String'), 'at', 'String', 'int'],
+    ["  return (json['price'] ▲as num).toDouble();", isNot('String', 'num', ' in type cast'), 'price', 'num', 'String'],
+    ["  return json['price'].▲toDouble();", noMember('String', "method 'toDouble'"), 'price', undefined, 'String'],
+    ["  return json['price'] ▲+ 1;", isNot('int', 'String', " of 'other'"), 'price', 'num', 'String'],
+    ["  if (json▲['active']) return 1;", isNot('String', 'bool'), 'active', 'bool', 'String'],
+    ["  return ▲!json['active'];", isNot('String', 'bool'), 'active', 'bool', 'String'],
+    ["  return (json['items'] ▲as List).map((e) => Item.fromJson(e)).toList();", isNot(MAP, 'List<dynamic>', ' in type cast'), 'items', 'List<dynamic>', 'Map'],
+    ["  return json['items'].▲map((e) => Item.fromJson(e)).toList();", isNot('(dynamic) => Item', '(String, dynamic) => MapEntry<dynamic, dynamic>', " of 'transform'"), 'items', 'List', 'Map'],
+    ["  return List<String>.from(json▲['tags']);", isNot(MAP, 'Iterable<dynamic>'), 'tags', 'Iterable<dynamic>', 'Map'],
+    ["  return json['tags'][0].▲length;", "NoSuchMethodError: The getter 'length' was called on null.\nReceiver: null", 'tags', 'List', 'Map'],
+    ["  return Item.fromJson(json▲['owner']);", isNot('List<dynamic>', 'Map<String, dynamic>'), 'owner', 'Map<String, dynamic>', 'List'],
+    ["  return json['owner']▲['name'];", isNot('String', 'int', " of 'index'"), 'owner', 'Map', 'List'],
+  ])('%s', (code, message, path, expected, actual) => {
+    const at = code.indexOf('▲');
+    const e: LinkInput = { at: T, message, frames: [{ fn: 'read', uri: 'package:app/read.dart', line: 1, column: at + 1 }], appFrame: 0 };
+    const deps = { sourceLine: () => code.replace('▲', ''), appPackages: () => ['app'] };
+    const all = (body: string) => [ex('good', '/good', -900, -800, GOOD), ex('bad', '/bad', -300, -200, body), ex('late', '/late', -9, -5, '{"ok":true}')];
+    expect(linkError(e, all(WRONG), deps)).toEqual([{ exchangeId: 'bad', confidence: 'likely', evidence: [{ kind: 'value', path, ...(expected ? { expected } : {}), actual }] }]);
+    expect(linkError(e, all(GOOD), deps)).toEqual([]);
+  });
+
+  it('an enum and a number that got another value: the error shows it', () => {
+    const deps = (line: string) => ({ sourceLine: () => line, appPackages: () => ['app'] });
+    const all = [ex('good', '/good', -900, -800, GOOD), ex('bad', '/bad', -300, -200, WRONG)];
+    const read = (message: string, code: string): ErrorLink[] =>
+      linkError({ at: T, message, frames: [{ fn: 'read', uri: 'package:app/read.dart', line: 1, column: code.indexOf('▲') + 1 }], appFrame: 0 }, all, deps(code.replace('▲', '')));
+    const quote = [{ exchangeId: 'bad', confidence: 'likely', evidence: [{ kind: 'quote' }] }];
+    expect(read('Invalid argument(s): `1` is not one of the supported values: gold, silver', "  level: ▲$enumDecode(_$LevelEnumMap, json['level']),")).toEqual(quote);
+    expect(read('FormatException: Invalid double\ntext', "  return double.▲parse(json['price'].toString());")).toEqual(quote);
+  });
+
+  it('a text that ends too early, shown or only counted', () => {
+    const text = '{"resilienceCheck": [1, 2,';
+    const all = [ex('bad', '/bad', -30, -20, text), ex('other', '/other', -9, -5, '{"resilienceCheck": [1, 2]'), ex('whole', '/whole', -9, -5, JSON.stringify({ a: 'x'.repeat(18) }))];
+    expect(all[2].responseBody!.text).toHaveLength(26);
+    const quote = [{ exchangeId: 'bad', confidence: 'likely', evidence: [{ kind: 'quote' }] }];
+    expect(link(err(`FormatException: Unexpected end of input (at character 27)\n${text}\n${' '.repeat(26)}^\n`), all)).toEqual(quote);
+    const counted = (n: number) => err(`DioException [unknown]: null\nError: FormatException: Unexpected end of input (at offset ${n})`);
+    // `other` ends after 26 bytes as well and is as broken: only the time can tell them apart, and it is too close
+    expect(brief(link(counted(26), all)).sort()).toEqual(['possible bad', 'possible other']);
+    expect(link(counted(26), [all[0], all[2]])).toEqual(quote);
+    expect(link(counted(25), all)).toEqual([]);
+    // bytes, not characters
+    expect(brief(link(counted(13), [ex('a', '/a', -9, -5, '{"n":"سارة'), ex('b', '/b', -9, -5, '{"n":"sarah",')]))).toEqual(['likely b']);
+    expect(brief(link(counted(14), [ex('a', '/a', -9, -5, '{"n":"سارة')]))).toEqual(['likely a']);
+    expect(brief(link(counted(0), [ex('a', '/a', -9, -5, '')]))).toEqual(['possible a']); // many answers have no body
+  });
+});
+
 describe('status, address and duration', () => {
   const DIO = (status: number) => `DioException [bad response]: This exception was thrown because the response has a status code of ${status} and RequestOptions.validateStatus was configured to throw for this status code.`;
 
@@ -403,6 +463,7 @@ describe('time', () => {
       ['short lines', quote(`line ${MB / 4}, character 1`, '#zz'), bodies(200, 'ab\n'.repeat(MB / 3))],
       ['one long line', quote('character 100', `...${'a'.repeat(71)}b...`), bodies(200, 'a'.repeat(MB))],
       ['a needle that almost fits', quote('character 5', `b${'a'.repeat(70)}`), bodies(200, 'a'.repeat(MB))],
+      ['bytes of a body cut off', err(`FormatException: Unexpected end of input (at offset ${MB + 8})`), Array.from({ length: 200 }, (_, i) => ex(`${i}`, `/q/${i}/x`, -1000 + i, -999 + i, `[${'1,'.repeat((MB + 6) / 2)}1`))],
       ['blanks', quote('character 1', ''), bodies(200, ' '.repeat(MB))],
       ['blanks, any error', err('Exception: something else went wrong'), bodies(200, ' '.repeat(MB))],
       ['blanks before a key', e, bodies(200, `${'\n'.repeat(MB)}"name":`)],

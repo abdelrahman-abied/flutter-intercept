@@ -174,6 +174,8 @@ export async function runDartSuite(): Promise<RunOutcome[]> {
     api.setRules([]);
   }
 
+  await checkNew();
+
   // Interception off: launches untouched, nothing recorded.
   await cfg.update('enabled', false, vscode.ConfigurationTarget.Global);
   {
@@ -190,6 +192,61 @@ export async function runDartSuite(): Promise<RunOutcome[]> {
 
   origin.server.close();
   return results;
+
+  // ---------- CONTRACTS §28 and files in the workspace, without an app ----------
+  async function checkNew() {
+    const detach = api.controller.attach(reply); // like a panel
+    const step = async (name: string, work: (fail: (m: string) => void) => Promise<void>) => {
+      const out: RunOutcome = { name, output: '', proxyHits: [], failures: [], ms: 0 };
+      const t0 = Date.now();
+      viewSink.length = 0;
+      try {
+        await work((m) => void out.failures.push(m));
+        for (const m of viewSink) if (m.type === 'error') out.failures.push(`error: ${m.message}`);
+      } catch (e) {
+        out.failures.push(`exception: ${(e as Error).message}`);
+      }
+      out.ms = Date.now() - t0;
+      record(out);
+    };
+    const said = <T extends HostMsg['type']>(type: T) => viewSink.filter((m): m is Extract<HostMsg, { type: T }> => m.type === type);
+    const openFiles = () => vscode.window.tabGroups.all.flatMap((g) => g.tabs).flatMap((t) => (t.input as { uri?: vscode.Uri } | undefined)?.uri?.fsPath ?? []);
+    const opened = (test: (p: string) => boolean) => waitFor(() => openFiles().find(test), 15_000).catch(() => undefined);
+
+    await step('FI v0.20 why is there no traffic', async (fail) => {
+      api.controller.clear();
+      await api.controller.handle({ type: 'explainNoTraffic' }, reply);
+      const answers = said('noTraffic')[0]?.answers ?? [];
+      if (!answers.some((a) => a.reason === 'no-app')) fail(`answers ${JSON.stringify(answers)}`);
+      if (JSON.stringify(answers).includes(path.basename(fixture))) fail('a path in the answers');
+    });
+    await step('FI v0.20 sample traffic, its report and a picture of it', async (fail) => {
+      await api.controller.handle({ type: 'openSample' }, reply);
+      const all = said('openedTraffic').flatMap((m) => m.exchanges);
+      if (all.length < 5) return fail(`sample requests: ${all.length}`);
+      if (api.getExchanges().length) fail('the sample is in the live traffic');
+      await api.controller.handle({ type: 'makeReport', id: all[0].id }, reply);
+      if (!/^# /.test(said('report')[0]?.markdown ?? '')) fail(`report ${JSON.stringify(said('report'))}`);
+      const picture = all.find((e) => /^image\//.test(String(e.responseHeaders?.['content-type'] ?? '')));
+      if (!picture) return fail('no picture in the sample');
+      await api.controller.handle({ type: 'openBody', id: picture.id, side: 'response' }, reply);
+      if (!(await opened((p) => p.endsWith('.png')))) fail(`the picture did not open: ${openFiles().join(', ')}`);
+    });
+    await step('FI a mock body file is created in the workspace and opened', async (fail) => {
+      await api.controller.handle({ type: 'openBodyFile', path: '.vscode/flutter-intercept/mocks/user.json', create: { content: '{"id":1}' } }, reply);
+      const file = path.join(fixture, '.vscode', 'flutter-intercept', 'mocks', 'user.json');
+      if (!(await opened((p) => p.toLowerCase() === file.toLowerCase()))) fail(`not open: ${openFiles().join(', ')}`);
+      const text = Buffer.from(await vscode.workspace.fs.readFile(vscode.Uri.file(file))).toString('utf8');
+      if (text !== '{"id":1}') fail(`content ${text}`);
+    });
+    await step('FI v0.20 the sample closes when an app starts', async (fail) => {
+      await api.controller.handle({ type: 'openSample' }, reply);
+      await run('FI v0.20 session after the sample', bin(`${base}/hello?run=after-sample`), { ...binExpect, url: `${base}/hello?run=after-sample` });
+      if (said('trafficFileClosed').length !== 1) fail(`closed ${said('trafficFileClosed').length} files`);
+    });
+    detach();
+    await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+  }
 
   // ---------- Part 3: webview ----------
   async function checkWebview() {

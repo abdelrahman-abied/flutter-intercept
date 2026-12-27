@@ -1,4 +1,4 @@
-// CONTRACTS §26.9, end to end: the runner, the real proxy, a small server and a client in the place of the app. Each test gives the
+// CONTRACTS §26.9 and §28.4, end to end: the runner, the real proxy, a small server and a client in the place of the app. Each test gives the
 // client what it promises once, and the server sees exactly the requests it should: nothing but the app's own, unchanged.
 import * as http from 'http';
 import * as https from 'https';
@@ -11,6 +11,7 @@ import { generateCACertificate } from 'mockttp';
 import { InterceptProxy, type Exchange, type Rule } from '@flutter-intercept/proxy';
 import type { AppError } from '../../src/errors/types';
 import { createFaultRunner, FAULT_CASES, isCheckRuleId, type FaultCase, type FaultRunner } from '../../src/faults';
+import { BROKEN_JSON } from '../../src/faults/plan';
 import { PROBLEMS, RESEND_MS } from '../../src/faults/runner';
 import { TIME_SCALE } from './timing';
 
@@ -22,7 +23,7 @@ interface Answer {
 
 /** The runner's own waits, shortened: 3 s → 150 ms. Not the 0.5 s for a resent request: a loaded machine needs them. */
 const SPEED = 20 / TIME_SCALE;
-// The runner's waits grow with FI_TIME_SCALE, so the limit does too (all six on two endpoints: 3 s, 6.5 s with 3). A step that
+// The runner's waits grow with FI_TIME_SCALE, so the limit does too (all eight on two endpoints: 4 s, 9 s with 3). A step that
 // hangs doesn't wait for it: `until` gives up first and says where the check is.
 vi.setConfig({ testTimeout: 5000 * TIME_SCALE });
 const USER = { id: 7, name: 'Mona', address: { city: 'Giza' } };
@@ -177,9 +178,15 @@ const expected: Record<FaultCase, (get: (o?: { giveUpAfter?: number }) => Promis
     expect(a.status).toBe(200);
     expect(JSON.parse(a.text)).toEqual({ id: null, name: null, address: null });
   },
+  'wrong-types': async (get) => expect(uncached(await get())).toMatchObject({ status: 200, headers: { 'content-type': 'application/json' }, text: '{"id":"text","name":1,"address":[]}' }),
+  'broken-json': async (get) => {
+    const a = uncached(await get());
+    expect(a).toMatchObject({ status: 200, headers: { 'content-type': 'application/json; charset=utf-8' }, text: '{"resilienceCheck": [1, 2,' });
+    expect(a.headers['content-length'] ?? '26').toBe('26'); // the text ends too early, not the connection
+  },
 };
-/** Only these two need the real answer. */
-const asksServer = (c: FaultCase) => c === 'empty' || c === 'null-fields';
+/** Only these need the real answer. */
+const asksServer = (c: FaultCase) => c === 'empty' || c === 'null-fields' || c === 'wrong-types';
 
 for (const scheme of ['http', 'https'] as const) {
   describe(scheme, () => {
@@ -211,14 +218,14 @@ for (const scheme of ['http', 'https'] as const) {
       const bad = proxy.getExchange(result(c).exchangeId!)!;
       expect(bad.url).toBe(`${base[scheme]}/users/8?full=1`);
       expect(isCheckRuleId(bad.matchedRuleId)).toBe(true);
-      expect(bad.status).toBe({ 'error-500': 500, unauthorized: 401, timeout: undefined, offline: undefined, empty: 200, 'null-fields': 200 }[c]);
+      expect(bad.status).toBe({ 'error-500': 500, unauthorized: 401, timeout: undefined, offline: undefined, empty: 200, 'null-fields': 200, 'wrong-types': 200, 'broken-json': 200 }[c]);
       expect(proxy.getExchanges().filter((e) => isCheckRuleId(e.matchedRuleId))).toHaveLength(1);
       expect(await call(url)).toMatchObject({ text: real(7), headers: { etag: '"v1"', 'cache-control': 'max-age=600' } });
     });
   });
 }
 
-it('all six in one run, two endpoints, each bad answer once; one leads to an error', async () => {
+it('all eight in one run, two endpoints, each bad answer once; one leads to an error', async () => {
   timeoutMs = 100;
   await call(`${base.http}/users/7`);
   await call(`${base.http}/items`);
@@ -246,27 +253,52 @@ it('all six in one run, two endpoints, each bad answer once; one leads to an err
     '/users/7 closed',
     '/users/7 200 {}',
     '/users/7 200 {"id":null,"name":null,"address":null}',
+    '/users/7 200 {"id":"text","name":1,"address":[]}',
+    '/users/7 200 {"resilienceCheck": [1, 2,',
     '/items 500',
     '/items 504',
     '/items closed',
     '/items 200 {"items":[],"total":2}',
     '/items 200 {"items":null,"total":null}',
+    '/items 200 {"items":{},"total":"text"}',
+    '/items 200 {"resilienceCheck": [1, 2,',
     '/users/7 401',
     '/items 401',
   ]);
-  expect(hits).toEqual(['GET /users/7 [yes]', 'GET /users/7 [yes]', 'GET /items [yes]', 'GET /items [yes]']); // empty and null-fields
-  expect(Object.values(runner.run()!.endpoints[0].cases).map((r) => r.state)).toEqual(Array(6).fill('ok'));
+  expect(hits).toEqual([...Array(3).fill('GET /users/7 [yes]'), ...Array(3).fill('GET /items [yes]')]); // empty, null-fields and wrong-types
+  expect(Object.values(runner.run()!.endpoints[0].cases).map((r) => r.state)).toEqual(Array(8).fill('ok'));
   expect(Object.entries(runner.run()!.endpoints[1].cases).filter(([, r]) => r.state === 'error').map(([c, r]) => [c, r.errorId])).toEqual([['null-fields', 'err-1']]);
+});
+
+it('wrong types: numbers the check leaves alone stay as the server wrote them, and so do null and nested fields', async () => {
+  const bodies = ['{"id":1.0,"code":"A","note":"x","at":null,"o":{"n":1.50}}', '{"id":2.0,"code":12345678901234567890,"note":"y","at":null,"o":{"n":1.50}}'];
+  const server = http.createServer((_, res) => res.writeHead(200, { 'content-type': 'application/json' }).end(bodies.length > 1 ? bodies.shift() : bodies[0]));
+  await once(server.listen(0, '127.0.0.1'), 'listening');
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/stock`;
+  try {
+    for (let i = 0; i < 2; i++) await call(url);
+    await until(() => proxy.getExchanges().filter((e) => e.state === 'completed').length === 2);
+    runner.start({ endpoints: [await keyOf('/stock')], cases: ['wrong-types'], restart: false });
+    // `code` was a text and then a number: left alone
+    expect((await call(url)).text).toBe('{"id":"text","code":12345678901234567890,"note":1,"at":null,"o":[]}');
+    await over();
+    expect(result('wrong-types').state).toBe('ok');
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
 });
 
 it('comes before the rules of the user, and only once', async () => {
   proxy.setRules([{ id: 'mine', enabled: true, match: { method: 'GET', url: `${base.http}/users/*` }, action: { kind: 'mock', status: 200, headers: { 'content-type': 'application/json' }, body: '{"id":1.0,"name":"mocked"}' } }]);
   await call(`${base.http}/users/7`);
-  runner.start({ endpoints: [await keyOf('/users/{id}')], cases: ['null-fields'], restart: false });
-  expect((await call(`${base.http}/users/7`)).text).toBe('{"id":null,"name":null}'); // a mocked answer is changed without asking a server
-  expect((await call(`${base.http}/users/7`)).text).toBe('{"id":1.0,"name":"mocked"}');
-  await over();
-  expect(result('null-fields').state).toBe('ok');
+  for (const [c, text] of [['null-fields', '{"id":null,"name":null}'], ['wrong-types', '{"id":"text","name":1}'], ['broken-json', BROKEN_JSON]] as const) {
+    runner.start({ endpoints: [await keyOf('/users/{id}')], cases: [c], restart: false });
+    expect((await call(`${base.http}/users/7`)).text).toBe(text); // a mocked answer is changed without asking a server
+    expect((await call(`${base.http}/users/7`)).text).toBe('{"id":1.0,"name":"mocked"}');
+    await over();
+    expect(result(c).state).toBe('ok');
+  }
   expect(hits).toEqual([]);
 });
 
@@ -274,12 +306,13 @@ it('an endpoint the user maps to another server: the original one is never asked
   const original = 'http://production.invalid/users/7'; // asking it gives a 502
   proxy.setRules([{ id: 'staging', enabled: true, match: { url: 'http://production.invalid/*' }, action: { kind: 'mapRemote', to: base.http } }]);
   expect((await call(original)).text).toBe(real(7));
-  for (const c of ['empty', 'null-fields'] as const) {
+  for (const c of ['empty', 'null-fields', 'wrong-types'] as const) {
     hits.length = 0;
     runner.start({ endpoints: [await keyOf('/users/{id}')], cases: [c], restart: false });
     const a = await call(original);
     expect(a.status).toBe(200);
-    expect(Object.values(JSON.parse(a.text)).filter((v) => v !== null)).toEqual([]);
+    if (c === 'wrong-types') expect(a.text).toBe('{"id":"text","name":1,"address":[]}');
+    else expect(Object.values(JSON.parse(a.text)).filter((v) => v !== null)).toEqual([]);
     expect(hits).toEqual([]);
     await over();
     expect(result(c).state).toBe('ok');
@@ -300,7 +333,7 @@ it.each<[string, () => Rule['action']]>([
     const endpoints = [await keyOf('/users/{id}')];
     await until(() => proxy.getExchanges().every((e) => e.state !== 'pending'));
     if (!during) add();
-    runner.start({ endpoints, cases: ['empty', 'null-fields'], restart: false });
+    runner.start({ endpoints, cases: ['empty', 'null-fields', 'wrong-types'], restart: false });
     if (during) add();
     hits.length = 0;
     await call(url); // the user's rule answers
@@ -308,8 +341,10 @@ it.each<[string, () => Rule['action']]>([
     expect((await call(url)).text).toBe('{}');
     await until(() => result('null-fields').state === 'testing');
     expect(Object.values(JSON.parse((await call(url)).text)).every((v) => v === null)).toBe(true);
+    await until(() => result('wrong-types').state === 'testing');
+    expect(JSON.parse((await call(url)).text)).toMatchObject({ id: 'text' });
     await over();
-    expect([result('empty').state, result('null-fields').state]).toEqual(['ok', 'ok']);
+    expect([result('empty').state, result('null-fields').state, result('wrong-types').state]).toEqual(['ok', 'ok', 'ok']);
     expect(hits.filter((h) => h.startsWith('GET /users/7 '))).toEqual([]);
   }
 });

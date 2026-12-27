@@ -6,7 +6,8 @@ the agent tools run in a small Node process the plugin starts for you.
 
 ## Requirements
 
-- Android Studio 2026.2 or newer, or IntelliJ IDEA 2026.2+ with the **Flutter** and **Dart** plugins.
+- Android Studio 2025.3 or newer, or IntelliJ IDEA 2025.3+ with the **Flutter** and **Dart** plugins
+  ([what was tried where](../../docs/spikes/older-ides.md)).
 - **Node.js 18 or newer.** Found on your PATH (including Homebrew, Volta, nvm, fnm, asdf, mise), or set
   **Settings → Tools → Flutter Intercept → Node.js path**.
 
@@ -23,7 +24,7 @@ the agent tools run in a small Node process the plugin starts for you.
      opens in your web browser on a private local address. Each click makes a new single-use link; reopening an old
      link from the browser history shows "open it again from the IDE".
 3. Mock, block, pause, throttle, record, replay and export exactly as described in the
-   [tutorials](../extension/README.md#tutorials).
+   [tutorials](../../docs/guide/README.md#tutorials).
 
 The status bar shows `Intercept: on · N paused`; click it to turn interception off for the next runs. The actions
 (Tools → Flutter Intercept) include Connect AI Agent, Export OpenAPI / Postman, Save CA Certificate and Set Client
@@ -43,7 +44,7 @@ code, or from `.proto` files in the project when the generated code isn't there.
   a run is on a booted iOS simulator, that simulator trusts the CA, so TLS gRPC with default credentials is decrypted
   with no change to the app. Only that certificate is added, and only it is removed when the run ends, when you turn
   the setting off, or after a crash at the next start. Physical devices, Android and macOS are never changed. Details:
-  [See TLS gRPC on the iOS simulator](../extension/README.md#see-tls-grpc-on-the-ios-simulator).
+  [See TLS gRPC on the iOS simulator](../../docs/guide/grpc.md#see-tls-grpc-on-the-ios-simulator).
 
 To use it:
 
@@ -62,14 +63,14 @@ To use it:
 6. For gRPC over TLS, make debug builds trust the CA (**Tools → Flutter Intercept → Save CA Certificate**, or an
    `onBadCertificate` callback behind `kDebugMode`) and add the host above. On an iOS simulator, tick the simulator
    setting above instead.
-7. **Copy request as → Copy as grpcurl** gives a `grpcurl` command for the call (TLS verified, `-proto` when the
+7. **Copy as… → Copy as grpcurl** gives a `grpcurl` command for the call (TLS verified, `-proto` when the
    method comes from a `.proto` file in the project).
 8. Flutter Web's gRPC-Web calls show as gRPC calls with their messages; gRPC mock and block rules answer them.
-   Message-level breakpoints, Mutate JSON, gRPC script hooks and resend don't apply to them yet.
+   Breakpoints on single messages, Mutate JSON, scripts and **Resend** work on them too.
 
 The VS Code tutorials cover it step by step, starting at
-[See gRPC calls and their messages](../extension/README.md#see-grpc-calls-and-their-messages); the
-[limitations](../extension/README.md#limitations) apply here too.
+[See gRPC calls and their messages](../../docs/guide/grpc.md#see-grpc-calls-and-their-messages); the
+[limitations](../../docs/guide/limitations.md) apply here too.
 
 ## Apps with their own certificate (mTLS)
 
@@ -84,7 +85,7 @@ anywhere. The passphrase goes to the IDE's password safe. The server never sees 
 but it may log the first refused attempt, and after you add the certificate the connection comes from the plugin
 instead of the app: use a certificate you're allowed to use for testing. **Pass servers … through automatically** in
 Settings → Tools → Flutter Intercept turns the automatic part off. Step by step:
-[Apps with their own certificate](../extension/README.md#apps-with-their-own-certificate-mtls).
+[Apps with their own certificate](../../docs/guide/certificates.md#apps-with-their-own-certificate-mtls).
 
 ## Mock from a collection
 
@@ -110,23 +111,23 @@ OpenAPI / Swagger). Same panel and behaviour as the VS Code extension:
 - **Team-safe defaults.** Pick which example answers (for you only until **Save for the team**), see what the
   collection lacks, and approve once before answers that redirect, set cookies or serve HTML are sent in full.
 
-Step-by-step walkthroughs: [No test server](../extension/README.md#mock-your-app-from-a-postman-collection-or-openapi-file).
+Step-by-step walkthroughs: [No test server](../../docs/guide/collections.md#mock-your-app-from-a-postman-collection-or-openapi-file).
 
 ## App errors, bad answers and WebSocket messages
 
 - **App errors** in the filter row lists the errors your app didn't catch, each with the request that caused it and the
   reason. A click on the line of code opens it in the editor. It can be turned off in **Settings → Tools → Flutter Intercept**.
-  [Step by step](../extension/README.md#find-the-response-that-broke-the-app).
+  [Step by step](../../docs/guide/errors.md#find-the-response-that-broke-the-app).
 - **Resilience check** gives the app bad answers on purpose, one at a time, and shows which ones end in an app error. Use the
   app meanwhile: a test runs the next time the app asks for that endpoint. With **Debug** the IDE may stop the app at an error:
   the check waits until you press **Resume Program**.
-  [Step by step](../extension/README.md#check-how-the-app-takes-bad-answers).
+  [Step by step](../../docs/guide/errors.md#check-how-the-app-takes-bad-answers).
 - **WebSocket messages**: send one to the app or the server, or hold, change and drop them.
-  [Step by step](../extension/README.md#send-pause-and-edit-websocket-messages).
+  [Step by step](../../docs/guide/web-and-sockets.md#send-pause-and-edit-websocket-messages).
 - **WebSocket mock**: answer a socket without its server, by hand or made from a recorded connection.
-  [Step by step](../extension/README.md#answer-a-websocket-without-its-server).
+  [Step by step](../../docs/guide/web-and-sockets.md#answer-a-websocket-without-its-server).
 - **Several apps at once**: a button for each shows only its requests.
-  [Step by step](../extension/README.md#tell-several-running-apps-apart).
+  [Step by step](../../docs/guide/traffic.md#tell-several-running-apps-apart).
 
 ## Differences from VS Code
 
@@ -144,14 +145,14 @@ Step-by-step walkthroughs: [No test server](../extension/README.md#mock-your-app
 ```bash
 npm ci && npm run build                     # repository root (builds the sidecar and the webview)
 cd packages/intellij
-export JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home"   # Java 25 (target 262)
+export JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home"   # Java 25; the plugin itself needs 21
 ./gradlew buildPlugin                       # build/distributions/flutter-intercept-intellij-<version>.zip
 ./gradlew runIde                            # a sandboxed Android Studio with the plugin
-./gradlew test verifyPlugin
+./gradlew test verifyPlugin                 # other IDEs too: -PolderIdePaths=<path>,<path>
 ```
 
 Install the zip with **Settings → Plugins → ⚙ → Install Plugin from Disk…**. The build uses your local Android
-Studio and its Flutter / Dart plugins; set `platformLocalPath` / `flutterPluginPath` / `dartPluginPath` in
+Studio 2026.2 and its Flutter / Dart plugins; set `platformLocalPath` / `flutterPluginPath` / `dartPluginPath` in
 `gradle.properties` if they live elsewhere. Design and protocol: [docs/CONTRACTS.md §15](../../docs/CONTRACTS.md).
 
 ## Note: the Flutter plugin's embedded browser

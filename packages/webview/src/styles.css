@@ -2022,12 +2022,12 @@ body.vscode-high-contrast .issues-panel { outline: 1px solid var(--fi-hc-border)
 .file-notes ul { margin: 2px 0; padding-left: 16px; }
 .open-file .count { margin-left: 2px; }
 
-/* ------------------------------------------------------------------ resilience check (CONTRACTS §26.9) */
+/* ------------------------------------------------------------------ resilience check (CONTRACTS §26.9, §28.4) */
 
 .fault-bar { border-bottom-color: var(--vscode-editorWarning-foreground, var(--fi-warn)); background: color-mix(in srgb, var(--vscode-editorWarning-foreground, var(--fi-warn)) 10%, var(--fi-bg)); }
 .fault-bar > .icon { color: var(--vscode-editorWarning-foreground, var(--fi-warn)); }
 .fault-progress { font-variant-numeric: tabular-nums; }
-.check-panel { width: min(860px, calc(100% - 16px)); }
+.check-panel { width: min(960px, calc(100% - 16px)); container: check / inline-size; }
 .check-setup fieldset { min-width: 0; margin: 6px 0; padding: 4px 8px 6px; border: 1px solid var(--fi-line); border-radius: var(--fi-radius); }
 .check-setup legend { padding: 0 4px; font-size: 12px; font-weight: 600; }
 .check-list { list-style: none; margin: 0; padding: 0; max-height: 190px; overflow: auto; }
@@ -2037,15 +2037,20 @@ body.vscode-high-contrast .issues-panel { outline: 1px solid var(--fi-hc-border)
 .check-route .method, .check-table .method { font-weight: 600; font-size: 12px; }
 .check-count { flex: none; padding-left: 8px; font-size: 12px; font-variant-numeric: tabular-nums; }
 .check-cases { display: flex; flex-wrap: wrap; gap: 2px 14px; }
+.check-actions { flex-wrap: wrap; align-items: center; }
+.check-total { order: 1; padding-left: 4px; font-variant-numeric: tabular-nums; }
 .check-sum { margin: 4px 0; font-variant-numeric: tabular-nums; }
 .check-errors { color: color-mix(in srgb, var(--vscode-errorForeground) 65%, var(--vscode-foreground)); }
 .check-scroll { overflow-x: auto; border: 1px solid var(--fi-line); border-radius: var(--fi-radius); }
 .check-table { width: 100%; border-collapse: collapse; font-size: 12px; }
-.check-table th, .check-table td { padding: 3px 8px; text-align: left; white-space: nowrap; border-top: 1px solid var(--fi-line); }
-.check-table thead th { border-top: none; font-size: 11px; font-weight: 600; color: var(--fi-muted); }
-.check-table tbody th { position: sticky; left: 0; max-width: clamp(130px, 40vw, 260px); overflow: hidden; text-overflow: ellipsis; font-weight: normal; background: var(--fi-bg); }
-.check-host { display: block; font-size: 11px; overflow: hidden; text-overflow: ellipsis; }
-.check-cell { position: relative; display: inline-flex; align-items: center; gap: 4px; padding: 0; border: none; background: none; color: var(--fi-muted); font-size: 12px; }
+/* Eight bad answers: names and words may take two lines, as the endpoint does. All fit from about 680 px on; below, the endpoint stays while the rest scrolls. */
+.check-table th, .check-table td { padding: 3px 6px; text-align: left; border-top: 1px solid var(--fi-line); }
+.check-table thead th { border-top: none; font-size: 11px; font-weight: 600; line-height: 1.25; vertical-align: bottom; color: var(--fi-muted); }
+.check-table th:first-child { position: sticky; left: 0; z-index: 1; min-width: 130px; max-width: 260px; padding-left: 8px; background: var(--fi-bg); }
+.check-table tbody th { overflow: hidden; font-weight: normal; word-break: break-all; }
+.check-name { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.check-host { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; font-size: 11px; overflow: hidden; }
+.check-cell { position: relative; display: inline-flex; align-items: center; gap: 4px; padding: 0; border: none; background: none; color: var(--fi-muted); font-size: 12px; line-height: 1.25; text-align: left; }
 .check-cell .icon { width: 13px; height: 13px; flex: none; }
 button.check-cell { cursor: pointer; text-decoration: underline; text-decoration-color: transparent; }
 button.check-cell:hover { text-decoration-color: currentColor; }
@@ -2055,6 +2060,7 @@ button.check-cell:hover { text-decoration-color: currentColor; }
 .cc-error .icon { color: var(--fi-err); }
 .cc-testing { color: var(--vscode-foreground); }
 .cc-testing .icon { color: var(--fi-info); }
+@container check (min-width: 830px) { .cc-error, .cc-testing { white-space: nowrap; } } /* room enough for all columns this way */
 
 /* ------------------------------------------------------------------ WebSocket messages (CONTRACTS §26.6) */
 
@@ -2105,3 +2111,47 @@ button.check-cell:hover { text-decoration-color: currentColor; }
 
 body.vscode-high-contrast .err-count, body.vscode-high-contrast .file-bar, body.vscode-high-contrast .check-scroll,
 body.vscode-high-contrast .ws-send { border: 1px solid var(--fi-hc-border); }
+
+/* ------------------------------------------------------------------ the empty panel (CONTRACTS §28.1, §28.2) */
+
+.empty-pane { flex: 1; min-height: 0; display: flex; overflow: auto; }
+.empty-pane > .empty { width: 100%; max-width: 600px; }
+.empty-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
+.empty .btn { height: 26px; }
+.btn[aria-disabled='true'] { opacity: 0.6; cursor: default; }
+.no-traffic { margin: 14px 0; container: nt / inline-size; }
+.empty.small .no-traffic { margin: 8px 0 0; }
+.sample-problem:not(:empty) { flex-basis: 100%; }
+.nt-result { text-align: left; }
+.nt-result.open { margin-top: 12px; padding: 8px 12px; border: 1px solid var(--fi-line); border-radius: var(--fi-radius); outline: 1px solid var(--fi-hc-border); }
+.nt-result p { margin: 0; }
+.nt-title { font-weight: 600; }
+.nt-title .connection-spinner { display: inline-block; margin-right: 6px; vertical-align: -1px; }
+.nt-list { list-style: none; margin: 4px 0 0; padding: 0; }
+.nt-answer { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 8px 0; border-top: 1px solid var(--fi-line); }
+.nt-list > :first-child { border-top: none; }
+.nt-list > :last-child { padding-bottom: 2px; }
+.nt-mark { flex: none; align-self: flex-start; width: 48px; font-size: 12px; font-weight: 600; line-height: 20px; }
+.nt-certain .nt-mark { color: var(--fi-warn-text); }
+.nt-maybe .nt-mark { color: var(--fi-muted); }
+.nt-words { flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; }
+.nt-fix { color: var(--fi-muted); }
+.nt-answer .btn { flex: none; }
+@container nt (max-width: 400px) { .nt-mark, .nt-words { width: 100%; flex: 1 0 100%; } }
+.nt-changed:not(:empty) { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--fi-line); }
+
+.file-bar.sample { background: color-mix(in srgb, var(--fi-orange) 12%, transparent); box-shadow: inset 2px 0 0 var(--fi-orange); }
+.file-bar.sample .file-bar-line > .icon { color: var(--fi-orange); }
+
+/* ------------------------------------------------------------------ report of a request (CONTRACTS §28.3) */
+
+.report-dialog { max-width: 760px; }
+.report-dialog .modal-head h2 { min-width: 0; overflow-wrap: anywhere; }
+.report-dialog .modal-head h2:focus { outline: none; }
+.report-dialog .modal-body { display: flex; flex-direction: column; gap: 6px; padding-top: 8px; padding-bottom: 8px; }
+.report-note { flex: none; display: flex; gap: 6px; margin: 0; line-height: 18px; }
+.report-note .icon { margin-top: 1px; color: var(--vscode-editorWarning-foreground, var(--fi-warn)); }
+.report-text { flex: 0 1 420px; height: 420px; min-height: 90px; width: 100%; margin: 0; resize: none; line-height: 1.45; }
+.report-idle { margin: 0; }
+.report-wait { min-height: 90px; margin: 0; display: flex; align-items: center; justify-content: center; gap: 8px; }
+.report-done { min-width: 0; overflow-wrap: anywhere; }

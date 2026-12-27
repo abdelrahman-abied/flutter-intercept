@@ -24,6 +24,7 @@ import { GRPC_CALL_RESERVED, GRPC_REWRITE_RESERVED, HOP_BY_HOP_HEADERS } from '@
 import { redactGrpcMetadata } from '../agent/redact';
 import { redactJsonValue } from '../agent/samples';
 import { decodeGrpcMessages, grpcMethodOf, type GrpcDeps } from '../grpc/service';
+import { insidePath } from '../source/paths';
 import { shellQuote, snippetHeaders } from './snippets';
 
 /**
@@ -61,8 +62,7 @@ export interface GrpcurlOptions {
 
 function insideRel(file: string, root: string | undefined): string | undefined {
   if (!root || !path.isAbsolute(file)) return undefined;
-  const rel = path.relative(root, file);
-  return rel && !rel.startsWith('..') && !path.isAbsolute(rel) ? rel.split(path.sep).join('/') : undefined;
+  return insidePath(file, root) || undefined;
 }
 
 /** Client-streaming calls: at most this many request messages in `-d`. */

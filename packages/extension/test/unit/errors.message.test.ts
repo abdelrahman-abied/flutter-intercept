@@ -27,6 +27,16 @@ describe('what an error text says', () => {
     for (const m of ["LateInitializationError: Field 'token' has not been initialized.", 'Bad state: No selected tab', 'RangeError (length): Invalid value: Not in inclusive range 0..2: 3', 'A RenderFlex overflowed by 404 pixels on the right.', 'setState() called after dispose(): _FooState#1a2b3(lifecycle state: defunct, not mounted)']) expect([m, readMessage(m)]).toEqual([m, {}]);
   });
 
+  it('reads which value was meant when Dart names an argument (CONTRACTS §28.4)', () => {
+    // json['items'].map((e) => …) and .forEach with a Map there
+    expect(readMessage("type '(dynamic) => Item' is not a subtype of type '(String, dynamic) => MapEntry<dynamic, dynamic>' of 'transform'")).toEqual({ type: { actual: 'Map', expected: 'List' } });
+    expect(readMessage("type '(dynamic) => void' is not a subtype of type '(String, dynamic) => void' of 'action'")).toEqual({ type: { actual: 'Map', expected: 'List' } });
+    expect(readMessage("type '(dynamic) => Item' is not a subtype of type '(String, dynamic) => void' of 'onItem'")).toEqual({});
+    // json['price'] + 1 with a String there
+    expect(readMessage("type 'int' is not a subtype of type 'String' of 'other'")).toEqual({ type: { actual: 'String', expected: 'num' } });
+    expect(readMessage("type 'Null' is not a subtype of type 'String' of 'other'")).toEqual({ type: { actual: 'Null', expected: 'String' } });
+  });
+
   it('reads the key json_serializable names', () => {
     const checked = (inner: string) => `CheckedFromJsonException\nCould not create \`User\`.\nThere is a problem with "first_name".\n${inner}`;
     expect(readMessage(checked("type 'Null' is not a subtype of type 'String' in type cast"))).toEqual({ key: 'first_name', type: { actual: 'Null', expected: 'String' } });
@@ -45,6 +55,9 @@ describe('what an error text says', () => {
     expect(readMessage('FormatException: Unexpected end of input (at character 1)\n\n^').quote).toEqual({ text: '', cutBefore: false, cutAfter: false, line: 1, character: 1 });
     expect(readMessage('DioException [unknown]: null\nError: FormatException: Unexpected character (at character 1)\nnope\n^').quote?.text).toBe('nope');
     expect(readMessage('FormatException: Invalid UTF-8 byte (at offset 0)')).toEqual({});
+    // Dio decodes the bytes: no text, only where it ended
+    expect(readMessage('DioException [unknown]: null\nError: FormatException: Unexpected end of input (at offset 26)')).toEqual({ endsAt: 26 });
+    expect(readMessage('FormatException: Unexpected character (at offset 26)')).toEqual({});
     // one value, not a place in a text
     expect(readMessage('FormatException: Invalid date format\n31/12/2026')).toEqual({ badDate: true, value: '31/12/2026' });
     expect(readMessage('FormatException: Invalid double\nabc')).toEqual({ value: 'abc' });

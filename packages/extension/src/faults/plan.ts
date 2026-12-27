@@ -1,21 +1,25 @@
 /**
- * What the resilience check can test and how (CONTRACTS §26.9). Pure: exchanges in, endpoints and rules out, no vscode.
+ * What the resilience check can test and how (CONTRACTS §26.9, §28.4). Pure: exchanges in, endpoints and rules out, no vscode.
  *
  * - **Endpoint**: the app's own GET requests with one origin and one `routeTemplate`, any query; over GraphQL also one
  *   operation. Offered when one of them had a 2xx JSON answer.
  * - **Rule**: for exactly these requests. The matcher is a regex built from the calls that were seen: fixed segments as they
  *   are, and in the place of an id the kinds of id seen there (number, token, short hash). It never matches a URL of another
  *   route: `/users/me` is not `/users/{id}`. A kind of id nobody has seen yet isn't matched either.
- * - **Answers**: 500, 401, `timeout` and `offline` are made up here and never reach a server. `empty` and `null-fields` change the
- *   real answer; where a mock, a replay or any rule of the user made the app's answer, that one is changed and nothing reaches a
- *   server: only one rule applies to a request, so behind the check's the user's `mapRemote` wouldn't send it to its own server.
+ * - **Answers**: 500, 401, `timeout`, `offline` and `broken-json` are made up here and never reach a server. `empty`, `null-fields` and
+ *   `wrong-types` change the real answer; where a mock, a replay or any rule of the user made the app's answer, that one is changed and
+ *   nothing reaches a server: only one rule applies to a request, so behind the check's the user's `mapRemote` wouldn't send it to its
+ *   own server.
  */
 import { createHash } from 'crypto';
 import type { Exchange, Matcher, MutateOp, Rule, RuleAction } from '@flutter-intercept/proxy';
+import { MAX_MUTATE_OPS } from '@flutter-intercept/proxy/grpc-meta';
 import { formatPath } from '@flutter-intercept/proxy/jsonpath';
 import { isInvalidMatcher, matches } from '@flutter-intercept/proxy/rules';
 import { redactUrl } from '../agent/redact';
 import { isIdSegment, routeTemplate } from '../codegen/route';
+import { MAX_VALUES, rootType, stringValue, walkJson } from '../errors/json';
+import type { JsonType } from '../errors/message';
 import { parseJsonTree, type JsonNode } from '../mocks/splice';
 import type { FaultCandidate, FaultCase } from './types';
 
@@ -26,6 +30,8 @@ export const MAX_FAULT_ENDPOINTS = 30;
  * with it the check, since a screen that is still loading doesn't ask again.
  */
 export const TIMEOUT_ANSWER_MS = 35_000;
+/** §28.4: a text that ends too early, as when a server or a gateway broke off. `jsonDecode` names the place and shows the text. */
+export const BROKEN_JSON = '{"resilienceCheck": [1, 2,';
 
 /** Ids of the check's rules: `Exchange.matchedRuleId` of a bad answer. The user's own rules never have it. */
 export const CHECK_RULE_PREFIX = 'fault-check-';
@@ -38,7 +44,9 @@ const MAX_CALLS = 50;
 const MAX_SAMPLES = 5;
 /** Longer answers are judged by their first character. */
 const MAX_PARSED_CHARS = 1024 * 1024;
-const MAX_LISTS = 20;
+const MAX_LISTS = MAX_MUTATE_OPS;
+const MAX_WRONG_FIELDS = MAX_MUTATE_OPS;
+const MAX_FIELD_NAME = 200;
 
 interface Target {
   /** Scheme and authority as sent. */
@@ -88,10 +96,13 @@ export function endpointKeyOf(e: Exchange): string | undefined {
 
 // ------------------------------------------------------------------ endpoints
 
+/** The cases that change what the endpoint answers. */
+type ChangedCase = 'empty' | 'null-fields' | 'wrong-types';
+
 export interface PlannedEndpoint extends FaultCandidate {
   match: Matcher;
-  /** The action of the two cases that depend on the answer; absent = doesn't apply. */
-  changed: Partial<Record<'empty' | 'null-fields', RuleAction>>;
+  /** The action of the cases that depend on the answer; absent = doesn't apply. */
+  changed: Partial<Record<ChangedCase, RuleAction>>;
 }
 
 interface Group {
@@ -176,15 +187,15 @@ export function planEndpoints(exchanges: readonly Exchange[], keys: readonly str
 }
 
 /**
- * A rule of the user answers this endpoint now, and a check rule that changes the real answer gives way to it (§26.9): both
- * cases from what is recorded, whoever answered, so that no server is asked.
+ * A rule of the user answers this endpoint now, and a check rule that changes the real answer gives way to it (§26.9): all
+ * these cases from what is recorded, whoever answered, so that no server is asked.
  */
 export function changedFromRecorded(exchanges: readonly Exchange[], key: string): PlannedEndpoint['changed'] {
   return changedAnswers(groups(exchanges).get(key)?.samples ?? [], true);
 }
 
 export function caseApplies(e: PlannedEndpoint, c: FaultCase): boolean {
-  return c === 'empty' || c === 'null-fields' ? !!e.changed[c] : true;
+  return c === 'empty' || c === 'null-fields' || c === 'wrong-types' ? !!e.changed[c] : true;
 }
 
 // ------------------------------------------------------------------ matching one endpoint
@@ -238,7 +249,7 @@ export function matcherFor(calls: readonly Target[]): Matcher | undefined {
   return undefined;
 }
 
-// ------------------------------------------------------------------ empty and null answers
+// ------------------------------------------------------------------ empty, null and wrongly typed answers
 
 interface Shape {
   empty?: MutateOp[];
@@ -291,7 +302,8 @@ function changedAnswers(samples: readonly Exchange[], recorded = false): Planned
   // Made up by a mock, a collection or a recording (there may be no server to ask), or by a rule the check's would hide.
   const byRule = (e?: Exchange) => e?.state === 'mocked' || !!e?.matchedRuleId;
   const mocked = recorded || byRule(samples[0]);
-  const shapes = samples.filter((e) => recorded || byRule(e) === mocked).map((e) => ({ e, shape: shapeOf(e) }));
+  const alike = samples.filter((e) => recorded || byRule(e) === mocked);
+  const shapes = alike.map((e) => ({ e, shape: shapeOf(e) }));
   // `{items: []}` doesn't show that `items` is a list of things: an older answer that does goes first
   const lists = shapes.filter((s) => s.shape.empty !== NO_FIELDS);
   for (const { e, shape } of [...lists, ...shapes]) {
@@ -302,6 +314,8 @@ function changedAnswers(samples: readonly Exchange[], recorded = false): Planned
       if (action) out[c] = action;
     }
   }
+  const wrong = wrongTypes(alike, mocked);
+  if (wrong) out['wrong-types'] = wrong;
   return out;
 }
 
@@ -325,13 +339,122 @@ function changedMock(e: Exchange, ops: readonly MutateOp[]): RuleAction | undefi
     body = text;
     for (const n of spans.sort((a, b) => b.start - a.start)) body = `${body.slice(0, n.start)}[]${body.slice(n.end)}`;
   }
-  return { kind: 'mock', status: e.status ?? 200, headers: { 'content-type': contentType(e) || 'application/json' }, body };
+  return answerLike(e, body);
 }
+
+const answerLike = (e: Exchange, body: string): RuleAction => ({ kind: 'mock', status: e.status ?? 200, headers: { 'content-type': contentType(e) || 'application/json' }, body });
 
 function nulled(n: JsonNode, text: string): string {
   if (n.type === 'object') return `{${n.members.map((m) => `${m.keyRaw}:null`).join(',')}}`;
   if (n.type === 'array') return `[${n.items.map(() => 'null').join(',')}]`;
   return text.slice(n.start, n.end);
+}
+
+/** What a field holds; Dart's `int` and `double` are one here, as a server writes `2` and `2.5` in the same field. */
+type Kind = 'text' | 'number' | 'flag' | 'list' | 'object';
+const KINDS: Readonly<Record<JsonType, Kind | undefined>> = { String: 'text', int: 'number', double: 'number', bool: 'flag', List: 'list', Map: 'object', Null: undefined };
+const NODE_KINDS: Readonly<Record<JsonNode['type'], Kind>> = { string: 'text', number: 'number', literal: 'flag', array: 'list', object: 'object' };
+/** §28.4: what stands there instead. */
+const OTHER_TYPE: Readonly<Record<Kind, string>> = { text: '1', number: '"text"', flag: '"text"', list: '{}', object: '[]' };
+
+interface Fields {
+  /** Fields of the objects in a top-level list, else of the one object. */
+  list: boolean;
+  /** undefined: not the same everywhere, so left alone. */
+  kinds: Map<string, Kind | undefined>;
+  /** Fields with a value in every object that was seen. */
+  always: Set<string>;
+}
+
+/** The fields of these answers (newest first) in the scope of `null-fields`. An answer kept in part counts as far as it goes. */
+function fieldsOf(samples: readonly Exchange[]): Fields | undefined {
+  let list: boolean | undefined;
+  let objects = 0;
+  const kinds: Fields['kinds'] = new Map();
+  const filled = new Map<string, number>();
+  for (const { responseBody: body } of samples) {
+    const text = body?.text.trim() ?? '';
+    const root = rootType(text);
+    if ((root !== 'List' && root !== 'Map') || (list !== undefined && list !== (root === 'List'))) continue;
+    const at = root === 'List' ? 2 : 1;
+    const found: Map<string, Kind | undefined>[] = [];
+    let depth = 0;
+    let own: Map<string, Kind | undefined> | undefined;
+    let key: string | undefined;
+    const holds = (type: JsonType) => {
+      if (depth === at && own && key !== undefined) own.set(key, KINDS[type]); // given twice: Dart keeps the last one
+    };
+    const end = walkJson(
+      text,
+      {
+        open(array) {
+          holds(array ? 'List' : 'Map');
+          if (++depth === at) own = array ? undefined : new Map();
+        },
+        close() {
+          if (depth-- !== at || !own) return;
+          found.push(own);
+          own = undefined;
+        },
+        key(start, stop) {
+          if (depth === at) key = stop - start <= MAX_FIELD_NAME ? stringValue(text, start, stop) : undefined;
+        },
+        value: holds,
+      },
+      { chars: MAX_PARSED_CHARS, values: MAX_VALUES },
+    );
+    if (end === 'invalid' || (end === 'cut' && !body?.truncated)) continue; // nothing to change in it
+    if (!found.length && own) found.push(own);
+    if (found.length) list = root === 'List';
+    for (const fields of found) {
+      objects++;
+      for (const [name, kind] of fields) {
+        if (!kind) continue;
+        filled.set(name, (filled.get(name) ?? 0) + 1);
+        kinds.set(name, !kinds.has(name) || kinds.get(name) === kind ? kind : undefined);
+      }
+    }
+  }
+  return list === undefined ? undefined : { list, kinds, always: new Set([...filled].flatMap(([name, n]) => (n === objects ? [name] : []))) };
+}
+
+/**
+ * Each field in another type (§28.4), at most 20 fields; nothing when no field has one type. The proxy's `set` also writes where a field is
+ * null or missing, so in a real answer only fields that always had a value are changed; in a recorded one the nulls are seen and stay.
+ */
+function wrongTypes(samples: readonly Exchange[], mocked: boolean): RuleAction | undefined {
+  const fields = fieldsOf(samples);
+  if (!fields) return undefined;
+  const chosen = new Map<string, Kind>();
+  for (const [name, kind] of fields.kinds) if (kind && chosen.size < MAX_WRONG_FIELDS && (mocked || fields.always.has(name))) chosen.set(name, kind);
+  if (!chosen.size) return undefined;
+  if (!mocked) {
+    const ops = [...chosen].map(([key, kind]): MutateOp => ({ path: formatPath([...(fields.list ? [{ wildcard: true as const }] : []), { key }]), op: 'set', valueJson: OTHER_TYPE[kind] }));
+    return { kind: 'mutate', ops };
+  }
+  for (const e of samples) {
+    const body = e.responseBody && !e.responseBody.truncated ? wronglyTyped(e.responseBody.text, fields.list, chosen) : undefined;
+    if (body !== undefined) return answerLike(e, body);
+  }
+  return undefined;
+}
+
+/** `text` with the values of these fields replaced, everything else as written; undefined when it has none of them. */
+function wronglyTyped(text: string, list: boolean, fields: ReadonlyMap<string, Kind>): string | undefined {
+  const { root } = parseJsonTree(text);
+  const objects = !root ? [] : list ? (root.type === 'array' ? root.items : []) : [root];
+  let body = '';
+  let from = 0;
+  for (const o of objects) {
+    if (o.type !== 'object') continue;
+    for (const { key, value: v } of o.members) {
+      const kind = fields.get(key);
+      if (!kind || kind !== NODE_KINDS[v.type] || (v.type === 'literal' && v.raw === 'null')) continue;
+      body += text.slice(from, v.start) + OTHER_TYPE[kind];
+      from = v.end;
+    }
+  }
+  return from ? body + text.slice(from) : undefined;
 }
 
 // ------------------------------------------------------------------ the rule for one case
@@ -343,6 +466,8 @@ export const CASE_NAMES: Readonly<Record<FaultCase, string>> = {
   offline: 'offline',
   empty: 'empty answer',
   'null-fields': 'null fields',
+  'wrong-types': 'wrong types',
+  'broken-json': 'broken JSON',
 };
 
 function madeUp(status: number, error: string, headers: Record<string, string> = {}, delayMs?: number): RuleAction {
@@ -366,6 +491,8 @@ function actionFor(e: PlannedEndpoint, c: FaultCase): RuleAction | undefined {
     case 'offline':
       // the connection closes without an answer, as with the offline network profile
       return { kind: 'fault', fault: 'dns' };
+    case 'broken-json':
+      return { kind: 'mock', status: 200, headers: { 'content-type': 'application/json; charset=utf-8' }, body: BROKEN_JSON };
     default:
       return e.changed[c];
   }

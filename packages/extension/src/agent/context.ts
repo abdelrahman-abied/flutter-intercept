@@ -17,6 +17,7 @@ import { AGENT_RULE_ID, AgentToolError, ToolResult, TRIGGER_WINDOW_MS } from './
 import { AGENT_RULE_PREFIX, sensitiveQueryProbe, compileFilter, hasScript } from './shared';
 import type { AgentApiDeps, ExchangeFilter } from './shared';
 
+
 export class AgentContext {
   /** Time captured just before the latest launch_app/hot_restart triggered through this API. */
   lastTriggerAt?: number;

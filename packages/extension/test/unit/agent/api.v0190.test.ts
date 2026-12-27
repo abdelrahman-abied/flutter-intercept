@@ -148,13 +148,13 @@ describe('run_resilience_check / get_resilience_check (§27.3)', () => {
     for (const tool of ['get_resilience_check', 'run_resilience_check'] as const) await expect(none.call(tool)).rejects.toMatchObject({ code: 'state', message: expect.stringMatching(/not available/) });
   });
 
-  it('without endpoints the 10 last called, all six cases, no restart; keys are checked', async () => {
+  it('without endpoints the 10 last called, all eight cases, no restart; keys are checked', async () => {
     const check = new FakeCheck();
     check.candidates = Array.from({ length: 14 }, (_, i) => candidate(`k${i}`));
     const { call } = setup({ extra: { check } });
     const r = await call('run_resilience_check', { waitMs: 0 });
     expect(check.started).toEqual([{ endpoints: check.candidates.slice(0, 10).map((c) => c.key), cases: [...FAULT_CASES], restart: false }]);
-    expect(r).toMatchObject({ state: 'running', startedBy: 'agent', restart: false, counts: { waiting: 60 }, more: expect.stringMatching(/get_resilience_check/) });
+    expect(r).toMatchObject({ state: 'running', startedBy: 'agent', restart: false, counts: { waiting: 80 }, more: expect.stringMatching(/get_resilience_check/) });
     await call('run_resilience_check', { stop: true });
     await call('run_resilience_check', { endpoints: ['k12', 'k12'], cases: ['empty', 'error-500', 'empty'], restart: true, waitMs: 0 });
     expect(check.started[1]).toEqual({ endpoints: ['k12'], cases: ['error-500', 'empty'], restart: true });
@@ -602,7 +602,7 @@ describe('gRPC-Web calls are sent again (§27.5)', () => {
 describe('confirmations and texts (§27.3, §27.4)', () => {
   it('say what the user agrees to', () => {
     const run = (i: object) => confirmationText('run_resilience_check', i).message;
-    expect(run({})).toMatch(/the endpoints it called last \(at most \*\*10\*\*\).*500 error, 401 unauthorized, timeout, offline, empty answer, null fields.*Only GET requests.*sign you out/s);
+    expect(run({})).toMatch(/the endpoints it called last \(at most \*\*10\*\*\).*500 error, 401 unauthorized, timeout, offline, empty answer, null fields, wrong types, broken JSON.*Only GET requests.*sign you out/s);
     expect(run({ endpoints: ['a'], cases: ['empty', '`evil`'], restart: true, app: 'android:1' })).toMatch(/the app `android:1` bad answers for \*\*1\*\* endpoint, one after the other: empty answer\. .*hot restarted before every test/s);
     expect(run({ endpoints: ['a'], cases: ['empty'] })).not.toMatch(/sign you out|restarted/);
     expect(run({ stop: true })).toMatch(/Stop the resilience check/);

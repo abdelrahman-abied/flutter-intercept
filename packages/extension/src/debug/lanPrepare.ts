@@ -25,13 +25,21 @@ export interface LanDeps {
   beforePhysicalLaunch?: (deviceId: string, flutterSdkHint: string | undefined) => Promise<unknown> | unknown;
 }
 
+export interface LanPrepared {
+  physicalIos: boolean;
+  lan?: LanOpening;
+  problem?: string;
+  /** There is a network, but the listener couldn't be opened on it (CONTRACTS §28.1: `launch-failed`, not `no-lan`). */
+  failed?: true;
+}
+
 /** Physical-iOS handling for one launch: classify the device, find the LAN IP, open the listener. */
 export async function prepareLan(
   lanDeps: LanDeps | undefined,
   deviceId: string | undefined,
   log: (m: string) => void,
   flutterSdkHint?: string,
-): Promise<{ physicalIos: boolean; lan?: LanOpening; problem?: string }> {
+): Promise<LanPrepared> {
   if (!lanDeps || !deviceId) return { physicalIos: false };
   const kind = (await withSoftTimeout(lanDeps.classify(deviceId), 4000)) ?? 'other';
   if (kind !== 'ios-physical') return { physicalIos: false };
@@ -50,7 +58,7 @@ export async function prepareLan(
     lanDeps.opened?.({ host: lan.host, port: lan.port, iface: addr.iface });
     return { physicalIos: true, lan };
   } catch (e) {
-    return { physicalIos: true, problem: `the LAN listener could not be opened on ${addr.address}: ${(e as Error)?.message ?? e}` };
+    return { physicalIos: true, failed: true, problem: `the LAN listener could not be opened on ${addr.address}: ${(e as Error)?.message ?? e}` };
   }
 }
 

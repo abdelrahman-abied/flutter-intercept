@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.20.0 (preview)
+
+- **Android Studio 2025.3 and 2026.1**, and IntelliJ IDEA 2025.3, can install the plugin too.
+- **Why is there no traffic?** in the empty panel looks for the reason, says whether it found it or only suspects it, and most
+  reasons have a button that helps, for example **Start app**.
+- **Try with sample traffic** fills the panel with made-up requests, so you can look around without an app.
+- **Copy → Report…** writes a request, its answer and the app error it caused as text for a colleague, without the secrets that
+  are recognised.
+- **Resilience check**: two more bad answers, **wrong types** and **broken JSON**.
+- **Agents (MCP)**: `why_no_traffic`, a report with `get_request`, and secrets are recognised in more places.
+- **Fixed**
+  - An app that calls `http://user:password@host/` got an error while it was intercepted.
+  - A request changed at a breakpoint was reported as going around the proxy.
+
 ## 0.19.0 (preview)
 
 - **WebSocket mock**: a rule that answers a WebSocket in place of its server, written by hand or made with **Mock this** from a

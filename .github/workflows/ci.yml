@@ -66,3 +66,45 @@ jobs:
           path: packages/extension/flutter-intercept.vsix
           if-no-files-found: error
           retention-days: 14
+
+  # Side by side, and none stops another: the list of what fails is the result. A suite that hangs costs only its own job.
+  windows:
+    name: Unit tests (windows, ${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: proxy 1, run: "npm test -w @flutter-intercept/proxy -- --shard=1/3" }
+          - { name: proxy 2, run: "npm test -w @flutter-intercept/proxy -- --shard=2/3" }
+          - { name: proxy 3, run: "npm test -w @flutter-intercept/proxy -- --shard=3/3" }
+          - { name: extension 1, run: "npm test -w flutter-intercept -- --shard=1/3" }
+          - { name: extension 2, run: "npm test -w flutter-intercept -- --shard=2/3" }
+          - { name: extension 3, run: "npm test -w flutter-intercept -- --shard=3/3" }
+          - { name: webview, run: "npm test -w @flutter-intercept/webview" }
+          - { name: cli, run: "npm test -w flutter-intercept-cli" }
+          - { name: sidecar, run: "npm test -w packages/sidecar" }
+          - { name: bundle, run: "npm run test:bundle -w flutter-intercept" }
+    runs-on: windows-latest
+    env:
+      CI: true
+      FI_TIME_SCALE: 5
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      # The fixtures are compared byte for byte.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dart-lang/setup-dart@v1
+        with:
+          sdk: stable
+      - run: npm ci
+      - run: npm run build
+      - name: ${{ matrix.name }}
+        timeout-minutes: 15
+        run: ${{ matrix.run }}

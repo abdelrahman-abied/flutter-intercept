@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import { ReverseTracker, withSoftTimeout } from '../adb';
+import type { LaunchCode } from '../doctor/facts';
 import { writeEntry } from '../entry/generator';
 import type { LanOpening, ProxyHost } from '../proxyHost';
 import { usesGrpc } from '../source/resolve';
@@ -14,6 +15,11 @@ export interface InterceptEvent {
   result: 'skip' | 'rewrite' | 'error';
   mode?: string;
   reason?: string;
+  /** CONTRACTS §28.1: why this launch isn't intercepted, for `skip` and `error`. */
+  code?: LaunchCode;
+  /** Of the launch configuration: they find the event of a session that isn't ours. */
+  name?: string;
+  deviceId?: string;
   program?: string;
   originalProgram?: string;
   /** Whether Dart-Code had already resolved the config when our hook ran. */
@@ -156,11 +162,16 @@ export async function prepareLaunch(
   hook: InterceptEvent['hook'],
 ): Promise<vscode.DebugConfiguration> {
   const dartCodeRanFirst = typeof config.debuggerType === 'number' && config.toolEnv !== undefined;
+  const which = () => ({
+    ...(typeof config.name === 'string' ? { name: config.name } : {}),
+    ...(typeof config.deviceId === 'string' ? { deviceId: config.deviceId } : {}),
+  });
   try {
     const timer = new LaunchTimer(); // CONTRACTS §25.7
     const settings = readSettings(folder);
     // First pass decides whether this launch is intercepted (no CA yet: nothing is written from it).
     let result = rewriteFor(folder, config, settings, settings.port, undefined, '');
+    let lanFailed: { code: LaunchCode; reason: string } | undefined;
     if (result.kind === 'rewrite' || (result.kind === 'skip' && result.needsCa)) {
       timer.mark();
       // One after the other on purpose: starting the proxy loads the CA itself (so it is ready afterwards), and the
@@ -191,17 +202,18 @@ export async function prepareLaunch(
         const message = `Flutter Intercept: ${lanInfo.problem ?? result.reason}, so this iPhone session runs without interception.`;
         deps.log(message);
         deps.lan?.unavailable?.(message);
+        if (lanInfo.failed) lanFailed = { code: 'launch-failed', reason: lanInfo.problem ?? result.reason };
       }
     }
     if (result.kind === 'restore') {
-      deps.events.push({ time: Date.now(), hook, result: 'skip', reason: `restored original program: ${result.reason}`, program: result.config.program, dartCodeRanFirst });
+      deps.events.push({ time: Date.now(), hook, result: 'skip', reason: `restored original program: ${result.reason}`, code: result.code, ...lanFailed, ...which(), program: result.config.program, dartCodeRanFirst });
       deps.log(`[${hook}] not intercepting (${result.reason}); restored original program ${result.config.program}`);
       for (const k of Object.keys(config)) if (!(k in result.config)) delete config[k];
       Object.assign(config, result.config);
       return config;
     }
     if (result.kind === 'skip') {
-      deps.events.push({ time: Date.now(), hook, result: 'skip', reason: result.reason, program: config.program, dartCodeRanFirst });
+      deps.events.push({ time: Date.now(), hook, result: 'skip', reason: result.reason, code: result.code, ...lanFailed, ...which(), program: config.program, dartCodeRanFirst });
       deps.log(`[${hook}] not intercepting: ${result.reason}`);
       if (result.webServer) deps.webServerSkipped?.(`Flutter Intercept: ${result.reason}.`);
       if (result.webUserProfile) (deps.webUserProfileSkipped ?? deps.webServerSkipped)?.(`Flutter Intercept: ${result.reason}.`);
@@ -210,7 +222,7 @@ export async function prepareLaunch(
     if (result.kind === 'web') {
       // CONTRACTS §11.3: the program is not rewritten; Chrome/Edge get our proxy + CA pin as browser flags.
       deps.log(`[${hook}] mode=${result.mode} Flutter Web device=${result.deviceId} program ${result.config[ORIGINAL_PROGRAM_KEY]} (unchanged), browser proxy ${result.proxyHost}:${result.config[MARKER_KEY]}${result.flags.some((f) => f.includes('--proxy-pac-url=')) ? ' (PAC, DIRECT fallback)' : ''}`);
-      deps.events.push({ time: Date.now(), hook, result: 'rewrite', mode: 'web', program: result.config.program, originalProgram: result.config[ORIGINAL_PROGRAM_KEY], dartCodeRanFirst });
+      deps.events.push({ time: Date.now(), hook, result: 'rewrite', mode: 'web', ...which(), program: result.config.program, originalProgram: result.config[ORIGINAL_PROGRAM_KEY], dartCodeRanFirst });
       // Replace, not merge: the result may have dropped keys (an earlier entry rewrite, LAN marker).
       for (const k of Object.keys(config)) if (!(k in result.config)) delete config[k];
       Object.assign(config, result.config);
@@ -233,6 +245,7 @@ export async function prepareLaunch(
       hook,
       result: 'rewrite',
       mode: result.mode,
+      ...which(),
       program: result.config.program,
       originalProgram: result.plan.program,
       dartCodeRanFirst,
@@ -251,7 +264,7 @@ export async function prepareLaunch(
     deps.launched?.();
     return config;
   } catch (e) {
-    deps.events.push({ time: Date.now(), hook, result: 'error', reason: String(e), program: config.program, dartCodeRanFirst });
+    deps.events.push({ time: Date.now(), hook, result: 'error', reason: String(e), code: 'launch-failed', ...which(), program: config.program, dartCodeRanFirst });
     deps.log(`[${hook}] error, launching unmodified: ${(e as Error)?.stack ?? e}`);
     // The other pass of this launch may have made it ours already: without its preparation it must not start with our entry.
     if (typeof config[ORIGINAL_PROGRAM_KEY] === 'string' || config[MARKER_KEY] !== undefined) {

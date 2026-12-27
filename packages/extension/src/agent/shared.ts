@@ -10,16 +10,17 @@ import type { ContractResult, ContractService } from '../contract/types';
 import type { AuthAnalysis } from '../analysis/types';
 import type { RecordingService } from '../recordings/types';
 import type { AppError, AppErrorOccurrence } from '../errors/types';
+import type { NoTrafficAnswer } from '../doctor/types';
 import type { FaultCandidate, FaultCase, FaultRun } from '../faults/types';
 import type { MockCollectionsHost } from '../mocks/service';
 import type { ToOpenApi, ToPostman } from '../export/types';
 import type { Screenshot, ScreenshotTarget } from '../screenshot/types';
 import type { AppInfo, SessionWarning } from '../ui/protocol';
-import { isSensitiveField, REDACTED, redactQueryString } from './redact';
+import { holdsRedacted, isSecretVariable, isSensitiveField, namedSecrets, REDACTED, redactQueryString, redactString, redactVariablesText, setOwn } from './redact';
 import { type GrpcDeps } from '../grpc/service';
 import type { GrpcMethod, ProtoFieldType } from '../grpc/types';
 import { parsePath, type PathSegment } from '@flutter-intercept/proxy/jsonpath';
-import { FINAL_STATES } from './samples';
+import { FINAL_STATES, secretVariables } from './samples';
 import { AgentAccess, AppLauncher } from './types';
 export const AGENT_RULE_PREFIX = '[agent] ';
 export { FINAL_STATES };
@@ -227,6 +228,8 @@ export interface AgentApiDeps {
   /** A line of one of the project's own files (`createSourceLines`), and the app's packages: to link an error again (agent/appErrors.ts). */
   sourceLine?(uri: string, line: number): string | undefined;
   appPackages?(): readonly string[];
+  /** CONTRACTS §28.1: why no requests arrive (`controller.whyNoTraffic`): asks adb and the running apps, ≤ 3 s. Optional: without it the tool answers a clear error. */
+  whyNoTraffic?(): Promise<readonly NoTrafficAnswer[]>;
 }
 
 /** take_screenshot: requests that started this long before the screenshot are listed with it. */
@@ -442,20 +445,39 @@ export function jsonEqual(a: unknown, b: unknown): boolean {
 /**
  * An agent's JSON with every "[redacted]" string put back to `orig`'s value at the same path (the secret goes on
  * unchanged; the agent never learns it). Depth ≤ 64.
+ *
+ * §28.3, REVIEW-20 #3: a `value` can be hidden because of the `name` beside it, a variable because of the document. What was hidden so
+ * is only put back, whole or in part, where the new object hides it as well: else the agent would read it at the next look.
  */
-export function restoreRedactedJson(v: unknown, orig: unknown, depth = 0): unknown {
-  if (depth > 64) return v;
-  if (v === REDACTED && orig !== undefined) return orig;
-  if (Array.isArray(v)) return v.map((x, i) => restoreRedactedJson(x, Array.isArray(orig) ? orig[i] : undefined, depth + 1));
-  if (v && typeof v === 'object') {
-    const o = orig && typeof orig === 'object' && !Array.isArray(orig) ? (orig as Record<string, unknown>) : {};
-    const out: Record<string, unknown> = {};
-    for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
-      Object.defineProperty(out, k, { value: restoreRedactedJson(x, Object.prototype.hasOwnProperty.call(o, k) ? o[k] : undefined, depth + 1), enumerable: true, writable: true, configurable: true });
-    }
-    return out;
+export function restoreRedactedJson(v: unknown, orig: unknown, depth = 0, key?: string): unknown {
+  return restoreJson(v, orig, depth, key);
+}
+
+/** `secret`: the variables of `v` that its document hides, and those of `orig`. */
+function restoreJson(v: unknown, orig: unknown, depth: number, key?: string, secret?: { now: Set<string>; then: Set<string> }): unknown {
+  if (depth > 64 || orig === undefined) return v;
+  if (v === REDACTED) return orig;
+  // hidden inside (an address, a sentence) and given back as it was seen
+  if (typeof v === 'string') return typeof orig === 'string' && holdsRedacted(v) && redactString(orig, key) === v ? orig : v;
+  if (Array.isArray(v)) return Array.isArray(orig) ? v.map((x, i) => restoreJson(x, orig[i], depth + 1)) : v;
+  if (!v || typeof v !== 'object' || !orig || typeof orig !== 'object' || Array.isArray(orig)) return v;
+  const now = v as Record<string, unknown>;
+  const then = orig as Record<string, unknown>;
+  const [isNamed, wasNamed] = [namedSecrets(now), namedSecrets(then)];
+  const variables = { now: secretVariables(now), then: secretVariables(then) };
+  const sameVariables = [...variables.then].every((name) => isSecretVariable(variables.now, name));
+  const out: Record<string, unknown> = {};
+  for (const [k, x] of Object.entries(now)) {
+    const was = Object.prototype.hasOwnProperty.call(then, k) ? then[k] : undefined;
+    const put = x === REDACTED ? was : x;
+    const stays =
+      isSensitiveField(k) ||
+      ((!wasNamed(k) || (isNamed(k, put) && isNamed(k, x))) && (!isSecretVariable(secret?.then, k) || isSecretVariable(secret?.now, k)) && (k !== 'variables' || typeof x !== 'string' || sameVariables));
+    // the variables as a text are read with the names the document gives
+    const text = stays && k === 'variables' && typeof x === 'string' && typeof was === 'string' && holdsRedacted(x) && redactVariablesText(was, variables.then) === x;
+    setOwn(out, k, text ? was : restoreJson(x, stays ? was : undefined, depth + 1, k, k === 'variables' ? variables : undefined));
   }
-  return v;
+  return out;
 }
 
 /** Header values the agent only saw as "[redacted]" get their original value back (dropped if there was none). */
@@ -474,7 +496,19 @@ export function restoreRedactedHeaders(edit: Record<string, string | string[]>, 
   return out;
 }
 
-/** Query parameters the agent only saw as "[redacted]" get the original URL's raw value back. */
+function queryKey(part: string): string {
+  const key = part.split('=', 1)[0].replace(/\+/g, ' ');
+  try {
+    return decodeURIComponent(key);
+  } catch {
+    return key;
+  }
+}
+
+/**
+ * Query parameters the agent only saw as "[redacted]" get the original URL's raw value back. GraphQL `variables` only beside the document
+ * they came with: it says which of them are hidden (REVIEW-20 #4).
+ */
 export function restoreRedactedQuery(url: string, original: string): string {
   const q = url.indexOf('?');
   if (q === -1) return url;
@@ -483,16 +517,19 @@ export function restoreRedactedQuery(url: string, original: string): string {
   const tail = hash === -1 ? '' : url.slice(hash);
   const oq = original.indexOf('?');
   const origParts = oq === -1 ? [] : original.slice(oq + 1).split('#')[0].split('&');
+  // as the agent saw them; a parameter stays one
+  const shown = redactQueryString(origParts.join('&')).split('&');
   const used = new Set<number>();
-  const parts = query.split('&').map((part) => {
+  const documents = (parts: string[]) => parts.filter((p) => queryKey(p) === 'query').join('&');
+  const restore = (part: string): string => {
     const eq = part.indexOf('=');
     if (eq === -1) return part;
     const key = part.slice(0, eq);
     if (!isRedacted(part.slice(eq + 1))) {
       // A value redacted only inside (GraphQL ?variables= JSON, ?query= document): the agent passed back exactly
       // what it saw → the original value.
-      if (!part.includes(encodeURIComponent(REDACTED)) && !part.includes(REDACTED)) return part;
-      const idx = origParts.findIndex((p, n) => !used.has(n) && p.startsWith(`${key}=`) && redactQueryString(p) === part);
+      if (!holdsRedacted(part)) return part;
+      const idx = origParts.findIndex((p, n) => !used.has(n) && p.startsWith(`${key}=`) && shown[n] === part);
       if (idx === -1) return part;
       used.add(idx);
       return origParts[idx];
@@ -501,6 +538,9 @@ export function restoreRedactedQuery(url: string, original: string): string {
     if (idx === -1) return part;
     used.add(idx);
     return origParts[idx];
-  });
+  };
+  const parts = query.split('&').map((p) => (queryKey(p) === 'variables' ? p : restore(p)));
+  const same = documents(parts) === documents(origParts);
+  for (const [n, p] of parts.entries()) if (same && queryKey(p) === 'variables') parts[n] = restore(p);
   return `${url.slice(0, q + 1)}${parts.join('&')}${tail}`;
 }

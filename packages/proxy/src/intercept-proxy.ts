@@ -771,6 +771,8 @@ export class InterceptProxy extends EventEmitter {
         throw new Error('Flutter Intercept: incompatible mockttp version (request preprocessing hook unavailable)');
       }
       ms.preprocessRequest = (req, type, emitter) => {
+        // REVIEW-20 #2.3: Dart sends `http://user:password@host/` to a proxy as it is (and the credentials as `Authorization` too), and mockttp refuses it.
+        if (typeof req.url === 'string') req.url = req.url.replace(/^((?:http|ws)s?:\/\/)[^/?#\\\s]*@/i, '$1');
         if (checkLanRequest(req) === false) {
           if (type !== 'request') {
             refuse(req.socket, RESPONSE_407); // websocket upgrade: nothing can follow it anyway
@@ -1532,6 +1534,12 @@ export class InterceptProxy extends EventEmitter {
   /** CONTRACTS §25.6: one exchange as getExchanges() returns it, O(1); undefined when unknown (never seen, evicted, cleared). */
   getExchange(id: string): Exchange | undefined {
     return this.book.getExchange(id);
+  }
+
+  /** REVIEW-20 #2.1: this exchange with the method and URL the app sent, also after an edit changed them: for matching it with the app's own list. */
+  asAppSent<T extends Pick<Exchange, 'id' | 'method' | 'url'>>(e: T): T {
+    const sent = this.book.sentAs.get(e.id);
+    return sent ? { ...e, ...sent } : e;
   }
 
   /** CONTRACTS §25.6: is this exchange in getExchanges()? O(1), no snapshot. */

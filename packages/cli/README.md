@@ -114,7 +114,7 @@ Answers from collections are never limited in CLI runs (there is no one to appro
 
 ## Expectations
 
-`--assert` takes a JSON array of [`assert_traffic`](https://github.com/abdelrahman-abied/flutter-intercept/blob/main/packages/extension/README.md) inputs, the same check that agents use.
+`--assert` takes a JSON array of [`assert_traffic`](https://github.com/abdelrahman-abied/flutter-intercept/blob/main/docs/guide/agents.md#let-agents-check-models-and-verify-changes) inputs, the same check that agents use.
 Each item may also have a `name`:
 
 ```json
@@ -209,7 +209,7 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
-      - uses: abdelrahman-abied/flutter-intercept@v0.19.0
+      - uses: abdelrahman-abied/flutter-intercept@v0.20.0
         with:
           device: macos
           har: build/traffic.har
@@ -238,7 +238,7 @@ jobs:
           echo no | "$sdk/avdmanager" create avd --name ci --package "$image"
           nohup "$ANDROID_HOME/emulator/emulator" -avd ci -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect > /dev/null 2>&1 &
           "$ANDROID_HOME/platform-tools/adb" wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done'
-      - uses: abdelrahman-abied/flutter-intercept@v0.19.0
+      - uses: abdelrahman-abied/flutter-intercept@v0.20.0
         with:
           device: emulator-5554
           targets: integration_test/app_test.dart
@@ -273,7 +273,7 @@ jobs:
           channel: stable
       - name: Build flutter-intercept
         run: |
-          git clone --depth 1 --branch v0.19.0 https://github.com/abdelrahman-abied/flutter-intercept "$RUNNER_TEMP/fi"
+          git clone --depth 1 --branch v0.20.0 https://github.com/abdelrahman-abied/flutter-intercept "$RUNNER_TEMP/fi"
           cd "$RUNNER_TEMP/fi"
           npm ci --no-audit --no-fund --ignore-scripts
           npm run build --workspace packages/proxy

@@ -5,7 +5,7 @@ export interface OpenedFile {
   id: string;
   /** Base name of the file, or the recording's name. */
   name: string;
-  kind: 'har' | 'recording';
+  kind: 'har' | 'recording' | 'sample';
   count: number;
   /** Entries that could not be read. */
   skipped: number;

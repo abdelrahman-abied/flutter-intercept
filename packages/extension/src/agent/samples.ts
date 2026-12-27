@@ -12,7 +12,7 @@ import { parsePubspecDeps } from '../codegen/pubspec';
 import type { FixtureApi } from '../codegen/types';
 import type { ApiEndpoint, ContractResult, ContractViolation } from '../contract/types';
 import { insidePath, realRoot } from '../source/paths';
-import { isSensitiveField, REDACTED, redactBody, redactHeaders, redactSecretValues, redactUrl } from './redact';
+import { isSecretVariable, namedSecrets, isSensitiveField, REDACTED, redactBody, redactGraphqlDocument, redactHeaders, redactString, redactUrl, redactVariablesText, setOwn } from './redact';
 
 export const FINAL_STATES = new Set<Exchange['state']>(['completed', 'mocked', 'blocked', 'aborted', 'error']);
 
@@ -120,18 +120,36 @@ export function fixtureSamples(all: Exchange[], target: Exchange, template: Rout
   return out;
 }
 
-/** Values of sensitive keys (any depth) replaced by "[redacted]" in an already-decoded JSON value. */
+/** A decoded JSON value as `redactJsonText` shows its text. */
 export function redactJsonValue(v: unknown): unknown {
+  return redactDecoded(v);
+}
+
+/** `parent`: the object `v` is the member `key` of. */
+function redactDecoded(v: unknown, key?: string, parent?: Record<string, unknown>): unknown {
   if (v instanceof JsonDouble) return v; // a number, kept as is (codegen reads it as double)
-  if (Array.isArray(v)) return v.map(redactJsonValue);
+  if (Array.isArray(v)) return v.map((x) => redactDecoded(x));
   if (v && typeof v === 'object') {
+    const o = v as Record<string, unknown>;
+    // CONTRACTS §28.3: `{"name": "password", "value": …}` and the variables of a GraphQL document
+    const secret = key === 'variables' ? secretVariables(parent) : undefined;
+    const isNamed = namedSecrets(o);
     const out: Record<string, unknown> = {};
-    for (const [k, x] of Object.entries(v as Record<string, unknown>)) out[k] = isSensitiveField(k) ? REDACTED : redactJsonValue(x);
+    for (const [k, x] of Object.entries(o)) {
+      const hide = isSensitiveField(k) || isSecretVariable(secret, k) || isNamed(k);
+      setOwn(out, k, hide ? REDACTED : k === 'variables' && typeof x === 'string' ? redactVariablesText(x, secretVariables(o)) : redactDecoded(x, k, o));
+    }
     return out;
   }
   // REVIEW-4 #9: JWTs / Bearer credentials / long opaque tokens under any key
-  if (typeof v === 'string') return redactSecretValues(v, true);
-  return v;
+  return typeof v === 'string' ? redactString(v, key) : v;
+}
+
+/** The variables of `o.query` that stand for a secret. */
+export function secretVariables(o: Record<string, unknown> | undefined): Set<string> {
+  const names = new Set<string>();
+  if (typeof o?.query === 'string') redactGraphqlDocument(o.query, names);
+  return names;
 }
 
 /** The exchange as agents see it with redaction on: URL query, headers and bodies (CONTRACTS §8). */

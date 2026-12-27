@@ -257,6 +257,7 @@ function addQuote(c: Candidate, facts: ErrorFacts, message: string, budget: Budg
   if (body === undefined) return;
   let point: Point | undefined;
   if (facts.quote) point = quoted(body, facts.quote, c, budget);
+  if (!point && facts.endsAt !== undefined) point = endsTooEarly(body, facts.endsAt, c, budget);
   if (!point && body.length >= 16 && budget.chars > 0) {
     // `throw Exception(response.body)`
     const head = body.slice(0, 1000).trimStart();
@@ -313,6 +314,18 @@ function quoted(body: string, q: FormatQuote, c: Candidate, budget: Budget): Poi
   }
   // Somewhere else in it: the app decoded a part, or this is another body that looks alike.
   return plain.length >= 20 && mentions(body, [plain], budget) ? { weight: 3, strong: true } : undefined;
+}
+
+/** The body is JSON that stops after just that many bytes. */
+function endsTooEarly(body: string, bytes: number, c: Candidate, budget: Budget): Point | undefined {
+  // UTF-8 has 1 to 3 bytes for each UTF-16 unit
+  if (body.length > bytes || body.length * 3 < bytes || budget.chars <= 0) return undefined;
+  budget.chars -= body.length >> 3;
+  if (Buffer.byteLength(body) !== bytes) return undefined;
+  if (!body.trim()) return c.age <= 3000 ? { weight: 2, strong: true } : undefined; // many answers have no body
+  const idle = () => undefined;
+  const end = walkJson(body, { open: idle, close: idle, key: idle, value: idle }, budget);
+  return end === 'cut' || end === 'limit' ? { weight: 5, strong: true } : undefined;
 }
 
 /** A string of the JSON body, ≥ 10 characters, is in the message. */
@@ -384,7 +397,8 @@ function whatToLookFor(error: LinkInput, facts: ErrorFacts, deps: LinkDeps): Que
 
   const { value } = facts;
   const wrong: KeyQuery['wrong'] = byValue
-    ? (t, text, start, end) => t === 'String' && isWrongText(stringValue(text, start, end), value)
+    ? // an enum's name, or the `1` that stands in its place
+      (t, text, start, end) => (t === 'String' ? isWrongText(stringValue(text, start, end), value) : value !== undefined && end - start <= 200 && text.slice(start, end) === value)
     : facts.requiredKey
       ? () => false
       : (t) => t === wanted;
@@ -403,6 +417,7 @@ function whatToLookFor(error: LinkInput, facts: ErrorFacts, deps: LinkDeps): Que
             names: subject.names,
             ...(subject.parent ? { parent: subject.parent } : {}),
             item: subject.item,
+            ...(subject.indexed ? { indexed: true } : {}),
             siblings: subject.siblings,
             wrong,
             // Only for a key in the code: that a response has no `selected` says nothing about `state.selected!`.
@@ -454,11 +469,12 @@ function atKey(body: string, c: Candidate, q: Question, query: KeyQuery, budget:
   const r = scanKey(body, query, budget);
   if (r.end === 'invalid') return undefined; // jsonDecode never got through it
   if (r.wrong) {
-    const { path, type, shape } = r.wrong;
+    const { path, type, shape, notList } = r.wrong;
     if (q.exact) return { weight: shape ? 5 : 2, strong: shape, evidence: { kind: 'quote' } };
-    if (shape && !q.subject.generic) return valuePoint(4, true, path, type, q.expected);
+    const expected = notList ? 'List' : q.expected;
+    if (shape && !q.subject.generic) return valuePoint(4, true, path, type, expected);
     // Such a value, but not such an object; or a field name every class has: only for a request of that code.
-    return c.call ? valuePoint(2, false, path, type, q.expected) : undefined;
+    return c.call ? valuePoint(2, false, path, type, expected) : undefined;
   }
   if (r.missing) {
     const { path, sure } = r.missing;

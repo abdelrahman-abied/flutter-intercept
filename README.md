@@ -25,46 +25,12 @@ device's proxy, install and trust a certificate, and redo it for every emulator,
 Intercept skips all of that:
 
 - **Zero setup.** Install the extension and press F5. The traffic panel opens with your requests in it.
-- **HTTPS just works.** Nothing to install on the device, simulator or Mac.
+- **HTTPS works too.** Nothing to install on the device, simulator or Mac.
 - **Your app stays untouched.** No package to add, no code to change. `flutter build` and CI never see it.
 - **Works with what you already use:** **Dio**, **package:http** and plain `HttpClient`, so anything built on
   `dart:io`, plus **gRPC** calls from grpc-dart.
-- **Every target you debug on:** Android emulators and phones, the iOS simulator, physical iPhones, macOS desktop
-  and plain Dart programs.
-
-## Features
-
-| | |
-| --- | --- |
-| **Live traffic** | Method, status, host, path, timing, size. Filter by URL, method, status class or paused only. |
-| **Request and response details** | Headers and bodies, with gzip/deflate/br decoded and a collapsible JSON tree. Previews for images, SVG, PDF pages and uploaded forms; open or save any body. **Decode** reads a JWT. |
-| **Breakpoints** | Pause a request before it's sent or a response before your app gets it. Edit it, then resume or abort. |
-| **Mock** | Answer a request with your own status, headers, body and delay, without calling the server. |
-| **Mock from a collection** | No test server? Point it at a Postman collection, OpenAPI 3 or Swagger 2.0 file (JSON or YAML), Insomnia (v4 / v5) or a Bruno collection (`bruno.json` or `opencollection.yml`) and requests are answered from saved examples, chosen by query or request body, with `{{$random…}}` made-up values. Pick which example answers; your changes stay yours until you save them for the team. |
-| **Collections that remember** | `POST` adds, `GET` lists and reads, `PUT` / `PATCH` change and `DELETE` removes — found automatically for REST resources. Inspect or edit records in **Data**, **Reset data**, or save named snapshots in the repo (secrets blanked) to share a scenario. |
-| **Fake backend from traffic** | One click turns a session or a recording into a working, remembering collection (credentials removed, personal data replaced by default). Real traffic is also checked against linked collections so out-of-date examples offer **Update example** with a diff preview. |
-| **Sign-in simulation** | Turn on **Sign-in** on a collection with a login request: any login is accepted (no password read or kept), fresh expiring tokens are issued, protected requests answer `401` without one, refresh and logout work, and **Sign everyone out** tests token refresh. |
-| **Block** | Fail a request with a connection reset or an error status. |
-| **One-click rules** | **Mock this**, **Block this** and **Break on this** on any recorded request. |
-| **Where did it come from?** | Each request shows the line of your code that made it. **Open source** jumps there. |
-| **Find waste** | **Issues** lists duplicate requests and N+1 (one request per item of a list), what they cost and the line of code that sends them. |
-| **App errors** | The errors your app didn't catch, each with the response that caused it: "`name` is null in this response, the app expects String". |
-| **Resilience check** | Gives the app bad answers on purpose (500, 401, offline, empty, null fields) and shows which ones it can't take. |
-| **Compare** | Two requests side by side in the editor's diff, secrets hidden. |
-| **Open HAR files** | Traffic from Chrome, Charles or a teammate in the same view: filter, compare with live requests, mock. |
-| **Copy and resend** | Copy as cURL, Dart http or Dio (gRPC calls: grpcurl). Resend a request, or edit it first. |
-| **Bad networks** | Offline, Slow 3G, Flaky or custom, for your app only. Throttle and fault rules per endpoint. |
-| **Search** | `m:POST s:4xx body:"token" src:login_page.dart` and friends. |
-| **Model check** | Each JSON response is checked against your json_serializable / freezed models; fields that would crash `fromJson` are flagged in your model file. |
-| **Break a field** | Make a field null, remove it or change it in real responses to reproduce crashes. |
-| **Generate code** | Dart models and fixture tests from recorded traffic. |
-| **gRPC** | grpc-dart calls with their method, gRPC status, trailers and every message, decoded with your app's own generated `*.pb.dart` code (no `.proto` needed, but `.proto` files in the workspace are read too). Pause and edit each message and the final status, change fields in responses, rewrite metadata and trailers, script them, send them to another server, resend them (edited or not), mock, block, fail or slow them down, and record, replay and diff them. Copy any call as a `grpcurl` command. Flutter Web's gRPC-Web calls show as gRPC calls too. gRPC over TLS is listed undecrypted unless the app trusts the CA in debug builds, or you let an iOS simulator trust it for the session (opt-in). |
-| **Web, WebSockets, SSE, GraphQL** | Flutter Web on Chrome (with CORS help), WebSocket messages (send, pause, edit, drop), WebSocket mocks without a server, SSE events, GraphQL operation names. |
-| **Native clients** | cupertino_http / cronet_http requests listed read-only; a warning for background isolates. |
-| **Team rules & scenarios** | Rules shared through the repo (with an approval gate), sequences like "500 then 200", expire-token tests, auth-flow timelines. |
-| **Record & replay** | Save traffic, replay it as mocks (offline demos), diff two recordings; Map Remote, rewrites, upstream proxy. |
-| **Rules** | Glob or `/regex/` URL matching plus method. First match wins. Saved per workspace. |
-| **Theme-aware** | Follows your VS Code theme: light, dark and high contrast. |
+- **Every target you debug on:** Android emulators and phones, the iOS simulator, physical iPhones, macOS desktop,
+  Flutter Web in Chrome and plain Dart programs.
 
 <table>
   <tr>
@@ -81,24 +47,23 @@ Intercept skips all of that:
   </tr>
 </table>
 
+It also mocks your app from a Postman or OpenAPI file, plays the server of a WebSocket, shows gRPC calls, slows the network down,
+records and replays sessions, checks answers against your models, and runs in CI.
+
+All features, devices, privacy and limits in short: [README of the extension](packages/extension/README.md).
+Everything in detail, with a tutorial for each feature: **[Guide](docs/guide/README.md)**.
+
 ## Install
 
-Install **Flutter Intercept** from the
-[VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=abdulrahman-obaid.flutter-intercept),
-or from the command line:
+| Where | How |
+| --- | --- |
+| **VS Code** | [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=abdulrahman-obaid.flutter-intercept), or `code --install-extension abdulrahman-obaid.flutter-intercept` |
+| **Cursor, Windsurf, VSCodium** | [Open VSX](https://open-vsx.org/extension/abdulrahman-obaid/flutter-intercept) |
+| **Android Studio 2026.2+, IntelliJ IDEA 2026.2+** (preview) | **Settings → Plugins → Marketplace**, search for **Flutter Intercept**. It needs the Flutter plugin and **Node.js 18+**. The same traffic view, rules, recordings and agent tools: [README of the plugin](packages/intellij/README.md) |
+| **CI** | GitHub Action or command line: [README of the CLI](packages/cli/README.md) |
 
-```bash
-code --install-extension abdulrahman-obaid.flutter-intercept
-```
-
-It needs the [Dart extension](https://marketplace.visualstudio.com/items?itemName=Dart-Code.dart-code), which VS
+In VS Code it needs the [Dart extension](https://marketplace.visualstudio.com/items?itemName=Dart-Code.dart-code), which VS
 Code installs for you.
-
-### Android Studio and IntelliJ IDEA (preview)
-
-A plugin for Android Studio 2026.2+ and IntelliJ IDEA with the Flutter plugin brings the same traffic view, rules,
-recordings and agent tools. It needs **Node.js 18+** on your machine. Build it from this repository for now
-([packages/intellij](packages/intellij/README.md)); JetBrains Marketplace publishing comes with the first release.
 
 ## Quick start
 
@@ -111,44 +76,10 @@ recordings and agent tools. It needs **Node.js 18+** on your machine. Build it f
    - **Break on this** to pause matching requests so you can edit them.
 5. Click `Intercept: on` in the status bar to turn interception off for your next sessions.
 
-For a step-by-step walkthrough of every feature, see the
-[tutorials](packages/extension/README.md#tutorials).
-
-## Works with AI agents
-
-AI coding agents can drive Flutter Intercept too: GitHub Copilot (agent mode), Claude Code, Cursor, or any MCP
-client. They can:
-- launch your app and wait for a request, then check exactly what was sent;
-- mock a 500, an empty list or a slow response to test error states;
-- pause and edit live traffic;
-- clean up the rules they added.
-
-Copilot picks up the tools automatically. Other clients connect with **Flutter Intercept: Connect AI Agent**.
-
-You stay in control:
-- changes need your confirmation;
-- access can be made read-only or turned off;
-- secrets are redacted in everything agents read.
-
-See [Use with AI agents](packages/extension/README.md#use-with-ai-agents).
-
-## Supported targets
-
-| Target | Setup |
-| --- | --- |
-| Android emulator | None. |
-| Android phone (adb) | None. Flutter Intercept runs `adb reverse` for you and removes it afterwards. |
-| iOS simulator | None. |
-| macOS desktop | None, if your app already has the network client entitlement. |
-| Plain Dart programs | None. |
-| Physical iPhone | One-time setup: signing team, same Wi-Fi as your Mac. See the [iPhone guide](packages/extension/README.md#iphone). |
-| Flutter web | None for Chrome started by the debug session. See [Flutter Web](packages/extension/README.md#flutter-web). |
-
-Hot reload, hot restart, flavors and profile mode keep working. Release launches are never intercepted.
-
-gRPC calls are intercepted on the same targets, except plain Dart programs (verified on the Android emulator, the
-iOS simulator and macOS). On Flutter Web, gRPC-Web calls
-work the same way.
+A physical iPhone needs a [one-time setup](docs/guide/devices.md#iphone). No traffic? See
+[Troubleshooting](docs/guide/getting-started.md#troubleshooting). AI coding agents can do all this too: GitHub Copilot (agent mode)
+picks up the tools by itself, Claude Code, Cursor and other MCP clients connect with **Flutter Intercept: Connect AI Agent**
+([more](docs/guide/agents.md)).
 
 ## How it works
 
@@ -166,76 +97,17 @@ F5 ─► generated entry (.dart_tool/flutter_intercept/) ─► your main()
 
 - **Nothing in your project changes.** The entry lives in `.dart_tool/`, which Flutter already ignores in git.
 - **The app keeps working if the proxy is unreachable.** Requests go direct, with normal TLS verification.
-
-## Privacy and security
-
-- **Your traffic stays on your machine.** The proxy listens on `127.0.0.1` and only forwards requests to the
-  servers your app was already calling. Nothing goes to any other service.
-- **The only exception is a physical iPhone session.** The proxy then also listens on your Mac's private network
-  address. That listener needs a secret token for each session, accepts only your phone, refuses requests aimed
-  at your Mac, and closes when the session ends.
-- **No certificate is installed anywhere** unless you opt in for an iOS simulator. Your app trusts one certificate
-  authority, created for your installation alone, and only during intercepted debug sessions.
-- **Opt-in iOS simulator trust is scoped and undone.** With `flutterIntercept.grpc.trustOnSimulator` (user settings
-  only), the simulator trusts that one certificate while your session runs. Exactly that certificate is removed when
-  the session ends or the setting goes off (after a crash, at the next start). Physical devices, Android and macOS
-  are never changed.
-- **The real server's certificate is still checked.** A bad certificate upstream still fails.
-- **gRPC over TLS isn't decrypted by default.** It's listed as an encrypted connection; only hosts you list in
-  `flutterIntercept.grpc.decryptHosts`, for apps that already trust the CA in debug builds, are decrypted, or every
-  host while all sessions run on simulators that trust the CA (hosts the app pins are passed through).
-
-Read the full [security notes](packages/extension/README.md#security). To report a vulnerability, see
-[SECURITY.md](SECURITY.md).
-
-## Limitations
-
-These aren't intercepted:
-
-- Flutter web on the `web-server` device (Chrome started by the debug session works).
-- Native HTTP stacks such as `cronet_http` and `cupertino_http`: listed read-only, and routed through the proxy only
-  on Android emulators with `flutterIntercept.nativeClients: "proxy"`.
-- Background isolates in profile mode and `Isolate.spawnUri` (debug-mode `compute` / `Isolate.run` /
-  `Isolate.spawn` are intercepted) — a warning tells you.
-- Apps that wrap their code in their own `HttpOverrides` zone or use a custom `connectionFactory` — a warning names
-  the host.
-- gRPC from obfuscated (`--obfuscate` / `--split-debug-info`) builds, apps that replace `IOOverrides.global`,
-  connectrpc over TLS and custom gRPC transport connectors.
-- The contents of gRPC over TLS, unless the app trusts the CA in debug builds or runs on an iOS simulator that trusts
-  it (listed as an encrypted connection).
-
-Servers that need the app's own client certificate (mTLS), and apps that reject the proxy's certificate, keep working:
-after one failed request that server is passed through without decryption. To see those requests, add the certificate
-from the panel (**Add client certificate…**). Pinning checked after the response (Dio's `validateCertificate`) still
-needs `flutterIntercept.tlsPassthrough`. See the full
-[limitations](packages/extension/README.md#limitations).
-
-## Requirements
-
-- VS Code 1.90 or newer, with the Dart extension.
-- Flutter 3.10 or newer (Dart 3.0 to 3.13 tested), or a Dart SDK for console apps.
-- Android phones: `adb` from the Android SDK platform-tools.
-- Physical iPhones: a Mac with Xcode and a signing team.
-
-## Troubleshooting
-
-- **No traffic appears.** Check that the status bar says `Intercept: on`, and that your app doesn't use one of
-  the [native HTTP stacks](#limitations) listed above.
-- **F5 isn't intercepted.** Run **Flutter Intercept: Debug with Intercept** from the Command Palette.
-- **The port is busy.** Flutter Intercept tries the next free port up to 8999. To choose another, set
-  `flutterIntercept.port`.
-- **A paused request "gave up".** Your app's own timeout fired while it was paused. Raise the timeout in debug
-  builds if you need long pauses.
-- **iPhone issues.** Read the [iPhone guide](packages/extension/README.md#iphone).
-
-Still stuck? [Open an issue](https://github.com/abdelrahman-abied/flutter-intercept/issues/new/choose).
+- **Your traffic stays on your machine.** The proxy listens on `127.0.0.1`, and in a physical iPhone session also on your Mac's
+  private network address, protected by a token. See [Security](docs/guide/security.md) and [Limitations](docs/guide/limitations.md).
+  To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
 ## Documentation
 
-- **[User guide](packages/extension/README.md):** features, devices, iPhone setup, settings and commands,
-  limitations, security.
+- **[Guide](docs/guide/README.md):** every feature by subject, devices, settings and commands, limitations, security.
 - **[Changelog](packages/extension/CHANGELOG.md)**
 - **[Development guide](docs/DEVELOPMENT.md):** build, test, repo layout and design docs.
+
+Questions and bugs: [open an issue](https://github.com/abdelrahman-abied/flutter-intercept/issues/new/choose).
 
 ## Contributing
 

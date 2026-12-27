@@ -25,6 +25,7 @@ import dev.flutterintercept.settings.IdeHttpProxy
 import dev.flutterintercept.settings.InterceptSettings
 import dev.flutterintercept.settings.InterceptSettingsListener
 import dev.flutterintercept.settings.InterceptSettingsState
+import dev.flutterintercept.ui.NoTrafficActions
 import dev.flutterintercept.ui.UiRequestHandler
 import java.io.File
 import java.nio.file.Files
@@ -296,7 +297,7 @@ class SidecarProcess : Disposable {
             "settingsChanged" -> {
                 // The UI toggled interception or a balloon's "Turn off" muted notifications: persist, don't echo.
                 val o = data as? com.google.gson.JsonObject ?: return
-                InterceptSettings.getInstance().recordFromSidecar(o.bool("enabled"), o.str("notifications"))
+                InterceptSettings.getInstance().recordFromSidecar(o.bool("enabled"), o.str("notifications"), o.bool("webEnabled"))
                 publish { listener -> lastStatus?.let { listener.status(it) } }
             }
             "log" -> (data as? com.google.gson.JsonObject)?.str("line")?.let { LOG.info("[sidecar] ${redactSecrets(it)}") }
@@ -517,7 +518,11 @@ class SidecarProcess : Disposable {
             "settings" to settings.toSidecarSettings(ideHttpProxy()),
             "theme" to currentTheme(),
             "ide" to ideInfo(),
-            "capabilities" to mapOf("restart" to AppRestarts.available), // CONTRACTS §27.3
+            "capabilities" to mapOf(
+                "restart" to AppRestarts.available, // CONTRACTS §27.3
+                "allSessions" to true, // CONTRACTS §28.1: RunningApps
+                "noTrafficActions" to NoTrafficActions.ALL,
+            ),
         )
 
         fun ideInfo(): Map<String, String> {

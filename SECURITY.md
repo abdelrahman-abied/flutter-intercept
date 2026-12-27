@@ -22,8 +22,8 @@ You'll get an acknowledgement in the advisory thread. The fix and the disclosure
 
 | Version | Supported |
 | --- | --- |
-| 0.1.x | Yes |
-| < 0.1 | No (never published) |
+| The latest release | Yes |
+| Older releases | No: please update first |
 
 ## Threat model (summary)
 
@@ -31,8 +31,7 @@ Flutter Intercept is a **local debugging tool**. It runs a man-in-the-middle HTT
 makes Flutter/Dart apps that you launch from VS Code send their `dart:io` traffic through it. The protections
 below come from the design in [`docs/CONTRACTS.md`](docs/CONTRACTS.md) and the fixes for two independent
 reviews, [`docs/REVIEW-1.md`](docs/REVIEW-1.md) and [`docs/REVIEW-2.md`](docs/REVIEW-2.md). The user-facing
-version is in the extension README's
-[Security section](packages/extension/README.md#security).
+version is the guide's [Security page](docs/guide/security.md).
 
 ### What the design protects
 
@@ -97,9 +96,8 @@ launched in intercepted sessions. Protect your user account as you would any dev
 `badCertificateCallback` or `SecurityContext(withTrustedRoots: false)`, and it is intended for a debugging tool.
 With the proxy down, the app's pinning behaves exactly as without the tool.
 
-**Not covered by interception at all:** native HTTP stacks, Flutter web, background isolates, and apps that
-install their own `HttpOverrides` zone. See the extension README's
-[Limitations](packages/extension/README.md#limitations).
+**Not covered, or only in part:** native HTTP stacks, background isolates, Flutter Web on the `web-server` device, and code that
+installs its own `HttpOverrides` zone. See the guide's [Limitations](docs/guide/limitations.md).
 
 ### Out of scope
 

@@ -30,6 +30,8 @@ export class ExchangeStore {
   readonly frameBytes = new Map<string, number>();
   /** Coalesced 'exchange' emits for frames: last emit time and the pending timer, per exchange. */
   readonly emitState = new Map<string, { last: number; timer?: NodeJS.Timeout }>();
+  /** Method and URL as the app sent them, where a breakpoint edit changed them. Not on the exchange: that is shown, exported and given to agents. */
+  readonly sentAs = new Map<string, { method: string; url: string }>();
   /** Ids of read-only records added with record() (CONTRACTS §11.4). */
   readonly records = new Set<string>();
 
@@ -240,6 +242,7 @@ export class ExchangeStore {
     this.sizes.delete(id);
     this.store.delete(id);
     this.frameBytes.delete(id);
+    this.sentAs.delete(id);
     this.records.delete(id);
     const st = this.emitState.get(id);
     if (st) {

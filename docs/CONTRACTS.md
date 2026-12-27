@@ -1714,7 +1714,7 @@ Android Studio ── plugin (Kotlin) ──stdio JSON──▶ node sidecar.js 
 ### 15.3 Packaging
 `./gradlew buildPlugin` produces `flutter-intercept-intellij-<version>.zip` containing the plugin jar and
 `sidecar/sidecar.js` + `sidecar/webview/*` (built by `npm run build -w @flutter-intercept/sidecar` first). Publishing to
-the JetBrains Marketplace is the owner's step (token); `verifyPlugin` must pass for 262.
+the JetBrains Marketplace is the owner's step (token); `verifyPlugin` must pass for 253, 261 and 262 (§28.6).
 
 ### 15.4 Android Studio has no JCEF (as built)
 Android Studio 2026.2 ships neither `com.intellij.ui.jcef` nor a Chromium-enabled JBR (the Flutter plugin uses
@@ -4240,14 +4240,120 @@ export interface WsMockMessage { text?: string; base64?: string; delayMs?: numbe
 - The restart in Android Studio uses the Flutter plugin's own class; it isn't a public API. Missing or changed: the option isn't offered, with one log line.
 - An agent's check gives a running app bad answers: confirmation, the bar with Stop, GET only, and it ends as §26.9 says.
 
-## 28. v0.20.0 (2026-12-26)
+## 28. v0.20.0 — Works for everyone, from the first minute (2026-12-26)
 
-Plan: docs/PLAN.md "v0.20.0". The other sections come with their features.
+Plan and owners: docs/PLAN.md "v0.20.0". No new rule kind, setting or dependency. Nothing here sends anything from the computer.
+
+### 28.1 "Why is there no traffic?" (`extension/src/doctor/**`, pure: no vscode, no Node APIs, no I/O)
+```ts
+export type NoTrafficReason =
+  | 'off' | 'web-off'                                              // settings
+  | 'no-app'                                                       // no debug session runs: not started, or started outside the IDE
+  | 'started-before'                                               // the app runs since before interception was turned on
+  | 'attached' | 'release' | 'test' | 'web-server' | 'own-browser-profile' | 'no-lan' | 'launch-failed' | 'launch-skipped'
+  | 'no-reverse' | 'lan-closed' | 'wrong-device'                   // the app can't reach the proxy
+  | 'bypass' | 'native-client' | 'passthrough'                     // requests were sent, but not through the proxy, or unreadable
+  | 'filtered'                                                     // there is traffic; filters of the panel hide it
+  | 'nothing-sent' | 'unknown';
+export type NoTrafficAction = 'turn-on' | 'turn-on-web' | 'start-app' | 'restart-app' | 'reconnect' | 'clear-filters' | 'show-tunnels' | 'show-log' | 'guide';
+export interface NoTrafficAnswer {
+  reason: NoTrafficReason;
+  certain: boolean;            // false: "maybe"
+  text: string;                // what is wrong, one sentence; ≤ 300 characters, no path, serial, IP, token or query
+  fix?: string;                // what to do, one sentence
+  action?: NoTrafficAction;    // at most one button
+  app?: string;                // name of the app it is about, when several run
+}
+export function explainNoTraffic(facts: NoTrafficFacts): NoTrafficAnswer[];   // ≤ 5, certain ones first; never empty
+```
+- `NoTrafficFacts` is defined by the doctor; the hosts fill it from what they have: settings; the last 10 launches (`InterceptEvent`: result, reason, when); the running sessions (intercepted or not, device kind,
+  web, since when, first request seen); counts of requests, tunnels and native-client requests; `Status.warnings`; the `[flutter_intercept]` notes; and two checks made only when asked (below).
+- `rewrite.ts` gives each `skip` a `code` (the reasons above) next to its text; nothing decides by reading the text. The sidecar passes the code on.
+- **Asked for, never on its own**: two checks run when the user or an agent asks, each ≤ 3 s, a failure is "not known":
+  1. `adb reverse --list` for an Android device whose entry uses `localhost`: our port is missing → `no-reverse`, `reconnect` sets it again.
+  2. the app's own list of HTTP requests over the VM service (`ext.dart.io.getHttpProfile`): requests there that never came through the proxy → `bypass`, with ≤ 3 hosts (host names only); an empty list → `nothing-sent`.
+     The list only has requests from the moment it was turned on: if it was off, `nothing-sent` is never `certain`.
+- One app without traffic beside another with traffic gets its own answer. An answer is `certain` only with evidence for this app; "started in a terminal" is always a "maybe".
+- Shown: in the empty panel as a button "Why is there no traffic?", as the command `flutterIntercept.explainNoTraffic`, in the plugin's tool window through the same panel, and as the agent tool `why_no_traffic {}`
+  (read access; the answers without `action`). Opening the panel runs no check.
+- As built: a timed-out `wait_for_request` and an empty `list_requests` carry a `note` naming `why_no_traffic` when the app sent nothing at all. The agents have 58 tools.
+- As built (REVIEW-20): a request changed at a breakpoint is matched by what the app sent (`InterceptProxy.asAppSent`). A native client that rejects our certificate is `native-client` with a text of its own. `nothing-sent` speaks of the
+  app's list, which DevTools can empty. Each panel's buttons act on the apps of its own answers.
+- `launch-failed` and `launch-skipped` carry the reason's text as today's log line has it, with paths cut to the base name.
+
+### 28.2 First steps
+- VS Code walkthrough `flutterIntercept.start` ("Get started with Flutter Intercept"), 4 steps: run the app (F5), look at a request, answer it yourself (**Mock**), find what broke the app (**App errors**). Each has
+  one picture from `media/walkthrough/` and completes by an event of its own (`onContext:` / `onCommand:`). It is never opened by itself.
+- **Try with sample traffic** in the empty panel and in the walkthrough: `openedTraffic` with `kind: 'sample'`, made of a HAR in the bundle (`media/sample.har`, ≤ 60 KB, only `*.example` hosts, no secrets, no real data).
+  Everything that works on an opened file works on it, and like a file it is apart from live traffic; it closes when the first intercepted session starts. The bar says "Sample traffic, made up".
+
+- As built: VS Code opens a new extension's walkthrough by itself after the installation, unless its `when` is false then: `"when": "flutterIntercept.ready"`, set in `activate`. The steps complete by the context keys
+  `flutterIntercept.sawRequest`, `.sawMock` (the app got a mocked answer) and `.sawAppErrors`. The sample has its own command `flutterIntercept.openSample`; `openSample(text, id)` in `opened/sample.ts`; the controller closes it with `closeSample()`.
+
+### 28.3 Report a request (`extension/src/report/**`, pure)
+- `requestReport(exchange, { errors, app?, redact }): string` → Markdown for a colleague: a title (`GET /v1/me answered 200, and the app failed`), when, method and URL, status, duration, request and response headers that matter
+  (`content-type`, `accept`, `x-request-id` and alike), both bodies, the linked app errors with their reason and source line (relative path), and a cURL command.
+- Redacted always, with the agents' redaction (`agent/redact.ts`), also when that setting is off: URL, headers, bodies, error texts, cURL. Bodies ≤ 4,000 characters each, cut in the middle of nothing but text; binary, uploads and
+  gRPC messages are named with their size. Code fences are longer than any run of backticks in the text; what a server sent can't end them. ≤ 20,000 characters in all.
+- Panel: **Copy ▾ → Report…** opens a dialog with the text, a line "Secrets that were recognised are removed. Read it before you send it.", **Copy** and **Save…**. Nothing is copied before that. Not for tunnels.
+- Agents: `get_request { report: true }` gives the same text instead of the fields.
+
+- As built: `requestReport(e, { errors?, app?, rule?, file?, projectRoots? })` without a `redact` switch: it can't be turned off. Headers that aren't on a known list are named without their value, also in the cURL command.
+  WebSocket and gRPC get no cURL command. Request ids stay. A made-up or changed answer is said at the top.
+- As built, agents: `report: true` returns `{ id, report }` and excludes `snippet` and `compareWith`. Once an agent or a rule had a part in the traffic, the report is made from the already redacted request: a report blanks a secret
+  wherever it is repeated, which would confirm a guess (REVIEW-4 #1). A value hidden only because of its neighbour is put back into what an agent sends only while it stays hidden there.
+
+### 28.4 Resilience check: `wrong-types` and `broken-json` (amends §26.9)
+- `FAULT_CASES` = `'error-500' | 'unauthorized' | 'timeout' | 'offline' | 'empty' | 'null-fields' | 'wrong-types' | 'broken-json'`; in the table after `null-fields`; `unauthorized` still runs last.
+- `wrong-types`: the scope of `null-fields` (fields of the object, or of the objects in a top-level list), one run, ≤ 20 fields: text → `1`, number → `"text"`, true / false → `"text"`, list → `{}`, object → `[]`; null stays. Types come from the
+  recorded answers; a field that is a text in one and a number in another is left alone. No field to change: `not-applicable`. A rule of the user, a replay: as for `null-fields`, no server is asked.
+- `broken-json`: status 200, `content-type: application/json; charset=utf-8`, body `{"resilienceCheck": [1, 2,` (a text that ends too early). Always made up here.
+- Both are on by default. The dialog says how many tests the choice makes, at most, before **Start**. Agents: both in `cases`.
+- An error of either is linked by what it says: a type error by the changed field (§26.3 `value`), a `FormatException` by its quote of the text.
+- As built: with real answers only fields that had a value in every object of the ≤ 5 newest answers are changed (the proxy's `set` also writes over null and missing fields); none: `not-applicable`. Recorded answers keep
+  their nulls. Dio's "Unexpected end of input (at offset N)" quotes nothing: it is linked by the exact length and the cut JSON, with the evidence `quote`. The count of tests stands next to **Start** ("At most 40 tests: …").
+  A list read by number on a Map is reported as expected `List`, actual `Map`.
 
 ### 28.5 Systems
-- `.github/workflows/systems.yml`: unit tests on Windows; the packaged extension in a real VS Code with Dart-Code on Windows and Linux: a Dart program and the demo app on the desktop. While it is a trial its failure doesn't count.
-  When it passes, the Windows unit tests move to `ci.yml` and count.
-- A file's owner-only mode (0600) has no effect on Windows: the CA key and tokens there are protected by the user profile's own access list.
+- `.github/workflows/ci.yml` runs the unit tests on Windows too, and they count. `systems.yml`: the packaged extension in a real VS Code with Dart-Code on Windows and Linux: a Dart program and the demo app
+  on the desktop; its failure doesn't turn a commit's CI red.
+- A file's owner-only mode (0600) has no effect on Windows: the CA key and tokens there are protected by the user profile's own access list, which is said in the README.
 
 - Paths (`extension/src/source/paths.ts`): both sides of an "is it inside the project" check go through `realPathSync` and are compared with `isInside` / `samePath`, which ignore case only on Windows (VS Code writes `d:`, the
   real path is `D:`); keys made of paths use `pathKey`. Paths in output use `/`, except absolute paths as the user gave them.
+
+### 28.6 Android Studio and IntelliJ
+- One zip from the lowest build that compiles, verifies and was run (`pluginSinceBuild`); docs/spikes/older-ides.md has the evidence. Otherwise 262 stays.
+- As built: from 253 (Android Studio 2025.3). `verifyPlugin` against 253, 261 and 262, and a real run in each.
+- `init.capabilities` gains `allSessions?: true` (the plugin tells about apps that aren't intercepted too) and `noTrafficActions?: ('turn-on-web' | 'start-app' | 'restart-app' | 'show-log' | 'guide')[]`; an
+  older plugin sends neither, and then those answers have no button.
+- Plugin → sidecar: `launchSkipped { launchId, code?, reason?, program?, deviceId?, deviceKind?, deviceName? }` before that launch's `sessionStarted`; the same `launchId` replaces what was known.
+  `sessionStarted` / `sessionEnded` also for apps that run without us. After a restart of the sidecar the plugin tells about all running apps again; those that were intercepted are `started-before`.
+- Sidecar → plugin: `noTrafficAction { action, sessionId? }`; `restart-app` needs `sessionId`. `turn-on-web` is `settingsChanged { webEnabled: true }`, which the plugin keeps. The guide's address is a constant on both
+  sides (`NoTrafficActions.kt`, `ui/noTraffic.ts`): never one that a message brings.
+
+### 28.7 README
+- The README of the extension: ≤ 200 lines: what it is, first steps, the features with a picture each, what was tested where, limits in short, links. The long text moves to `docs/guide/*.md` by subject without losing a fact; every
+  heading of 0.19.0 has a place there, checked by a script. The film: ≤ 30 s, made from the panel with made-up data, a GIF or WebP ≤ 5 MB outside of the package.
+
+### 28.8 Messages (amends §4; both `protocol.ts`)
+```ts
+// host → webview
+| { type: 'noTraffic'; answers: NoTrafficAnswer[] }
+| { type: 'report'; id: string; markdown: string }
+// webview → host
+| { type: 'explainNoTraffic' }
+| { type: 'noTrafficAction'; action: NoTrafficAction }   // 'clear-filters' and 'show-tunnels' stay in the panel
+| { type: 'openSample' }
+| { type: 'makeReport'; id: string }                     // ids of live and opened traffic
+| { type: 'saveReport'; id: string }                     // the host makes the text again; the panel's isn't trusted
+// changed: OpenedFile.kind: 'har' | 'recording' | 'sample'; FAULT_CASES (§28.4)
+```
+
+- As built: `saveReport` is answered by `bodySaved`, without a `name` when cancelled. The panel waits 8 s for `noTraffic` and 5 s for the sample, then says so; a late answer still counts. The question is also offered when filters hide
+  everything. When the host closes the sample, a notice says why.
+
+### 28.9 Risks
+- A wrong "certain" answer sends people in the wrong direction: `certain` needs evidence, and each reason has a test where it must *not* be named.
+- A report is made to be sent: redaction can miss a secret in free text, so the text is always shown first and says so.
+- `wrong-types` and `broken-json` can stop an app that doesn't catch errors: as before only for the endpoints that were picked, with the bar and **Stop**.

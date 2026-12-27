@@ -19,7 +19,7 @@ import { packagedSmoke } from './packaged';
  * schema converts to JSON Schema, validates good input and rejects bad input on the Zod 4 paths.
  */
 /** CONTRACTS §22.11, §23.5, §26.12 (list_app_errors), §27.3 and §27.4. */
-const EXPECTED_TOOLS = 57;
+const EXPECTED_TOOLS = 58;
 
 async function mcpSmoke(): Promise<string> {
   const calls: string[] = [];

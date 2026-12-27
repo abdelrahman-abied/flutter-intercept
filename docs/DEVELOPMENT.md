@@ -139,7 +139,8 @@ It uses port 8899 by default, and exit code 0 means every check passed.
 ## Android Studio / IntelliJ plugin
 
 `packages/sidecar` (Node, `npm run build -w @flutter-intercept/sidecar` → `dist/sidecar.js` + `dist/webview/`) and
-`packages/intellij` (Kotlin, Gradle wrapper; Java 25 from Android Studio's JBR). See
+`packages/intellij` (Kotlin, Gradle wrapper; built with Android Studio 2026.2 and its JBR, Java 25, for builds from 253 on,
+which run Java 21: [docs/spikes/older-ides.md](spikes/older-ides.md)). See
 [packages/intellij/README.md](../packages/intellij/README.md#build-from-source). Platform tests share one sandbox:
 don't run two Gradle test runs at once.
 

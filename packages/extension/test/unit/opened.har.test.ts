@@ -189,9 +189,9 @@ describe('our own fields, from a file written by hand', () => {
     const name = '/a-screen-name-long-enough';
     const before = process.memoryUsage().heapUsed;
     const kept: (string | undefined)[] = [];
-    for (let i = 0; i < 60; i++) kept.push(screenOf(JSON.parse(`"${name}?${String(i).repeat(1_000_000)}"`)));
+    for (let i = 100; i < 200; i++) kept.push(screenOf(JSON.parse(`"${name}?${String(i).repeat(1_000_000)}"`)));
     expect(new Set(kept)).toEqual(new Set([name]));
-    expect(process.memoryUsage().heapUsed - before).toBeLessThan(60e6);
+    expect(process.memoryUsage().heapUsed - before).toBeLessThan(150e6); // kept: 300 MB; what isn't collected yet counts too
   });
 
   it('marks of a message count only as `true`', () => {

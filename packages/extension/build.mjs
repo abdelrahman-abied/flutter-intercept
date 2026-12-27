@@ -93,9 +93,10 @@ const mcpBundlePlugin = {
  * comparing, launch times, agent inputs): 3 060 000 while the release was built, then 3 035 000 (3 015 182 measured +
  * 20 KB, docs/PERF-7.md). 0.18.0 (CONTRACTS §26.11): 2 624 000, the MCP server moved to dist/mcp.js
  * (2 603 718 and 567 545 measured + 20 KB). 0.19.0 (CONTRACTS §27): 2 718 000 and 598 000
- * (2 697 279 and 577 549 measured + 20 KB).
+ * (2 697 279 and 577 549 measured + 20 KB). 0.20.0 (CONTRACTS §28: the reasons for no traffic, the report, the sample):
+ * 2 777 000 (2 756 986 measured + 20 KB).
  * Raise them again only on purpose. */
-const MAX_EXTENSION_BYTES = 2_718_000;
+const MAX_EXTENSION_BYTES = 2_777_000;
 const MAX_MCP_BYTES = 598_000;
 function assertBudget(metafile, outfile, max) {
   const out = Object.entries(metafile.outputs).find(([k]) => k.endsWith(outfile));

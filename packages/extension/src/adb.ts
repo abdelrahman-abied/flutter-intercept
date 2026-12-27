@@ -165,6 +165,25 @@ export async function adbReverse(port: number, deviceId: string | undefined, opt
   return result;
 }
 
+/**
+ * CONTRACTS §28.1, only when somebody asks why there is no traffic: whether `localhost:<port>` on the device still leads to `port`
+ * here. Changes nothing. Undefined: nobody can tell (no adb, no such device, no answer in time, or the port leads somewhere else).
+ */
+export async function adbReverseState(port: number, deviceId: string, opts: Pick<AdbOptions, 'exec' | 'adbPath' | 'timeoutMs'> = {}): Promise<'ok' | 'missing' | undefined> {
+  try {
+    const adb = opts.adbPath === null ? undefined : opts.adbPath ?? locateAdb();
+    if (!adb) return undefined;
+    const { stdout } = await (opts.exec ?? defaultExec)(adb, ['-s', deviceId, 'reverse', '--list'], opts.timeoutMs ?? 2500);
+    for (const line of stdout.split(/\r?\n/)) {
+      const m = /(?:^|\s)tcp:(\d{1,5})\s+(\S+)/.exec(line.trim());
+      if (m && Number(m[1]) === port) return m[2] === `tcp:${port}` ? 'ok' : undefined;
+    }
+    return 'missing';
+  } catch {
+    return undefined;
+  }
+}
+
 function errorText(e: unknown): string {
   const any = e as { stderr?: string; message?: string };
   return (any?.stderr || any?.message || String(e)).toString().trim();

@@ -17,7 +17,7 @@
 
 ## Docs
 
-- [ ] User-visible change documented in `packages/extension/README.md` and/or `packages/extension/CHANGELOG.md`
+- [ ] User-visible change documented in `docs/guide/` and/or `packages/extension/CHANGELOG.md`
 - [ ] Measured results recorded in `docs/spikes/*.md` (if applicable)
 
 ## Hygiene

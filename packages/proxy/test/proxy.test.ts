@@ -281,6 +281,24 @@ describe('request breakpoints', () => {
     expect(echo.headers['content-length']).toBe(String(Buffer.byteLength('edited body ✓')));
     const [done] = (await settled(proxy));
     expect(done).toMatchObject({ state: 'completed', method: 'POST', url: `${up.httpsUrl}/echo?edited=1`, requestBody: { text: 'edited body ✓' } });
+    // REVIEW-20 #2.1: what the app asked for can still be told, but it isn't on the exchange
+    expect(proxy.asAppSent(done)).toMatchObject({ id: done.id, method: 'GET', url: `${up.httpsUrl}/json` });
+    expect(JSON.stringify(proxy.getExchanges())).not.toContain(`${up.httpsUrl}/json`);
+    proxy.clear();
+    expect(proxy.asAppSent(done)).toBe(done);
+  });
+
+  it('REVIEW-20 #2.3: a plain-http address with a name and password, as Dart sends it to a proxy', async () => {
+    const ask = (target: string) =>
+      new Promise<string>((resolve, reject) => {
+        const s = net.connect(proxy.port, '127.0.0.1', () => s.write(`GET ${target} HTTP/1.1\r\nhost: ${new URL(target).host}\r\nauthorization: Basic am9lOnB3\r\nconnection: close\r\n\r\n`));
+        let out = '';
+        s.on('data', (d) => (out += String(d))).on('close', () => resolve(out)).on('error', reject);
+      });
+    const host = new URL(up.httpUrl).host;
+    expect(await ask(`http://joe:p%40w@${host}/echo?mail=a@b.example`)).toMatch(/^HTTP\/1\.1 200 [^]*am9lOnB3/);
+    expect(await ask(`http://${host}/echo?mail=a@b.example`)).toMatch(/^HTTP\/1\.1 200 /);
+    expect((await settled(proxy)).map((e) => e.url)).toEqual([`${up.httpUrl}/echo?mail=a@b.example`, `${up.httpUrl}/echo?mail=a@b.example`]);
   });
 
   it('sets pausedAt / pauseDeadline while paused and clears them after', async () => {

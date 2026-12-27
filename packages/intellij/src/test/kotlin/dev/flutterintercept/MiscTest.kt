@@ -26,7 +26,9 @@ class MiscTest {
             LaunchPlan.Rewrite("/p/.dart_tool/flutter_intercept/main.dart", listOf("--dart-define=FLUTTER_INTERCEPT_PROXY=127.0.0.1:8899"), "note"),
             InterceptSidecarImpl.parsePlan(obj("""{"kind":"rewrite","program":"/p/.dart_tool/flutter_intercept/main.dart","additionalArgs":["--dart-define=FLUTTER_INTERCEPT_PROXY=127.0.0.1:8899"],"note":"note"}""")),
         )
-        assertEquals(LaunchPlan.Skip("web-server device"), InterceptSidecarImpl.parsePlan(obj("""{"kind":"skip","reason":"web-server device"}""")))
+        assertEquals(LaunchPlan.Skip("web-server device", "web-server"), InterceptSidecarImpl.parsePlan(obj("""{"kind":"skip","reason":"web-server device","code":"web-server"}""")))
+        assertEquals(LaunchPlan.Skip("x", "launch-skipped"), InterceptSidecarImpl.parsePlan(obj("""{"kind":"skip","reason":"x"}""")))
+        assertEquals("launch-failed", (InterceptSidecarImpl.parsePlan(null) as LaunchPlan.Skip).code)
         assertTrue(InterceptSidecarImpl.parsePlan(obj("""{"kind":"rewrite"}""")) is LaunchPlan.Skip)
         assertTrue(InterceptSidecarImpl.parsePlan(obj("""{"kind":"other"}""")) is LaunchPlan.Skip)
         assertTrue(InterceptSidecarImpl.parsePlan(null) is LaunchPlan.Skip)

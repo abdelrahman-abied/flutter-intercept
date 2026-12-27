@@ -94,7 +94,10 @@ export function invocationMessage(tool: ToolName, input: unknown): string {
       return i.url || i.method || i.status ? `Listing captured requests matching ${m}${plain(i.url)}${i.status ? ` (${i.status})` : ''}` : 'Listing captured requests';
     case 'list_app_errors':
       return "Reading the app's errors";
+    case 'why_no_traffic':
+      return 'Finding out why there is no traffic';
     case 'get_request':
+      if (i.report) return `Writing a report about request ${plain(i.id)}`;
       return i.compareWith ? `Comparing request ${plain(i.id)} with ${plain(i.compareWith)}` : `Reading request ${plain(i.id)}`;
     case 'wait_for_request': {
       const secs = Math.round(Math.min(Number(i.timeoutMs ?? 30_000) || 30_000, 120_000) / 1000);

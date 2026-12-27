@@ -74,6 +74,7 @@ import { ruleFromExchange } from '@flutter-intercept/proxy/rules';
 import { pathError } from '../agent/paths';
 import { decodeSample, defaultFixtureName, FINAL_STATES, defaultModelName, fixtureSamples, isCheckable, modelSamples, redactExchange, routeOf, testPackageFor } from '../agent/samples';
 import type { CodegenService, GeneratedFile } from '../codegen/types';
+import type { AskedBy, HostAction, NoTraffic } from '../debug/noTraffic';
 import type { ContractResult, ContractService } from '../contract/types';
 import type { AuthAnalysis } from '../analysis/types';
 import type { Recording, RecordingService } from '../recordings/types';
@@ -88,6 +89,8 @@ import { BODY_CUT_WARNING, BODY_SAVE_CONFIRM, bodyFileOf, dropLink, nodeGitFs, P
 import { createViewHandlers, type ViewHandlers } from './handlers';
 import { isCheckRuleId } from '../faults';
 import { isOpenedId, openRecording, parseHar, type OpenedFile, type OpenedTraffic } from '../opened';
+import { openSample } from '../opened/sample';
+import { reportFileName, requestReport } from '../report';
 import type { AppErrors } from './appErrors';
 import { BodySearches } from './bodies';
 import { FaultCheck } from './faultCheck';
@@ -97,7 +100,7 @@ import type { ClientCertUi } from './clientCertUi';
 import type { MockCollectionsHost } from '../mocks/service';
 import type { AgentCheck } from '../agent/shared';
 import type { AppList } from './apps';
-import type { AgentStatus, AuthFlowSummary, ContractSummary, ExportFormat, GrpcDecoded, GrpcStatus, HostMsg, SessionWarning, Status, TrafficIssue, ViewMsg } from './protocol';
+import type { AgentStatus, AuthFlowSummary, ContractSummary, ExportFormat, GrpcDecoded, GrpcStatus, HostMsg, NoTrafficAnswer, SessionWarning, Status, TrafficIssue, ViewMsg } from './protocol';
 
 export type { GrpcDecoded, GrpcDecodedMessage, GrpcStatus } from './protocol';
 import { fail, validateNetworkProfile, validateRule, validateRules, expireTokenRule } from './validate';
@@ -341,6 +344,8 @@ export interface ControllerDeps {
   // ---- CONTRACTS §26 (v0.18.0). All optional: without them the matching messages answer with an `error`.
   /** §26.2: the app-error service (src/ui/appErrors.ts); the host feeds it, the controller shows and clears it. */
   appErrors?: AppErrors;
+  /** CONTRACTS §28.2: the text of `media/sample.har`. */
+  readSample?: () => Promise<string>;
   /** §26.4: opens a stack frame in an editor through the same checks as `openSource`. */
   openStackFrame?: (frame: StackFrame) => Promise<unknown>;
   /** §26.7: the IDE's picker for a HAR file; undefined = cancelled. */
@@ -357,6 +362,10 @@ export interface ControllerDeps {
   // ---- CONTRACTS §27 (v0.19.0). Optional: without it no `apps` message, and no check for one app alone.
   /** §27.2: the apps of the sessions (src/ui/apps.ts); the host feeds it. */
   apps?: AppList;
+
+  // ---- CONTRACTS §28 (v0.20.0). Optional: without it nobody can say why there is no traffic.
+  /** §28.1: src/debug/noTraffic.ts; the host feeds it. */
+  noTraffic?: Pick<NoTraffic, 'explain' | 'act' | 'cleared'>;
 
   // ---- CONTRACTS §16.4 (v0.10.0). Optional: without it gRPC messages are shown raw only where possible.
   /** The gRPC schema service (src/grpc/service.ts `createGrpcSchemaService`); its `onDidChange` re-broadcasts status. */
@@ -949,10 +958,26 @@ export class InterceptController {
     return g ? (e) => decodeGrpcMessages(e, g).messages.map((m) => (m.via === 'schema' ? m.json : undefined)) : undefined;
   }
 
+  /**
+   * CONTRACTS §28.1: why no requests arrive, for the panel, the command and the agents' `why_no_traffic`. Never called on its own: it
+   * asks adb and the running apps, ≤ 3 s. Certain answers first, never empty.
+   */
+  async whyNoTraffic(by: AskedBy = 'agent', asker?: Sink): Promise<NoTrafficAnswer[]> {
+    if (!this.deps.noTraffic) throw new Error('This is not available here.');
+    return this.deps.noTraffic.explain(by, asker);
+  }
+
+  /** The button of an answer that `by` got. */
+  async noTrafficAction(action: HostAction, by: AskedBy, asker?: Sink): Promise<void> {
+    if (!this.deps.noTraffic) throw new Error('This is not available here.');
+    await this.deps.noTraffic.act(action, by, asker);
+  }
+
   /** Also used by the `flutterIntercept.clear` command. */
   clear(): void {
     this.check?.stop(); // before the traffic goes: it ends a request that still waits for its bad answer
     this.deps.appErrors?.clear();
+    this.deps.noTraffic?.cleared();
     this.deps.host.clear();
     this.pending.clear();
     this.removed.clear();
@@ -1380,6 +1405,52 @@ export class InterceptController {
   async openRecordingFile(id: string): Promise<void> {
     const rec = await this.recordingsOrThrow().recordings.load(id);
     this.showOpened((fileId) => openRecording(rec, fileId));
+  }
+
+  private sampleClosed = 0;
+
+  /** CONTRACTS §28.2: the made-up traffic; once, however often it is asked for. */
+  async openSample(reply?: Sink): Promise<void> {
+    if (!this.deps.readSample) throw new Error('The sample traffic is not available here.');
+    const closed = this.sampleClosed;
+    const text = await this.deps.readSample();
+    if (closed !== this.sampleClosed) throw new Error('An app was started meanwhile, so the sample traffic stays closed.');
+    if (!this.opened.files().some((f) => f.kind === 'sample')) this.showOpened((id) => openSample(text, id));
+    else if (reply) this.sendOpenedTraffic(reply); // a panel that asks doesn't have it, or not any more
+  }
+
+  /** CONTRACTS §28.2: real traffic is coming. */
+  closeSample(): void {
+    this.sampleClosed++;
+    for (const f of this.opened.files()) if (f.kind === 'sample') this.closeTrafficFile(f.id);
+  }
+
+  /** @internal (handlers) CONTRACTS §28.3: made anew each time, never taken from the panel. */
+  reportOf(id: string): string {
+    const ex = this.exchangeOrThrow(id);
+    const file = this.opened.files().find((f) => id.startsWith(`open-${f.id}-`));
+    const apps = this.deps.apps?.list() ?? [];
+    const root = this.deps.projectRoot?.();
+    return requestReport(ex, {
+      errors: file ? [] : this.deps.appErrors?.errors(),
+      ...(apps.length > 1 ? { app: apps.find((a) => a.app === ex.app)?.name } : {}),
+      ...(file ? { file } : { rule: this.deps.host.getRules().find((r) => r.id === ex.matchedRuleId) }),
+      ...(root ? { projectRoots: [root] } : {}),
+    });
+  }
+
+  /** @internal (handlers) */
+  async saveReport(id: string): Promise<string | undefined> {
+    if (!this.deps.saveBytes) throw new Error('Saving a report is not available here.');
+    if (this.savingBody) throw new Error('A file is already being saved. Finish that dialog first.');
+    const [name, text] = [reportFileName(this.exchangeOrThrow(id)), this.reportOf(id)];
+    this.savingBody = true;
+    try {
+      const file = await this.deps.saveBytes(name, Buffer.from(text, 'utf8'));
+      return file && path.basename(file);
+    } finally {
+      this.savingBody = false;
+    }
   }
 
   /** @internal (handlers) */

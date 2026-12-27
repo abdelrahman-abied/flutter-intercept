@@ -404,6 +404,7 @@ export class HttpEdits {
     if (!edit || isEmptyEdit(edit)) return undefined;
     const result: CallbackRequestResult = {};
 
+    if (edit.method || edit.url) this.px.book.sentAs.set(ex.id, { method: ex.method, url: ex.url });
     if (edit.method) {
       result.method = edit.method.toUpperCase();
       ex.method = result.method;

@@ -5,6 +5,7 @@ import { render } from 'preact';
 import { act } from 'preact/test-utils';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../src/components/App';
+import { caseLabel } from '../src/faults';
 import { FAULT_CASES } from '../src/protocol';
 import type { AppError, Exchange, FaultRun, HostMsg, OpenedFile, Rule, ViewMsg, WsEdit } from '../src/protocol';
 import type { Host } from '../src/host';
@@ -577,13 +578,21 @@ describe('resilience check (§26.9)', () => {
     await emit(ENDPOINTS());
     expect((button('Start') as HTMLButtonElement).disabled).toBe(true);
     expect(button('Start').title).toBe('Choose at least one endpoint');
+    // CONTRACTS §28.4: how many tests the choice makes at most, before Start; there from the beginning, or a screen reader is silent
+    const total = $('.check-total')!;
+    expect([total.getAttribute('role'), text(total)]).toEqual(['status', 'Choose at least one endpoint.']);
+    expect($$('.check-cases label').map((l) => [text(l), l.querySelector('input')!.checked])).toEqual(FAULT_CASES.map((c) => [caseLabel(c), true]));
     await click(box(/^GET \/v1\/me/));
+    expect(text(total)).toBe('At most 8 tests: 1 endpoint × 8 bad answers.');
     await click(box(/^Offline/));
     await click(box(/^Restart the app/));
-    await click(button('Start (5 tests)'));
+    expect(text(total)).toMatch(/^At most 7 tests: 1 endpoint × 7 bad answers/);
+    await click(button('Start'));
     expect(sent('startFaultRun')).toEqual([{ type: 'startFaultRun', endpoints: ['k1'], cases: FAULT_CASES.filter((c) => c !== 'offline'), restart: true }]);
     await click(box(/^All 2/));
-    expect(button(/^Start/).textContent).toContain('(10 tests)');
+    expect(text(total)).toMatch(/^At most 14 tests: 2 endpoints × 7 bad answers/);
+    for (const c of FAULT_CASES) if (c !== 'offline') await click(box(new RegExp(`^${caseLabel(c)}`)));
+    expect([text(total), (button('Start') as HTMLButtonElement).disabled]).toEqual(['Choose at least one bad answer.', true]);
   });
 
   it('a cell whose app error is gone opens nothing, and says so (REVIEW-18 part 2, #7)', async () => {

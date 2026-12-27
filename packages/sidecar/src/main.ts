@@ -25,6 +25,12 @@ export function defaultWebviewDir(): string {
   return candidates.find((d) => fs.existsSync(path.join(d, 'webview.js'))) ?? candidates[0];
 }
 
+/** CONTRACTS §28.2: beside the bundle; in the repository, the extension's. */
+export function sampleFile(): string {
+  const candidates = [path.join(__dirname, 'sample.har'), path.join(__dirname, '..', '..', 'extension', 'media', 'sample.har')];
+  return candidates.find((f) => fs.existsSync(f)) ?? candidates[0];
+}
+
 export function main(): void {
   const writeLog = (line: string) => process.stderr.write(`${new Date().toISOString()} ${line.replace(/[\r\n]+/g, ' ')}\n`);
   // stdout carries the protocol only: anything a bundled module prints goes to stderr instead.
@@ -68,6 +74,7 @@ export function main(): void {
     },
     version: sidecarVersion(),
     webviewDir: defaultWebviewDir(),
+    readSample: () => fs.promises.readFile(sampleFile(), 'utf8'),
   });
   process.on('unhandledRejection', (e) => host?.log(`unhandled rejection: ${(e as Error)?.stack ?? e}`));
   process.on('uncaughtException', (e) => host?.log(`uncaught exception: ${e?.stack ?? e}`));

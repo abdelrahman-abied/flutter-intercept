@@ -2,7 +2,7 @@
  * Agent tools: mock from a collection (CONTRACTS §21.10). Reads go through the agent's redaction; writes are the
  * service's own (workspace-relative files inside the workspace only, no copying, no dialogs, no removal).
  */
-import { isOpaqueToken, isSensitiveField, REDACTED, redactBodyText, redactHeaders, redactUrl } from '../redact';
+import { isOpaqueToken, isSensitiveField, REDACTED, redactBodyText, redactHeaders, redactString, redactUrl } from '../redact';
 import { exampleDiff } from '../../mocks/core';
 import type { ToolInput } from '../schema';
 import { AgentToolError, ToolResult } from '../types';
@@ -59,7 +59,7 @@ function queryView(ag: AgentViews, q: Record<string, string> | undefined): Recor
   if (!q || !ag.redact) return q;
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(q)) {
-    Object.defineProperty(out, k, { value: isSensitiveField(k) || isOpaqueToken(v) ? REDACTED : v, enumerable: true, writable: true, configurable: true });
+    Object.defineProperty(out, k, { value: isSensitiveField(k) || isOpaqueToken(v) ? REDACTED : redactString(v, k), enumerable: true, writable: true, configurable: true });
   }
   return out;
 }
@@ -101,12 +101,14 @@ export function getCollection(ag: AgentViews, i: ToolInput<'get_collection'>): T
     throw toolError(e);
   }
   const f = i.filter?.toLowerCase();
-  const matching = f ? all.filter((e) => `${e.method} ${e.url} ${e.name} ${e.folder.join('/')}`.toLowerCase().includes(f)) : all;
+  const urlOf = (e: { url: string }) => (ag.redact ? redactUrl(e.url) : e.url);
+  // REVIEW-20 #12: in what is shown, or `total` would confirm a guess
+  const matching = f ? all.filter((e) => `${e.method} ${urlOf(e)} ${e.name} ${e.folder.join('/')}`.toLowerCase().includes(f)) : all;
   // REVIEW-15 #5: keys, URLs and example query values through the agent redaction
   const endpoints = matching.slice(0, i.limit).map((e) => ({
     ...e,
     key: ag.endpointKeyView(e.key),
-    url: ag.redact ? redactUrl(e.url) : e.url,
+    url: urlOf(e),
     examples: e.examples.map((x) => (x.query ? { ...x, query: queryView(ag, x.query) } : x)),
     ...(e.drift ? { drift: driftView(ag, e.drift) } : {}),
   }));

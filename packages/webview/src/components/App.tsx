@@ -8,13 +8,14 @@ import { agentLine } from '../util';
 import { FALLBACK_LABEL, pendingApprovalText, INSECURE_TITLE, SHARED_FILE } from '../scenarios';
 import { clientCertSummary, fromVsCodeProxy, passthroughSummary, upstreamLabel, upstreamTitle } from '../connection';
 import {
-  exchangeById, filterExchanges, hasActiveFilters, hiddenBrowserCount, initialState, isProfileActive, pausedCount, profileDetails, profileLabel, reducer,
+  exchangeById, filterExchanges, hasActiveFilters, initialState, isProfileActive, pausedCount, profileDetails, profileLabel, reducer,
   shownExchanges, shownFile, toPersisted, visibleWarnings, type Persisted, type State,
 } from '../state';
 import { Button, useNow } from './bits';
 import { BodyRequests, BodySearchNote } from './BodyPreview';
 import { DetailPane } from './DetailPane';
 import { Composer } from './Editors';
+import { EmptyList, EmptyState } from './EmptyPanel';
 import { Icon } from './Icon';
 import { AuthFlowsView } from './AuthFlowsView';
 import { CollectionsView } from './CollectionsView';
@@ -22,10 +23,10 @@ import { FileBar } from './OpenedFile';
 import { RecordingsView } from './RecordingsView';
 import { FaultBar } from './Resilience';
 import { RulesView } from './RulesView';
-import { inIde, Toolbar } from './Toolbar';
+import { ReportDialog } from './Report';
+import { Toolbar } from './Toolbar';
 import { TrafficList } from './TrafficList';
 import { GrpcProblemBanner, SimTrustBanner } from './GrpcViews';
-import { bodySearching } from '../state/bodies';
 import { grpcStatusSummary, simTrustSummary } from '../grpc';
 
 const NOTICE_MS = 8000;
@@ -105,6 +106,7 @@ export function App({ host }: { host: Host }) {
         }} />}
         <StatusLine certsOpen={certsOpen} onToggleCerts={() => setCertsOpen(!certsOpen)} />
         <CertDialog />
+        <ReportDialog />
       </div>
     </AppContext.Provider>
   );
@@ -169,56 +171,6 @@ function TrafficView() {
   );
 }
 
-function EmptyList() {
-  const { state, dispatch } = useApp();
-  const all = shownExchanges(state);
-  const hidden = hiddenBrowserCount(all, state.filters);
-  const filtered = hasActiveFilters(state.filters);
-  if (bodySearching(state)) return <BodySearchNote />;
-  if (!all.length) return <div class="empty small"><p>{shownFile(state) ? 'This file holds no request that can be shown.' : 'No traffic yet.'}</p></div>;
-  return (
-    <div class="empty small">
-      <p>
-        {filtered ? 'No exchanges match the filters.' : 'Only browser traffic so far.'}
-        {hidden > 0 && ` ${hidden} browser-internal exchange${hidden === 1 ? ' is' : 's are'} hidden.`}
-      </p>
-      {filtered && <Button onClick={() => dispatch({ type: 'clearFilters' })}>Clear filters</Button>}
-      {hidden > 0 && <Button onClick={() => dispatch({ type: 'setFilters', patch: { showBrowser: true } })}>Show browser traffic</Button>}
-    </div>
-  );
-}
-
-function EmptyState() {
-  const { state, post } = useApp();
-  const { status, connected } = state;
-  return (
-    <div class="empty">
-      <h2>No traffic yet</h2>
-      {inIde()
-        ? <p class="lead">Run or debug your Flutter app from the IDE — traffic appears here.</p>
-        : <p class="lead">Press <kbd>F5</kbd> to run your Flutter app — traffic appears here.</p>}
-      <p class="muted">
-        No code changes needed: Flutter Intercept routes the app's <code>dart:io</code> HTTP (Dio, http, HttpClient) through
-        a local proxy while you debug.
-      </p>
-      <p class="muted">
-        {!connected
-          ? (inIde() ? 'Connecting to Flutter Intercept…' : 'Connecting to the extension…')
-          : status.proxyRunning
-            ? `Proxy listening on port ${status.port ?? '?'} · ${status.sessions} debug session${status.sessions === 1 ? '' : 's'}.`
-            : 'The proxy starts with your first Flutter debug session.'}
-      </p>
-      <p class="muted">
-        Or read a file: <button type="button" class="link" onClick={() => post({ type: 'openTrafficFile' })}>open a HAR file</button> from
-        a colleague, a browser or an earlier export.
-      </p>
-      {connected && !status.interceptEnabled && (
-        <p class="msg warn">Interception is off — turn it on in the toolbar, then restart the app (F5).</p>
-      )}
-    </div>
-  );
-}
-
 function StatusLine({ certsOpen, onToggleCerts }: { certsOpen: boolean; onToggleCerts: () => void }) {
   const { state } = useApp();
   const { status, filters, connected } = state;
@@ -251,7 +203,7 @@ function StatusLine({ certsOpen, onToggleCerts }: { certsOpen: boolean; onToggle
       <span>Intercept {status.interceptEnabled ? 'on' : 'off'}</span>
       <span>
         {exchanges.length} exchange{exchanges.length === 1 ? '' : 's'}
-        {file && ' in the opened file'}
+        {file && (file.file.kind === 'sample' ? ' in the sample' : ' in the opened file')}
         {hasActiveFilters(filters) || shown !== exchanges.length ? ` (${shown} shown)` : ''}
       </span>
       {paused > 0 && <span class="warn-text">{paused} paused</span>}

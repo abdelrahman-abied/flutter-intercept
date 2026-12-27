@@ -6,13 +6,16 @@ import { appRuns, beforeRestart } from '@flutter-intercept/proxy/runs';
 import { buildHar, writeHar } from '../har';
 import { decodeGrpcMessages } from '../../grpc/service';
 import { exchangeDiffTexts } from '../../recordings/exchangeDiff';
+import { reportRefusal, requestReport } from '../../report';
 import { unifiedDiff } from '../lineDiff';
-import { FINAL_STATES } from '../samples';
+import { redactFrameText, redactLogLine, redactMockFrameText } from '../redact';
+import { FINAL_STATES, redactExchange } from '../samples';
 import type { ToolInput } from '../schema';
 import { bodyShape } from '../shape';
 import { AgentToolError, ToolResult } from '../types';
 import { MAX_COMPARE_BYTES, MAX_FRAME_RESULT_CHARS, agentState, bodyBytes, isAgentPaused, isWsMocked } from '../shared';
 import type { StatusFilter, ExchangeFilter } from '../shared';
+import type { AppErrorView } from '../appErrors';
 import type { AgentViews } from '../views';
 import type { ToolHandlers } from './types';
 
@@ -70,6 +73,7 @@ export async function listRequests(ag: AgentViews, i: ToolInput<'list_requests'>
     .filter((e) => (i.app === undefined || e.app === i.app) && (!members || members.has(e.id)) && !before?.has(e) && keep(e) && (i.state === undefined || agentState(e) === i.state) && (i.slowerThanMs === undefined || (e.durationMs !== undefined && e.durationMs > i.slowerThanMs)))
     .sort((a, b) => b.startedAt - a.startedAt);
   return { items: matched.slice(0, i.limit).map((e) => ag.summary(e)), total: matched.length,
+    ...(all.length ? {} : nothingAtAll(ag, 0)),
     ...ag.appsView(),
     ...(i.app !== undefined && !all.some((e) => e.app === i.app) ? { appNote: `no recorded request is known to be from app "${i.app}" (get_status apps lists them; Flutter Web and native clients name none)` } : {}),
     ...(i.sinceRestart ? (restart ? { restartedAt: restart.at }
@@ -83,6 +87,10 @@ export async function listRequests(ag: AgentViews, i: ToolInput<'list_requests'>
 export async function getRequest(ag: AgentViews, i: ToolInput<'get_request'>): Promise<ToolResult> {
   const e = ag.find(i.id);
   const other = i.compareWith === undefined ? undefined : ag.find(i.compareWith);
+  if (i.report) {
+    if (i.snippet || other) throw new AgentToolError('report: true gives the whole answer: call get_request again without it for snippet or compareWith', 'invalid');
+    return { id: e.id, report: await reportOf(ag, e) };
+  }
   const view = ag.detail(e, i.includeBodies, i.maxBodyChars);
   if (i.snippet) view.snippet = ag.redactedSnippet(e, i.snippet, i.maxBodyChars);
   if (other) view.diff = compareRequests(e, other, ag.redact);
@@ -91,14 +99,58 @@ export async function getRequest(ag: AgentViews, i: ToolInput<'get_request'>): P
   return view;
 }
 
+/** CONTRACTS §28.3: the panel's report, redacted whatever the setting. Errors come with the text and links an agent may see. */
+async function reportOf(ag: AgentViews, e: Exchange): Promise<string> {
+  const refused = reportRefusal(e);
+  if (refused) throw new AgentToolError(refused, 'invalid');
+  const errors = (await linkedErrors(ag, e)).map((v) => ({ ...v.error, message: v.message, links: v.links }));
+  const root = ag.deps.projectRoot();
+  const app = ag.appsView().apps?.find((a) => a.app === e.app)?.name;
+  return requestReport(withoutGuesses(ag, e), {
+    errors,
+    rule: ag.deps.host.getRules().find((r) => r.id === e.matchedRuleId),
+    ...(typeof app === 'string' ? { app } : {}),
+    ...(root ? { projectRoots: [root] } : {}),
+  });
+}
+
+/** Frames the report looks for secrets in; it shows fewer. */
+const REPORT_FRAMES = 100;
+
+/**
+ * A report blanks a secret wherever the request repeats it. Where an agent can have put a guess beside it, that would say
+ * whether the guess is right (REVIEW-4 #1): then the report only gets what the agent sees anyway, and compares nothing raw.
+ */
+function withoutGuesses(ag: AgentViews, e: Exchange): Exchange {
+  if (!ag.redact || !(ag.appErrors.neutral || e.initiator || e.matchedRuleId !== undefined || e.simulated)) return e;
+  const from = (e.frames?.length ?? 0) - REPORT_FRAMES;
+  const mocked = isWsMocked(e);
+  const frames = e.frames?.map((f, n) => (f.text === undefined ? f : { ...f, text: n < from ? '' : mocked && f.dir === 'receive' ? redactMockFrameText(f.text) : redactFrameText(f.text) }));
+  return { ...redactExchange(e), ...(frames ? { frames } : {}) };
+}
+
 /** CONTRACTS §26.12: the app errors this request explains, newest first. */
-async function errorsOf(ag: AgentViews, e: Exchange): Promise<Record<string, unknown>[]> {
+async function linkedErrors(ag: AgentViews, e: Exchange): Promise<AppErrorView[]> {
   const late = (ag.appErrors.list() ?? []).filter((x) => x.lastAt >= e.startedAt);
-  const views = (late.length ? await ag.appErrors.view(late) : []).filter((v) => v.links.some((l) => l.exchangeId === e.id)).sort((a, b) => b.error.lastAt - a.error.lastAt);
+  return (late.length ? await ag.appErrors.view(late) : []).filter((v) => v.links.some((l) => l.exchangeId === e.id)).sort((a, b) => b.error.lastAt - a.error.lastAt);
+}
+
+async function errorsOf(ag: AgentViews, e: Exchange): Promise<Record<string, unknown>[]> {
+  const views = await linkedErrors(ag, e);
   return (await ag.appErrors.describe(views)).map((item, n) => {
     const link = views[n].links.find((l) => l.exchangeId === e.id)!;
     return { ...item, confidence: link.confidence, evidence: ag.appErrors.evidence(link) };
   });
+}
+
+/** CONTRACTS §28.1: without `action`, a button of the panel. */
+export async function whyNoTraffic(ag: AgentViews): Promise<ToolResult> {
+  if (!ag.deps.whyNoTraffic) throw new AgentToolError('finding out why there is no traffic is not available here', 'state');
+  const say = (t: string) => (ag.redact ? redactLogLine(t) : t); // a failed launch is told in the words of a tool
+  const answers = await ag.deps.whyNoTraffic();
+  return {
+    answers: answers.map(({ reason, certain, text, fix, app }) => ({ reason, certain, text: say(text), ...(fix ? { fix: say(fix) } : {}), ...(app ? { app } : {}) })),
+  };
 }
 
 /** A binary body or frame in the §12.5 normal form. Agents don't get the hash: it could be that of a secret. */
@@ -148,6 +200,12 @@ export function listPaused(ag: AgentViews): ToolResult {
 }
 
 
+/** CONTRACTS §28.1: not one request of the app since then: the pattern is hardly the reason. */
+function nothingAtAll(ag: AgentViews, since: number): { note?: string } {
+  if (!ag.deps.whyNoTraffic || ag.deps.host.getExchanges().some((e) => e.startedAt >= since && !e.initiator)) return {};
+  return { note: 'not one request of the app was recorded in this time: why_no_traffic looks for the reason' };
+}
+
 /**
  * First exchange matching url/method/status that STARTED at or after `sinceMs` and has reached a
  * final state. Already-recorded ones are checked first (oldest wins), then 'exchange' events are
@@ -179,7 +237,7 @@ export function waitForRequest(ag: AgentViews, i: ToolInput<'wait_for_request'>,
     // Subscribe before scanning so an exchange finishing in between is not missed.
     ag.deps.host.on('exchange', onExchange);
     signal?.addEventListener('abort', onAbort, { once: true });
-    timer = setTimeout(() => finish(() => resolve({ timedOut: true, waitedMs: i.timeoutMs, sinceMs: since })), i.timeoutMs);
+    timer = setTimeout(() => finish(() => resolve({ timedOut: true, waitedMs: i.timeoutMs, sinceMs: since, ...nothingAtAll(ag, since) })), i.timeoutMs);
     const recorded = ag.deps.host
       .getExchanges()
       .filter(hit)
@@ -301,6 +359,7 @@ export const trafficTools: ToolHandlers = {
   list_requests: (ag, i) => listRequests(ag, i),
   get_request: (ag, i) => getRequest(ag, i),
   wait_for_request: (ag, i, signal) => waitForRequest(ag, i, signal),
+  why_no_traffic: (ag, _i) => whyNoTraffic(ag),
   list_paused: (ag, _i) => listPaused(ag),
   export_har: (ag, i) => exportHar(ag, i),
   clear_requests: (ag, _i) => clearRequests(ag),

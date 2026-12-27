@@ -26,7 +26,7 @@ export type HostMsg =
   | { type: 'recordings'; recordings: RecordingSummary[] }
   | { type: 'authFlows'; flows: AuthFlowSummary[] }
   // CONTRACTS §25.9
-  | { type: 'bodySaved'; name: string } // base name only
+  | { type: 'bodySaved'; name?: string } // base name only; absent: `saveReport` was cancelled
   | { type: 'trafficIssues'; issues: TrafficIssue[] }
   // CONTRACTS §26.13 (v0.18.0)
   | { type: 'appErrors'; errors: AppError[] }                          // all of them, oldest first
@@ -36,6 +36,9 @@ export type HostMsg =
   | { type: 'bodyMatches'; seq: number; ids: string[] }                // all matches so far
   | { type: 'faultEndpoints'; endpoints: FaultCandidate[]; canRestart: boolean }
   | { type: 'faultRun'; run?: FaultRun }
+  // CONTRACTS §28.8 (v0.20.0)
+  | { type: 'noTraffic'; answers: NoTrafficAnswer[] }                  // answer to 'explainNoTraffic'
+  | { type: 'report'; id: string; markdown: string }                   // answer to 'makeReport'
   // CONTRACTS §27.9 (v0.19.0)
   | { type: 'apps'; apps: AppInfo[] }                                  // all of them, oldest first
   // CONTRACTS §13.7
@@ -99,6 +102,12 @@ export type ViewMsg =
   | { type: 'getFaultEndpoints' }                                      // host answers 'faultEndpoints'
   | { type: 'startFaultRun'; endpoints: string[]; cases: FaultCase[]; restart: boolean; app?: string }
   | { type: 'stopFaultRun' }
+  // CONTRACTS §28.8 (v0.20.0)
+  | { type: 'explainNoTraffic' }                                       // host answers 'noTraffic'
+  | { type: 'noTrafficAction'; action: NoTrafficAction }
+  | { type: 'openSample' }                                             // made-up traffic, as an opened file
+  | { type: 'makeReport'; id: string }                                 // host answers 'report'
+  | { type: 'saveReport'; id: string }                                 // the host makes the text again
   | { type: 'ready' }
   | { type: 'resume'; id: string; edit?: RequestEdit | ResponseEdit | GrpcEdit | WsEdit } // GrpcEdit: CONTRACTS §17.2, WsEdit: §26.6
   | { type: 'abort'; id: string }
@@ -435,7 +444,7 @@ export interface OpenedFile {
   id: string;
   /** Base name of the file, or the recording's name. */
   name: string;
-  kind: 'har' | 'recording';
+  kind: 'har' | 'recording' | 'sample';
   count: number;
   /** Entries that could not be read. */
   skipped: number;
@@ -443,7 +452,47 @@ export interface OpenedFile {
   problems: string[];
 }
 
-export const FAULT_CASES = ['error-500', 'unauthorized', 'timeout', 'offline', 'empty', 'null-fields'] as const;
+// CONTRACTS §28.1 (v0.20.0)
+export type NoTrafficReason =
+  | 'off'
+  | 'web-off'
+  | 'no-app'
+  | 'started-before'
+  | 'attached'
+  | 'release'
+  | 'test'
+  | 'web-server'
+  | 'own-browser-profile'
+  | 'no-lan'
+  | 'launch-failed'
+  | 'launch-skipped'
+  | 'no-reverse'
+  | 'lan-closed'
+  | 'wrong-device'
+  | 'bypass'
+  | 'native-client'
+  | 'passthrough'
+  | 'filtered'
+  | 'nothing-sent'
+  | 'unknown';
+
+/** The one button of an answer. `clear-filters` and `show-tunnels` stay in the panel. */
+export type NoTrafficAction = 'turn-on' | 'turn-on-web' | 'start-app' | 'restart-app' | 'reconnect' | 'clear-filters' | 'show-tunnels' | 'show-log' | 'guide';
+
+export interface NoTrafficAnswer {
+  reason: NoTrafficReason;
+  /** There is evidence for this app; false: "maybe". */
+  certain: boolean;
+  /** What is wrong: one sentence, ≤ 300 characters, no path, serial, IP address, token or query. */
+  text: string;
+  /** What to do: one sentence. */
+  fix?: string;
+  action?: NoTrafficAction;
+  /** Name of the app it is about, when several run. */
+  app?: string;
+}
+
+export const FAULT_CASES = ['error-500', 'unauthorized', 'timeout', 'offline', 'empty', 'null-fields', 'wrong-types', 'broken-json'] as const;
 export type FaultCase = (typeof FAULT_CASES)[number];
 export type FaultState = 'waiting' | 'testing' | 'ok' | 'error' | 'not-applicable' | 'not-called';
 

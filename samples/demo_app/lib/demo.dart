@@ -63,6 +63,10 @@ const coverageRepeatSeconds = int.fromEnvironment('COVERAGE_REPEAT_SECONDS');
 /// (CONTRACTS §24.1). Off by default so existing runs and request counts do not change.
 const demoAuth = String.fromEnvironment('FI_DEMO_AUTH') == '1';
 
+/// --dart-define=FI_DEMO_UNCAUGHT=1 : also run [openTodos] with every batch, so a resilience check can run without anybody
+/// using the app (CONTRACTS §28.4). Off by default so existing runs and request counts do not change.
+const demoUncaught = String.fromEnvironment('FI_DEMO_UNCAUGHT') == '1';
+
 const _customClient = appFindProxy != '' || appPinning != '';
 
 const _publicCas = ['Google Trust Services', 'Amazon', "Let's Encrypt", 'DigiCert', 'Sectigo', 'GlobalSign'];
@@ -236,6 +240,13 @@ Future<void> retrofitUser() => _timed('retrofit_user', () async {
       });
     });
 
+/// The one call whose errors nobody catches, as real apps forget it: an answer the app can't read ends as an app error, e.g. in a
+/// resilience check on `GET /users/{id}/todos` for "wrong types" and "broken JSON" (CONTRACTS §28.4).
+Future<void> openTodos() async {
+  final todos = await _users.getTodos(3);
+  log('DEMO_RESULT open_todos count=${todos.where((t) => !t.completed).length}');
+}
+
 Future<void> localHealth() => _timed('local_health', () async {
       final r = await fetchLocalHealth(_httpClient);
       return (r.statusCode, r.body);
@@ -329,6 +340,8 @@ Future<void> runBatch() async {
   await todosList();
   // CONTRACTS §24.1: sign-in / refresh round when opted in via --dart-define=FI_DEMO_AUTH=1.
   if (demoAuth) await authRound();
+  // Not awaited: its error must not end the batch, and nobody catches it.
+  if (demoUncaught) unawaited(openTodos());
   log('DEMO_BATCH done $_batch');
 }
 
@@ -398,6 +411,7 @@ class DemoApp extends StatelessWidget {
               ('http GET todos list', todosList),
               ('Auth sign-in round', authRound),
               ('Retrofit GET user (models)', retrofitUser),
+              ('Retrofit GET todos (errors not caught)', openTodos),
               if (localPort > 0) ('GET host server /health', localHealth),
               ('WebSocket echo', wsEcho),
               ('SSE stream (3 events)', sseStream),

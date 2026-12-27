@@ -268,6 +268,11 @@ export function applyHostMsg(state: State, msg: HostMsg): State {
     case 'apps': // CONTRACTS §27.2
       return applyInsightMsg(state, msg);
 
+    // CONTRACTS §28.8: ./help, which also hears what else happens meanwhile.
+    case 'noTraffic':
+    case 'report':
+      return state;
+
     case 'bodies': {
       const next = applyBodiesMsg(state, msg);
       const composer = composerWithBody(state.composer, msg.id, next);
@@ -277,7 +282,7 @@ export function applyHostMsg(state: State, msg: HostMsg): State {
       return applyBodiesMsg(state, msg);
 
     case 'bodySaved':
-      return { ...state, notice: notice(`Saved ${msg.name}.`) };
+      return msg.name ? { ...state, notice: notice(`Saved ${msg.name}.`) } : state;
 
     case 'select':
       return revealExchange(state, msg.id);

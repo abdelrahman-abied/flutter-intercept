@@ -82,3 +82,4 @@ if (/require\(\s*["']vscode["']\s*\)/.test(code)) {
 fs.rmSync(path.join(here, 'dist', 'webview'), { recursive: true, force: true });
 fs.mkdirSync(path.join(here, 'dist', 'webview'), { recursive: true });
 for (const f of WEBVIEW_FILES) fs.copyFileSync(path.join(here, '..', 'webview', 'dist', f), path.join(here, 'dist', 'webview', f));
+fs.copyFileSync(path.join(here, '..', 'extension', 'media', 'sample.har'), path.join(here, 'dist', 'sample.har')); // CONTRACTS §28.2

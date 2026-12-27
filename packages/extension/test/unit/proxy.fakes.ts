@@ -17,6 +17,7 @@ export function fakeProxy(opts: InterceptProxyOptions, overrides: object = {}): 
     getExchanges: () => [],
     // CONTRACTS §25.6: as the proxy, one of `getExchanges` (also of an override)
     getExchange: (id: string) => (out as unknown as ProxyLike).getExchanges().find((e) => e.id === id),
+    asAppSent: <T,>(e: T) => e,
     hasExchange: (id: string) => (out as unknown as ProxyLike).getExchanges().some((e) => e.id === id),
     clear: () => undefined,
     resume: () => undefined,
