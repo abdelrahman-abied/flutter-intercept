@@ -1,6 +1,8 @@
 // CONTRACTS §26.7 / §26.14: a HAR file in the panel — our own export back without loss, other tools' files, hostile ones.
 import * as fs from 'fs';
 import * as path from 'path';
+import { setFlagsFromString } from 'v8';
+import { runInNewContext } from 'vm';
 import { describe, expect, it } from 'vitest';
 import type { Exchange } from '@flutter-intercept/proxy';
 import { buildHar } from '../../src/agent/har';
@@ -187,11 +189,16 @@ describe('our own fields, from a file written by hand', () => {
   it('a short name does not keep a long text in memory', () => {
     // V8 has slices of 13 characters and more point into their parent
     const name = '/a-screen-name-long-enough';
+    setFlagsFromString('--expose-gc');
+    const gc = runInNewContext('gc') as () => void;
+    gc();
     const before = process.memoryUsage().heapUsed;
     const kept: (string | undefined)[] = [];
     for (let i = 100; i < 200; i++) kept.push(screenOf(JSON.parse(`"${name}?${String(i).repeat(1_000_000)}"`)));
+    gc();
+    const more = process.memoryUsage().heapUsed - before; // before the names are compared: V8 lets go of the long texts then
     expect(new Set(kept)).toEqual(new Set([name]));
-    expect(process.memoryUsage().heapUsed - before).toBeLessThan(150e6); // kept: 300 MB; what isn't collected yet counts too
+    expect(more).toBeLessThan(30e6); // kept: 300 MB
   });
 
   it('marks of a message count only as `true`', () => {
