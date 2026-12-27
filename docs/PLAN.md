@@ -771,6 +771,9 @@ ignores the proxy · a host that is passed through (pinning) · `adb reverse` is
 
 Phase 0 decides the size of the release: if Windows needs more than small fixes, 0.20.0 is items 1, 2, 3, 6 and 8, and the rest moves on.
 
+**Status (2026-12-27): built and reviewed (docs/REVIEW-20.md). Released: VS Code Marketplace, Open VSX, JetBrains; CI green on Linux, macOS and Windows, and
+the packaged extension ran in VS Code on Windows and Linux; tag `v0.20.0`.**
+
 **Not in 0.20.0, and why**
 - Usage statistics from the extension: the promise is that nothing leaves the computer. The stores' numbers and GitHub issues have to do.
 - `mockttp` 4.8: 58 of 1,003 tests fail, the shipped bundles don't have the reported problems (docs/DEVELOPMENT.md).

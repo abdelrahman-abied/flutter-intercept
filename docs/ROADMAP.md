@@ -312,7 +312,7 @@ instead of waiting 10 minutes per case.
 | **Collections** | JSON Patch on remembered records; Bruno's OpenCollection. |
 | **Speed** | PERF-8: nothing to change. `mockttp` 4.8 needs its own piece of work (docs/DEVELOPMENT.md): the relay's bodies, held bodies, header bytes, the bundles' stubs. |
 
-### 0.20.0 — Works for everyone, from the first minute (planned 2026-12-26, docs/PLAN.md "v0.20.0")
+### 0.20.0 — Works for everyone, from the first minute (released 2026-12-27, docs/PLAN.md "v0.20.0")
 
 | Item | Notes |
 |---|---|
